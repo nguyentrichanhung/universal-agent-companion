@@ -6,6 +6,5 @@
   "tool_name": "Bash",
   "tool_input": {
     "command": "SECRET_PROMPT SECRET_PATH"
-  },
-  "tool_use_id": "raw-tool"
+  }
 }

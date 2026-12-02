@@ -64,6 +64,7 @@ impl Sessions {
                 }
             }
             E::ToolCompleted | E::ToolFailed => {
+                s.approvals.remove("__unattributed__");
                 if let Some(id) = &ev.tool_call_id {
                     s.tools.retain(|(x, _)| x != id);
                     s.approvals.remove(id);
@@ -73,9 +74,13 @@ impl Sessions {
                 }
             }
             E::ApprovalRequested => {
-                if let Some(id) = &ev.tool_call_id {
-                    s.approvals.insert(id.clone());
-                }
+                // Correlation to the latest tool is synthesized, not provider-verified.
+                let id = ev
+                    .tool_call_id
+                    .as_deref()
+                    .or_else(|| s.tools.last().map(|(id, _)| id.as_str()))
+                    .unwrap_or("__unattributed__");
+                s.approvals.insert(id.to_owned());
             }
             E::ApprovalResolved => {
                 if let Some(id) = &ev.tool_call_id {

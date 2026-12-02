@@ -50,7 +50,11 @@ pub fn normalize(
         } else {
             None
         },
-        tool_call_id: get("tool_use_id").map(hash_id),
+        tool_call_id: if event == E::ApprovalRequested {
+            None
+        } else {
+            get("tool_use_id").map(hash_id)
+        },
         event,
         occurred_at: now_rfc3339.into(),
         payload: Payload {

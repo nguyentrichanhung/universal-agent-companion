@@ -172,3 +172,22 @@ fn tool_categories_use_names_only() {
     }
     assert_eq!(hash_id("abc"), "ba7816bf8f01cfea");
 }
+#[test]
+fn permission_request_has_no_tool_call_id() {
+    for (provider, dir) in [(Provider::Claude, "claude"), (Provider::Codex, "codex")] {
+        let mut raw = fixture(dir, "permission_request");
+        assert_eq!(
+            normalize(provider, &raw, "2026-01-01T00:00:00Z")
+                .unwrap()
+                .tool_call_id,
+            None
+        );
+        raw["tool_use_id"] = "unexpected".into();
+        assert_eq!(
+            normalize(provider, &raw, "2026-01-01T00:00:00Z")
+                .unwrap()
+                .tool_call_id,
+            None
+        );
+    }
+}

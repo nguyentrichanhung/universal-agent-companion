@@ -94,3 +94,34 @@ fn latest_session_breaks_priority_ties() {
     apply(&mut s, E::ToolStarted, "b", Some(T::Shell), "s2", 2);
     assert_eq!(s.presentation(2), P::Terminal);
 }
+#[test]
+fn approval_without_id_attaches_to_latest_tool() {
+    let mut s = Sessions::new();
+    apply(&mut s, E::ToolStarted, "a", Some(T::Read), "s", 0);
+    apply(&mut s, E::ToolStarted, "b", Some(T::Shell), "s", 1);
+    apply(&mut s, E::ApprovalRequested, "", None, "s", 2);
+    assert_eq!(s.presentation(2), P::Waiting);
+    apply(&mut s, E::ToolCompleted, "a", None, "s", 3);
+    assert_eq!(s.presentation(3), P::Waiting);
+    apply(&mut s, E::ToolCompleted, "b", None, "s", 4);
+    assert_ne!(s.presentation(4), P::Waiting);
+}
+#[test]
+fn approval_without_any_tool_is_cleared_by_turn_end() {
+    let mut s = Sessions::new();
+    apply(&mut s, E::ApprovalRequested, "", None, "s", 0);
+    assert_eq!(s.presentation(0), P::Waiting);
+    apply(&mut s, E::TurnCompleted, "", None, "s", 1);
+    assert_eq!(s.presentation(1), P::Completed);
+}
+#[test]
+fn unattributed_approval_clears_on_next_tool_completion_or_failure() {
+    for kind in [E::ToolCompleted, E::ToolFailed] {
+        let mut s = Sessions::new();
+        apply(&mut s, E::ApprovalRequested, "", None, "s", 0);
+        apply(&mut s, kind, "", None, "other", 1);
+        assert_eq!(s.presentation(1), P::Waiting);
+        apply(&mut s, kind, "", None, "s", 2);
+        assert_ne!(s.presentation(2), P::Waiting);
+    }
+}
