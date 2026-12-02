@@ -104,9 +104,10 @@ fn load_pack(app: &AppHandle) -> Option<(PathBuf, PackManifest)> {
     if dir.to_str().is_none() || !dir.is_dir() || !check_assets(&manifest, &dir).is_empty() {
         return None;
     }
-    app.asset_protocol_scope()
-        .allow_directory(&dir, true)
-        .ok()?;
+    let scope = app.asset_protocol_scope();
+    for entry in manifest.states.values() {
+        scope.allow_file(dir.join(&entry.asset)).ok()?;
+    }
     Some((dir, manifest))
 }
 

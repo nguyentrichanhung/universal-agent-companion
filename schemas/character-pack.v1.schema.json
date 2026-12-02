@@ -13,8 +13,8 @@
       "type": "object",
       "required": ["width", "height"],
       "properties": {
-        "width": {"type": "integer", "minimum": 0, "maximum": 4294967295},
-        "height": {"type": "integer", "minimum": 0, "maximum": 4294967295}
+        "width": {"type": "integer", "minimum": 1, "maximum": 4294967295},
+        "height": {"type": "integer", "minimum": 1, "maximum": 4294967295}
       }
     },
     "anchor": {
@@ -24,6 +24,7 @@
     },
     "states": {
       "type": "object",
+      "required": ["idle"],
       "additionalProperties": {
         "type": "object",
         "required": ["asset", "animation"],
@@ -34,7 +35,7 @@
         }
       }
     },
-    "fallback_state": {"type": "string"}
+    "fallback_state": {"const": "idle"}
   },
-  "$comment": "The fallback_state must name a key in states; validate this cross-property rule in the loader."
+  "$comment": "The canvas must be square; validate equality in the loader."
 }

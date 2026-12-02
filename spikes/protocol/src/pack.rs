@@ -46,8 +46,11 @@ fn safe_asset(asset: &str) -> bool {
 
 pub fn load_manifest(json: &str) -> Result<PackManifest, String> {
     let m: PackManifest = serde_json::from_str(json).map_err(|e| e.to_string())?;
-    if m.schema_version != "1.0" || !m.states.contains_key(&m.fallback_state) {
-        return Err("invalid schema version or missing fallback state".into());
+    if m.schema_version != "1.0" || m.fallback_state != "idle" || !m.states.contains_key("idle") {
+        return Err("invalid schema version or idle fallback".into());
+    }
+    if m.canvas.width == 0 || m.canvas.width != m.canvas.height {
+        return Err("canvas must be positive and square".into());
     }
     for (state, entry) in &m.states {
         if !safe_asset(&entry.asset)

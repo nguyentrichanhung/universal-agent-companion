@@ -95,11 +95,11 @@ fn latest_session_breaks_priority_ties() {
     assert_eq!(s.presentation(2), P::Terminal);
 }
 #[test]
-fn approval_without_id_attaches_to_latest_tool() {
+fn approval_without_id_attaches_to_unique_matching_tool() {
     let mut s = Sessions::new();
     apply(&mut s, E::ToolStarted, "a", Some(T::Read), "s", 0);
     apply(&mut s, E::ToolStarted, "b", Some(T::Shell), "s", 1);
-    apply(&mut s, E::ApprovalRequested, "", None, "s", 2);
+    apply(&mut s, E::ApprovalRequested, "", Some(T::Shell), "s", 2);
     assert_eq!(s.presentation(2), P::Waiting);
     apply(&mut s, E::ToolCompleted, "a", None, "s", 3);
     assert_eq!(s.presentation(3), P::Waiting);
@@ -115,14 +115,17 @@ fn approval_without_any_tool_is_cleared_by_turn_end() {
     assert_eq!(s.presentation(1), P::Completed);
 }
 #[test]
-fn unattributed_approval_clears_on_next_tool_completion_or_failure() {
+fn unattributed_approval_survives_tool_completion_or_failure() {
     for kind in [E::ToolCompleted, E::ToolFailed] {
         let mut s = Sessions::new();
         apply(&mut s, E::ApprovalRequested, "", None, "s", 0);
         apply(&mut s, kind, "", None, "other", 1);
         assert_eq!(s.presentation(1), P::Waiting);
         apply(&mut s, kind, "", None, "s", 2);
-        assert_ne!(s.presentation(2), P::Waiting);
+        assert_eq!(s.presentation(2), P::Waiting);
+        apply(&mut s, E::SessionEnded, "", None, "other", 3);
+        apply(&mut s, E::TurnStarted, "", None, "s", 4);
+        assert_eq!(s.presentation(4), P::Processing);
     }
 }
 
@@ -180,4 +183,19 @@ fn real_fixtures_end_idle() {
             );
         }
     }
+}
+
+#[test]
+fn unrelated_completion_preserves_attached_and_unattributed_approvals() {
+    let mut s = Sessions::new();
+    apply(&mut s, E::ToolStarted, "a", Some(T::Shell), "s", 1);
+    apply(&mut s, E::ToolStarted, "b", Some(T::Shell), "s", 2);
+    apply(&mut s, E::ApprovalRequested, "a", None, "s", 3);
+    apply(&mut s, E::ApprovalRequested, "", Some(T::Shell), "s", 4);
+    apply(&mut s, E::ToolCompleted, "b", None, "s", 5);
+    assert_eq!(s.presentation(5), P::Waiting);
+    apply(&mut s, E::ToolCompleted, "a", None, "s", 6);
+    assert_eq!(s.presentation(6), P::Waiting);
+    apply(&mut s, E::SessionEnded, "", None, "s", 7);
+    assert_eq!(s.presentation(7), P::Idle);
 }

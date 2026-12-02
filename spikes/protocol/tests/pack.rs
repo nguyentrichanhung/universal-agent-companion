@@ -146,3 +146,33 @@ fn check_assets_rejects_missing_oversized_and_symlink_components() {
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn requires_idle_and_positive_square_canvas() {
+    let valid: serde_json::Value = serde_json::from_str(EXAMPLE).unwrap();
+    let schema = serde_json::from_str(SCHEMA).unwrap();
+    for (width, height, schema_rejects) in [
+        (serde_json::json!(0), serde_json::json!(0), true),
+        (serde_json::json!(-1), serde_json::json!(512), true),
+        (serde_json::json!(1.5), serde_json::json!(512), true),
+        (serde_json::json!(512), serde_json::json!(256), false),
+    ] {
+        let mut json = valid.clone();
+        json["canvas"] = serde_json::json!({"width": width, "height": height});
+        assert!(load_manifest(&json.to_string()).is_err());
+        if schema_rejects {
+            assert!(!jsonschema::is_valid(&schema, &json));
+        }
+    }
+    let mut missing_idle = valid.clone();
+    missing_idle["states"]
+        .as_object_mut()
+        .unwrap()
+        .remove("idle");
+    let mut wrong_fallback = valid;
+    wrong_fallback["fallback_state"] = "completed".into();
+    for json in [missing_idle, wrong_fallback] {
+        assert!(load_manifest(&json.to_string()).is_err());
+        assert!(!jsonschema::is_valid(&schema, &json));
+    }
+}

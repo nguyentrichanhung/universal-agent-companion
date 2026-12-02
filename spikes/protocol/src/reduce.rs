@@ -67,7 +67,6 @@ impl Sessions {
                 }
             }
             E::ToolCompleted | E::ToolFailed => {
-                s.approvals.remove("__unattributed__");
                 if let Some(id) = &ev.tool_call_id {
                     s.tools.retain(|(x, _)| x != id);
                     s.approvals.remove(id);
@@ -77,11 +76,19 @@ impl Sessions {
                 }
             }
             E::ApprovalRequested => {
-                // Correlation to the latest tool is synthesized, not provider-verified.
+                // Infer a match only when exactly one active tool fits.
                 let id = ev
                     .tool_call_id
                     .as_deref()
-                    .or_else(|| s.tools.last().map(|(id, _)| id.as_str()))
+                    .or_else(|| {
+                        let mut candidates = s.tools.iter().filter(|(_, category)| {
+                            ev.payload
+                                .tool_category
+                                .is_none_or(|hint| hint == *category)
+                        });
+                        let (id, _) = candidates.next()?;
+                        candidates.next().is_none().then_some(id.as_str())
+                    })
                     .unwrap_or("__unattributed__");
                 s.approvals.insert(id.to_owned());
             }
