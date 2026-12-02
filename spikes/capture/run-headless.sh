@@ -6,8 +6,8 @@ BIN=$(cd "${1:?dir with u2ac-hook and u2ac-listen}" && pwd)
 WHICH=${2:-both}
 case "$WHICH" in claude|codex|both) ;; *) exit 2 ;; esac
 HERE=$(cd "$(dirname "$0")" && pwd)
-mkdir -p /tmp/u2ac-p0
-OUT=$(mktemp -d /tmp/u2ac-p0/headless.XXXXXXXX)
+# mktemp -d directly under sticky /tmp: created 0700 by us, no shared parent to swap.
+OUT=$(mktemp -d /tmp/u2ac-headless.XXXXXXXX)
 PROMPT='Read calc.py, find the add function, fix the bug so test_calc.py passes, run python3 -m pytest -q, then stop.'
 
 run() (
@@ -42,11 +42,24 @@ run() (
     sleep .1
   done
   [ -S "$U2AC_SOCKET" ]
+  if [ "$p" = codex ]; then
+    # Codex loads project hooks only for trusted projects; never bypass trust.
+    printf 'Trust this project in Codex first (run `codex` in %s, trust it, review /hooks, exit), then press Enter.\n' "$SCRATCH" >&2
+    read -r _ </dev/tty
+  fi
   status=0
   "$@" || status=$?
   # Let the listener consume the provider's final hook writes before cleanup.
   sleep .5
-  if [ "$status" -eq 0 ]; then wc -l "$OUT/$p-headless.jsonl"; fi
+  if [ "$status" -eq 0 ]; then
+    n=$(wc -l < "$OUT/$p-headless.jsonl")
+    if [ "$n" -eq 0 ]; then
+      echo "$p: no events captured (project or hooks not trusted?) - no fixture" >&2
+      status=3
+    else
+      echo "$p: $n events"
+    fi
+  fi
   exit "$status"
 )
 

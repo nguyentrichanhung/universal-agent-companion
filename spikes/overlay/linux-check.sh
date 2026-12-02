@@ -5,9 +5,8 @@ umask 077
 export XDOTOOL=${XDOTOOL:-/tmp/u2ac-p0/xdotool/usr/bin/xdotool}
 export U2AC_PACK_DIR=${U2AC_PACK_DIR:-/home/workspace/universal-agent-companion/character-pack}
 export U2AC_BIN_DIR=${U2AC_BIN_DIR:-spikes/target/debug}
-mkdir -p /tmp/u2ac-p0
-export U2AC_CHECK_DIR=$(mktemp -d /tmp/u2ac-p0/linux-r1.XXXXXXXX)
-chmod 700 "$U2AC_CHECK_DIR"
+# mktemp -d directly under sticky /tmp: created 0700 by us, no shared parent to swap.
+export U2AC_CHECK_DIR=$(mktemp -d /tmp/u2ac-linux-check.XXXXXXXX)
 export U2AC_SOCKET=$U2AC_CHECK_DIR/overlay.sock
 printf 'Artifacts: %s\n' "$U2AC_CHECK_DIR"
 python3 -u - <<'PY' | tee "$U2AC_CHECK_DIR/check.log"

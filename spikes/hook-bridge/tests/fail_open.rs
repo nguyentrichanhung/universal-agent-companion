@@ -145,6 +145,21 @@ fn sender_and_listener_reject_existing_unsafe_directory() {
     fs::remove_dir_all(d).unwrap();
 }
 
+#[test]
+fn sender_rejects_symlink_at_socket_name() {
+    let d = dir();
+    let real = d.join("real.sock");
+    let listener = UnixListener::bind(&real).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let alias = d.join("alias.sock");
+    symlink(&real, &alias).unwrap();
+    hook(&alias, PAYLOAD);
+    assert!(listener.accept().is_err());
+    hook(&real, PAYLOAD);
+    assert!(listener.accept().is_ok());
+    fs::remove_dir_all(d).unwrap();
+}
+
 struct Capture(Child);
 impl Drop for Capture {
     fn drop(&mut self) {

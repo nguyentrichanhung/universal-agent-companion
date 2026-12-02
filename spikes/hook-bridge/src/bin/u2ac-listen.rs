@@ -28,7 +28,10 @@ fn main() -> io::Result<()> {
     for stream in listener.incoming() {
         let mut result = Ok(());
         // A peer that disconnects mid-line must not stop the capture listener.
-        let _ = read_lines(BufReader::new(stream?), |line| {
+        let stream = stream?;
+        // A peer that never ends its line must not hold the sequential capture listener.
+        stream.set_read_timeout(Some(std::time::Duration::from_secs(5)))?;
+        let _ = read_lines(BufReader::new(stream), |line| {
             if result.is_ok() {
                 if let Ok(event) = serde_json::from_slice::<AgentEvent>(line) {
                     if validate(&event).is_ok() {

@@ -70,8 +70,8 @@ cd ~/u2ac-spike
 check=$(mktemp -d "${TMPDIR%/}/u2ac-fail-open.XXXXXXXX")
 export U2AC_SOCKET="$check/missing.sock"
 time bin/u2ac-hook --provider claude < capture/pre_tool_use.json > "$check/stdout"
-status=$?
-printf 'exit=%s, stdout bytes=' "$status"; wc -c < "$check/stdout"
+hook_rc=$?   # not "status": read-only in zsh, the default macOS shell
+printf 'exit=%s, stdout bytes=' "$hook_rc"; wc -c < "$check/stdout"
 unset U2AC_SOCKET
 ```
 
@@ -92,6 +92,11 @@ H=~/u2ac-spike/bin/u2ac-hook
 cp ~/u2ac-spike/capture/claude-settings.json .claude/settings.json
 cp ~/u2ac-spike/capture/codex-hooks.json .codex/hooks.json
 sed -i '' "s#@U2AC_HOOK@#$H#" .claude/settings.json .codex/hooks.json
+```
+
+**Trust trước khi chạy:** Codex chỉ nạp hook của project đã trust. Trong cùng Terminal, chạy `codex` (tương tác) trong thư mục này, chọn trust project, gõ `/hooks` để xem và duyệt hook U2AC, rồi thoát. Không dùng cờ bỏ qua trust. Nếu bạn không muốn trust, ghi `Codex: untested` và bỏ dòng `codex exec` bên dưới.
+
+```bash
 unset U2AC_SOCKET   # overlay đã tắt ở mục 5; listener dùng socket mặc định
 ~/u2ac-spike/bin/u2ac-listen "$results/mac-cli.jsonl" &
 listener=$!
@@ -105,7 +110,7 @@ wait "$listener" 2>/dev/null || true
 wc -l "$results/mac-cli.jsonl"
 ```
 
-Codex sẽ yêu cầu trust project và trust hook lần đầu (chạy `codex` tương tác một lần trong thư mục này, chọn trust, gõ `/hooks` để duyệt). Phiên bản: `claude --version` ______, `codex --version` ______.
+Nếu Codex exit 0 mà không có sự kiện Codex nào trong file, nghĩa là hook chưa được trust: ghi lại đúng như vậy, đừng coi là PASS. Phiên bản: `claude --version` ______, `codex --version` ______.
 
 - Số dòng sự kiện thu được của mỗi provider: ______ (gửi file `mac-cli.jsonl`; file chỉ chứa sự kiện đã làm sạch)
 

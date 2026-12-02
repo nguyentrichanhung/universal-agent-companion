@@ -84,13 +84,7 @@ pub fn validate(event: &AgentEvent) -> Result<(), String> {
             "event_id",
             event.event_id.len() == 36 && uuid::Uuid::parse_str(&event.event_id).is_ok(),
         ),
-        (
-            "host_id",
-            (1..=64).contains(&host.len())
-                && host
-                    .bytes()
-                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-'),
-        ),
+        ("host_id", host == "local"),
         ("session_id", hashed(&event.session_id)),
         ("turn_id", event.turn_id.as_deref().is_none_or(hashed)),
         (

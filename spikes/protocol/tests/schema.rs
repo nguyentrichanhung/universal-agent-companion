@@ -97,6 +97,7 @@ fn rejects_invalid_values_in_known_event_fields() {
         ("schema_version", "2.0"),
         ("event_id", "00000000000040008000000000000012"),
         ("host_id", "LOCAL!"),
+        ("host_id", "my-project"),
         ("session_id", "111111111111111X"),
         ("turn_id", "private-turn-id"),
         ("tool_call_id", "private-tool-id"),

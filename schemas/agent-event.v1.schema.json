@@ -30,8 +30,7 @@
       ]
     },
     "host_id": {
-      "type": "string",
-      "pattern": "^[a-z0-9-]{1,64}$"
+      "const": "local"
     },
     "session_id": {
       "type": "string",

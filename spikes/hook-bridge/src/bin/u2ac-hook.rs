@@ -7,7 +7,7 @@ use std::{
 use u2ac_protocol::{
     event::Provider,
     normalize::{normalize, MAX_INPUT_BYTES},
-    socket::{parent_dir, private_dir_ok, socket_path},
+    socket::{private_socket_ok, socket_path},
 };
 
 fn run() -> Option<()> {
@@ -39,7 +39,7 @@ fn run() -> Option<()> {
     let mut line = serde_json::to_vec(&event).ok()?;
     line.push(b'\n');
     let path = socket_path();
-    if !private_dir_ok(parent_dir(&path)) {
+    if !private_socket_ok(&path) {
         return None;
     }
     let start = Instant::now();
@@ -60,8 +60,11 @@ fn main() {
     // Exiting the process also stops the worker if stdin is still waiting for EOF.
     let start = Instant::now();
     let (tx, rx) = mpsc::channel();
-    std::thread::spawn(move || {
+    let spawned = std::thread::Builder::new().spawn(move || {
         let _ = tx.send(run());
     });
+    if spawned.is_err() {
+        return; // fail open: no worker, no event
+    }
     let _ = rx.recv_timeout(Duration::from_millis(500).saturating_sub(start.elapsed()));
 }

@@ -22,6 +22,14 @@ pub fn private_dir_ok(dir: &Path) -> bool {
     })
 }
 
+/// Sender-side check: private parent dir and the endpoint itself is our own socket, not a symlink.
+pub fn private_socket_ok(path: &Path) -> bool {
+    private_dir_ok(parent_dir(path))
+        && fs::symlink_metadata(path).is_ok_and(|meta| {
+            meta.file_type().is_socket() && meta.uid() == unsafe { libc::geteuid() }
+        })
+}
+
 pub fn bind(path: &Path) -> io::Result<UnixListener> {
     let dir = parent_dir(path);
     DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
