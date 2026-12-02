@@ -3,6 +3,7 @@
   "productName": "U2AC Spike",
   "version": "0.1.0",
   "identifier": "io.u2ac.overlay",
+  "mainBinaryName": "u2ac-overlay",
   "build": { "frontendDist": "../ui" },
   "app": {
     "withGlobalTauri": true,
