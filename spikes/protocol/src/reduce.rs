@@ -51,6 +51,9 @@ impl Sessions {
         s.last_seen_ms = now_ms;
         match ev.event {
             E::TurnStarted => {
+                // Claude emits no event after a denied permission, so the next turn ends it.
+                s.tools.clear();
+                s.approvals.clear();
                 s.turn_active = true;
                 s.completed_at = None;
                 s.failed_at = None;

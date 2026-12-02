@@ -125,3 +125,59 @@ fn unattributed_approval_clears_on_next_tool_completion_or_failure() {
         assert_ne!(s.presentation(2), P::Waiting);
     }
 }
+
+#[test]
+fn new_turn_clears_denied_approval() {
+    let mut s = Sessions::new();
+    apply(&mut s, E::TurnStarted, "", None, "s", 0);
+    apply(&mut s, E::ToolStarted, "a", Some(T::Shell), "s", 1);
+    apply(&mut s, E::ApprovalRequested, "", None, "s", 2);
+    assert_eq!(s.presentation(2), P::Waiting);
+    apply(&mut s, E::TurnStarted, "", None, "s", 3);
+    assert_eq!(s.presentation(3), P::Processing);
+}
+
+#[test]
+fn real_fixtures_end_idle() {
+    for provider in ["claude", "codex"] {
+        let dir = format!("{}/../../fixtures/{provider}", env!("CARGO_MANIFEST_DIR"));
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_none_or(|ext| ext != "jsonl") {
+                continue;
+            }
+            let interactive_claude =
+                provider == "claude" && path.file_name().unwrap() == "interactive-linux.jsonl";
+            let mut s = Sessions::new();
+            let mut first_approval_seen = false;
+            let mut last_now = 0;
+            for (i, line) in std::fs::read_to_string(&path).unwrap().lines().enumerate() {
+                let event: AgentEvent = serde_json::from_str(line).unwrap();
+                last_now = (i as u64 + 1) * 100;
+                s.apply(&event, last_now);
+                if interactive_claude && !first_approval_seen && event.event == E::ApprovalRequested
+                {
+                    assert_eq!(
+                        s.presentation(last_now),
+                        P::Waiting,
+                        "{} line {}",
+                        path.display(),
+                        i + 1
+                    );
+                    first_approval_seen = true;
+                }
+            }
+            assert!(
+                !interactive_claude || first_approval_seen,
+                "no approval in {}",
+                path.display()
+            );
+            assert_eq!(
+                s.presentation(last_now + 5000),
+                P::Idle,
+                "{}",
+                path.display()
+            );
+        }
+    }
+}

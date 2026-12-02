@@ -52,3 +52,34 @@ fn synthetic_fixtures_validate() {
         serde_json::from_value::<u2ac_protocol::event::AgentEvent>(value).unwrap();
     }
 }
+
+#[test]
+fn real_fixtures_validate() {
+    let schema = schema();
+    let validator = jsonschema::validator_for(&schema).unwrap();
+    let mut dirs = vec![std::path::PathBuf::from(format!(
+        "{}/../../fixtures",
+        env!("CARGO_MANIFEST_DIR")
+    ))];
+    let mut count = 0;
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                dirs.push(path);
+            } else if path.extension().is_some_and(|ext| ext == "jsonl") {
+                for (i, line) in std::fs::read_to_string(&path).unwrap().lines().enumerate() {
+                    let value: serde_json::Value = serde_json::from_str(line).unwrap();
+                    assert!(
+                        validator.is_valid(&value),
+                        "{} line {}: {value}",
+                        path.display(),
+                        i + 1
+                    );
+                    count += 1;
+                }
+            }
+        }
+    }
+    assert!(count > 0, "no fixture events found");
+}
