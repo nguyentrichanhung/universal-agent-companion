@@ -40,3 +40,15 @@ fn schema_rejects_extra_fields_and_bad_version() {
         );
     }
 }
+
+#[test]
+fn synthetic_fixtures_validate() {
+    let schema = schema();
+    let validator = jsonschema::validator_for(&schema).unwrap();
+    let fixture = include_str!("../../../fixtures/synthetic/lifecycle.jsonl");
+    for (i, line) in fixture.lines().enumerate() {
+        let value: serde_json::Value = serde_json::from_str(line).unwrap();
+        assert!(validator.is_valid(&value), "line {}: {value}", i + 1);
+        serde_json::from_value::<u2ac_protocol::event::AgentEvent>(value).unwrap();
+    }
+}
