@@ -30,7 +30,8 @@ fn main() -> io::Result<()> {
         // A peer that disconnects mid-line must not stop the capture listener.
         let stream = stream?;
         // A peer that never ends its line must not hold the sequential capture listener.
-        stream.set_read_timeout(Some(std::time::Duration::from_secs(5)))?;
+        // macOS returns EINVAL here if the peer already closed; that peer cannot block us anyway.
+        let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(5)));
         let _ = read_lines(BufReader::new(stream), |line| {
             if result.is_ok() {
                 if let Ok(event) = serde_json::from_slice::<AgentEvent>(line) {
