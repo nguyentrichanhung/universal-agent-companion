@@ -1,9 +1,12 @@
 use std::{
     fs,
     io::{Read, Write},
-    os::unix::net::UnixListener,
+    os::unix::{
+        fs::{symlink, DirBuilderExt, PermissionsExt},
+        net::{UnixListener, UnixStream},
+    },
     path::PathBuf,
-    process::{Command, Stdio},
+    process::{Child, Command, Stdio},
     sync::atomic::{AtomicUsize, Ordering},
     time::{Duration, Instant},
 };
@@ -16,25 +19,21 @@ fn dir() -> PathBuf {
         std::process::id(),
         NEXT.fetch_add(1, Ordering::Relaxed)
     ));
-    fs::create_dir_all(&path).unwrap();
+    fs::DirBuilder::new().mode(0o700).create(&path).unwrap();
     path
 }
-fn hook(
-    socket: &std::path::Path,
-    input: &[u8],
-    raw_dir: Option<&std::path::Path>,
-) -> std::process::Output {
+fn command(socket: &std::path::Path) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_u2ac-hook"));
     command
         .args(["--provider", "claude"])
         .env("U2AC_SOCKET", socket)
-        .env_remove("U2AC_RAW_DIR")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    if let Some(dir) = raw_dir {
-        command.env("U2AC_RAW_DIR", dir);
-    }
+    command
+}
+fn hook(socket: &std::path::Path, input: &[u8]) -> std::process::Output {
+    let mut command = command(socket);
     let mut child = command.spawn().unwrap();
     let mut stdin = child.stdin.take().unwrap();
     let input = input.to_vec();
@@ -52,7 +51,7 @@ const PAYLOAD: &[u8] = include_bytes!("../../protocol/tests/data/claude/pre_tool
 fn absent_socket_fails_open() {
     let d = dir();
     let start = Instant::now();
-    hook(&d.join("none.sock"), PAYLOAD, None);
+    hook(&d.join("none.sock"), PAYLOAD);
     assert!(start.elapsed() < Duration::from_millis(150));
     fs::remove_dir_all(d).unwrap();
 }
@@ -62,7 +61,7 @@ fn stale_socket_fails_open() {
     let path = d.join("stale.sock");
     drop(UnixListener::bind(&path).unwrap());
     let start = Instant::now();
-    hook(&path, PAYLOAD, None);
+    hook(&path, PAYLOAD);
     assert!(start.elapsed() < Duration::from_millis(150));
     fs::remove_dir_all(d).unwrap();
 }
@@ -73,7 +72,7 @@ fn oversized_and_malformed_input_fail_open() {
     let listener = UnixListener::bind(&path).unwrap();
     listener.set_nonblocking(true).unwrap();
     for input in [vec![b'x'; 2 * 1024 * 1024], b"not json".to_vec(), vec![]] {
-        hook(&path, &input, None);
+        hook(&path, &input);
         assert!(listener.accept().is_err());
     }
     fs::remove_dir_all(d).unwrap();
@@ -84,7 +83,7 @@ fn delivers_normalized_event() {
     let path = d.join("socket");
     let listener = UnixListener::bind(&path).unwrap();
     listener.set_nonblocking(true).unwrap();
-    hook(&path, PAYLOAD, None);
+    hook(&path, PAYLOAD);
     let (mut stream, _) = listener.accept().expect("hook must connect");
     let mut line = String::new();
     stream.read_to_string(&mut line).unwrap();
@@ -95,47 +94,77 @@ fn delivers_normalized_event() {
     fs::remove_dir_all(d).unwrap();
 }
 #[test]
-fn raw_dir_outside_tmp_is_ignored() {
+fn open_stdin_exits_successfully_without_sending() {
     let d = dir();
-    let outside = std::env::current_dir()
-        .unwrap()
-        .join(format!("raw-test-{}", std::process::id()));
-    hook(&d.join("none"), PAYLOAD, Some(&outside));
-    assert!(!outside.exists());
+    let path = d.join("socket");
+    let listener = UnixListener::bind(&path).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let start = Instant::now();
+    let mut child = command(&path).spawn().unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    stdin.write_all(PAYLOAD).unwrap();
+    while child.try_wait().unwrap().is_none() {
+        if start.elapsed() > Duration::from_secs(1) {
+            child.kill().unwrap();
+            child.wait().unwrap();
+            panic!("hook exceeded stdin deadline");
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success());
+    assert!(output.stdout.is_empty());
+    assert!(listener.accept().is_err());
+    drop(stdin);
     fs::remove_dir_all(d).unwrap();
 }
 
-// Raw capture is a Linux-only Phase 0 tool: on macOS /tmp canonicalizes to /private/tmp.
-#[cfg(target_os = "linux")]
 #[test]
-fn raw_capture_inside_tmp_and_symlink_escape() {
-    use std::os::unix::fs::symlink;
+fn sender_and_listener_reject_existing_unsafe_directory() {
     let d = dir();
-    hook(&d.join("none"), PAYLOAD, Some(&d));
-    let mut expected = PAYLOAD.to_vec();
-    expected.push(b'\n');
-    assert_eq!(fs::read(d.join("claude.jsonl")).unwrap(), expected);
-    fs::remove_file(d.join("claude.jsonl")).unwrap();
-    let outside = std::env::current_dir()
-        .unwrap()
-        .join(format!("raw-escape-{}", std::process::id()));
-    symlink(&outside, d.join("claude.jsonl")).unwrap();
-    hook(&d.join("none"), PAYLOAD, Some(&d));
-    assert!(!outside.exists());
+    let path = d.join("socket");
+    let listener = UnixListener::bind(&path).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let alias = d.join("alias");
+    symlink(&d, &alias).unwrap();
+    for (index, unsafe_path) in [alias.join("socket"), path.clone()].iter().enumerate() {
+        if index == 1 {
+            fs::set_permissions(&d, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        hook(unsafe_path, PAYLOAD);
+        assert!(listener.accept().is_err());
+        let output = Command::new(env!("CARGO_BIN_EXE_u2ac-listen"))
+            .arg(d.join(format!("out-{index}.jsonl")))
+            .env("U2AC_SOCKET", unsafe_path)
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        assert!(String::from_utf8_lossy(&output.stderr).contains("PermissionDenied"));
+        assert!(path.exists());
+    }
     fs::remove_dir_all(d).unwrap();
+}
+
+struct Capture(Child);
+impl Drop for Capture {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
 }
 
 #[test]
 fn listener_and_replay_filter_control_lines() {
-    use std::os::unix::fs::PermissionsExt;
     let d = dir();
     let path = d.join("private/socket");
     let out = d.join("out.jsonl");
-    let mut listener = Command::new(env!("CARGO_BIN_EXE_u2ac-listen"))
-        .arg(&out)
-        .env("U2AC_SOCKET", &path)
-        .spawn()
-        .unwrap();
+    let listener = Capture(
+        Command::new(env!("CARGO_BIN_EXE_u2ac-listen"))
+            .arg(&out)
+            .env("U2AC_SOCKET", &path)
+            .spawn()
+            .unwrap(),
+    );
     let start = Instant::now();
     while !path.exists() && start.elapsed() < Duration::from_secs(3) {
         std::thread::sleep(Duration::from_millis(10));
@@ -153,19 +182,32 @@ fn listener_and_replay_filter_control_lines() {
         fs::metadata(&path).unwrap().permissions().mode() & 0o777,
         0o600
     );
+    assert_eq!(
+        fs::metadata(&out).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
     {
-        let mut stream = std::os::unix::net::UnixStream::connect(&path).unwrap();
+        let mut stream = UnixStream::connect(&path).unwrap();
         stream.write_all(b"\xff\n").unwrap();
     }
-    hook(&path, PAYLOAD, None);
+    hook(&path, PAYLOAD);
     let start = Instant::now();
-    while fs::read_to_string(&out).unwrap_or_default().is_empty()
+    while !fs::read_to_string(&out).unwrap_or_default().ends_with('\n')
         && start.elapsed() < Duration::from_secs(3)
     {
         std::thread::sleep(Duration::from_millis(10));
     }
     let event = fs::read_to_string(&out).unwrap();
     assert!(serde_json::from_str::<AgentEvent>(&event).is_ok());
+    {
+        let mut stream = UnixStream::connect(&path).unwrap();
+        let mut invalid: serde_json::Value = serde_json::from_str(&event).unwrap();
+        invalid["host_id"] = "SECRET_CONTEXT!".into();
+        writeln!(stream, "{invalid}").unwrap();
+        // Oversized but otherwise valid input must not be parsed or recorded.
+        writeln!(stream, "{}{}", " ".repeat(65537), event.trim()).unwrap();
+        writeln!(stream, "  {}  ", event.trim()).unwrap();
+    }
     let input = d.join("replay.jsonl");
     fs::write(&input, format!("{{\"control\":\"ignored\"}}\n{event}")).unwrap();
     assert!(Command::new(env!("CARGO_BIN_EXE_u2ac-replay"))
@@ -176,13 +218,17 @@ fn listener_and_replay_filter_control_lines() {
         .unwrap()
         .success());
     let start = Instant::now();
-    while fs::read_to_string(&out).unwrap().lines().count() < 2
+    while fs::read(&out)
+        .unwrap()
+        .iter()
+        .filter(|&&b| b == b'\n')
+        .count()
+        < 3
         && start.elapsed() < Duration::from_secs(3)
     {
         std::thread::sleep(Duration::from_millis(10));
     }
-    listener.kill().unwrap();
-    listener.wait().unwrap();
-    assert_eq!(fs::read_to_string(&out).unwrap().lines().count(), 2);
+    drop(listener);
+    assert_eq!(fs::read_to_string(&out).unwrap(), event.repeat(3));
     fs::remove_dir_all(d).unwrap();
 }

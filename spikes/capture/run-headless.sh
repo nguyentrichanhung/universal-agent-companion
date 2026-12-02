@@ -1,47 +1,59 @@
 #!/usr/bin/env bash
-# Phase 0 capture: one small headless Claude Code and Codex session in a scratch
-# project with project-scoped U2AC hooks. Never touches ~/.claude or ~/.codex.
 # Usage: run-headless.sh <dir with u2ac-hook and u2ac-listen> [claude|codex|both]
 set -euo pipefail
-BIN=${1:?release dir with u2ac-hook and u2ac-listen}
+umask 077
+BIN=$(cd "${1:?dir with u2ac-hook and u2ac-listen}" && pwd)
 WHICH=${2:-both}
+case "$WHICH" in claude|codex|both) ;; *) exit 2 ;; esac
 HERE=$(cd "$(dirname "$0")" && pwd)
-OUT=/tmp/u2ac-p0
-SCRATCH=$OUT/scratch
-mkdir -p "$OUT/raw"
-if [ ! -d "$SCRATCH/.git" ]; then
-  mkdir -p "$SCRATCH"
+mkdir -p /tmp/u2ac-p0
+OUT=$(mktemp -d /tmp/u2ac-p0/headless.XXXXXXXX)
+PROMPT='Read calc.py, find the add function, fix the bug so test_calc.py passes, run python3 -m pytest -q, then stop.'
+
+run() (
+  p=$1; shift
+  SCRATCH=$(mktemp -d "$OUT/project.XXXXXXXX")
+  listener=
+  cleanup() {
+    if [ -n "$listener" ]; then
+      kill "$listener" 2>/dev/null || true
+      wait "$listener" 2>/dev/null || true
+    fi
+    rm -rf -- "$SCRATCH"
+  }
+  trap 'status=$?; cleanup; exit "$status"' EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
   cd "$SCRATCH"
   git init -q
   printf 'def add(a, b):\n    return a - b\n' > calc.py
   printf 'from calc import add\n\n\ndef test_add():\n    assert add(2, 3) == 5\n' > test_calc.py
   git add calc.py test_calc.py
   git -c user.name=u2ac -c user.email=u2ac@local commit -qm scratch
-fi
-cd "$SCRATCH"
-mkdir -p .claude .codex
-sed "s#@U2AC_HOOK@#$BIN/u2ac-hook#" "$HERE/claude-settings.json" > .claude/settings.json
-sed "s#@U2AC_HOOK@#$BIN/u2ac-hook#" "$HERE/codex-hooks.json" > .codex/hooks.json
-export U2AC_SOCKET=$OUT/capture.sock U2AC_RAW_DIR=$OUT/raw
-PROMPT='Read calc.py, find the add function, fix the bug so test_calc.py passes, run python3 -m pytest -q, then stop.'
-
-run() { # $1 provider, rest = command line
-  local p=$1; shift
-  rm -f "$U2AC_SOCKET"
+  mkdir -p .claude .codex
+  sed "s#@U2AC_HOOK@#$BIN/u2ac-hook#" "$HERE/claude-settings.json" > .claude/settings.json
+  sed "s#@U2AC_HOOK@#$BIN/u2ac-hook#" "$HERE/codex-hooks.json" > .codex/hooks.json
+  export U2AC_SOCKET=$SCRATCH/capture.sock
   "$BIN/u2ac-listen" "$OUT/$p-headless.jsonl" &
-  local listener=$!
-  sleep 0.5
-  "$@" || echo "$p exited with $?"
-  sleep 1
-  kill "$listener" 2>/dev/null || true
-  wait "$listener" 2>/dev/null || true
-  git checkout -q -- calc.py  # reset scratch for the next provider
-}
+  listener=$!
+  for ((i=0; i<50; i++)); do
+    if [ -S "$U2AC_SOCKET" ]; then break; fi
+    kill -0 "$listener" || exit 1
+    sleep .1
+  done
+  [ -S "$U2AC_SOCKET" ]
+  status=0
+  "$@" || status=$?
+  # Let the listener consume the provider's final hook writes before cleanup.
+  sleep .5
+  if [ "$status" -eq 0 ]; then wc -l "$OUT/$p-headless.jsonl"; fi
+  exit "$status"
+)
 
+printf 'Normalized diagnostics: %s\n' "$OUT"
 if [ "$WHICH" != codex ]; then
-  run claude claude -p "$PROMPT" --permission-mode acceptEdits --allowedTools 'Bash(python3 -m pytest*)'
+  run claude claude -p "$PROMPT"
 fi
 if [ "$WHICH" != claude ]; then
-  run codex codex exec --sandbox workspace-write "$PROMPT"
+  run codex codex exec "$PROMPT"
 fi
-wc -l "$OUT"/*-headless.jsonl

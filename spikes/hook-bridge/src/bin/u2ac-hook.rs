@@ -1,15 +1,13 @@
 use socket2::{Domain, SockAddr, Socket, Type};
 use std::{
-    fs::OpenOptions,
     io::{Read, Write},
-    os::unix::fs::OpenOptionsExt,
-    path::Path,
+    sync::mpsc,
     time::{Duration, Instant},
 };
 use u2ac_protocol::{
     event::Provider,
     normalize::{normalize, MAX_INPUT_BYTES},
-    socket::socket_path,
+    socket::{parent_dir, private_dir_ok, socket_path},
 };
 
 fn run() -> Option<()> {
@@ -17,9 +15,9 @@ fn run() -> Option<()> {
     if args.next()?.as_str() != "--provider" {
         return None;
     }
-    let (provider, name) = match args.next()?.as_str() {
-        "claude" => (Provider::Claude, "claude"),
-        "codex" => (Provider::Codex, "codex"),
+    let provider = match args.next()?.as_str() {
+        "claude" => Provider::Claude,
+        "codex" => Provider::Codex,
         _ => return None,
     };
     if args.next().is_some() {
@@ -33,22 +31,6 @@ fn run() -> Option<()> {
     if input.len() > MAX_INPUT_BYTES {
         return None;
     }
-    if let Some(dir) = std::env::var_os("U2AC_RAW_DIR") {
-        if let Ok(dir) = Path::new(&dir).canonicalize() {
-            if dir.starts_with("/tmp") && dir != Path::new("/tmp") {
-                if let Ok(mut file) = OpenOptions::new()
-                    .create(true)
-                    .append(true)
-                    .mode(0o600)
-                    .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-                    .open(dir.join(format!("{name}.jsonl")))
-                {
-                    let _ = file.write_all(&input);
-                    let _ = file.write_all(b"\n");
-                }
-            }
-        }
-    }
     let raw = serde_json::from_slice(&input).ok()?;
     let now = time::OffsetDateTime::now_utc()
         .format(&time::format_description::well_known::Rfc3339)
@@ -56,13 +38,14 @@ fn run() -> Option<()> {
     let event = normalize(provider, &raw, &now)?;
     let mut line = serde_json::to_vec(&event).ok()?;
     line.push(b'\n');
+    let path = socket_path();
+    if !private_dir_ok(parent_dir(&path)) {
+        return None;
+    }
     let start = Instant::now();
     let socket = Socket::new(Domain::UNIX, Type::STREAM, None).ok()?;
     socket
-        .connect_timeout(
-            &SockAddr::unix(socket_path()).ok()?,
-            Duration::from_millis(100),
-        )
+        .connect_timeout(&SockAddr::unix(path).ok()?, Duration::from_millis(100))
         .ok()?;
     let remaining = Duration::from_millis(100).checked_sub(start.elapsed())?;
     if remaining.is_zero() {
@@ -74,5 +57,11 @@ fn run() -> Option<()> {
     Some(())
 }
 fn main() {
-    let _ = run();
+    // Exiting the process also stops the worker if stdin is still waiting for EOF.
+    let start = Instant::now();
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(run());
+    });
+    let _ = rx.recv_timeout(Duration::from_millis(500).saturating_sub(start.elapsed()));
 }

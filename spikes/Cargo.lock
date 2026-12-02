@@ -3847,7 +3847,6 @@ checksum = "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20"
 name = "u2ac-hook-bridge"
 version = "0.1.0"
 dependencies = [
- "libc",
  "serde_json",
  "socket2 0.5.10",
  "time",
@@ -3858,7 +3857,6 @@ dependencies = [
 name = "u2ac-overlay"
 version = "0.1.0"
 dependencies = [
- "libc",
  "serde",
  "serde_json",
  "tauri",
@@ -3875,6 +3873,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "time",
  "uuid",
 ]
 

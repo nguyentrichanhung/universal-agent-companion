@@ -49,6 +49,7 @@ pub enum ToolCategory {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Payload {
+    #[serde(deserialize_with = "Option::deserialize")]
     pub tool_category: Option<ToolCategory>,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -59,9 +60,55 @@ pub struct AgentEvent {
     pub provider: Provider,
     pub host_id: String,
     pub session_id: String,
+    #[serde(deserialize_with = "Option::deserialize")]
     pub turn_id: Option<String>,
+    #[serde(deserialize_with = "Option::deserialize")]
     pub tool_call_id: Option<String>,
     pub event: EventKind,
     pub occurred_at: String,
     pub payload: Payload,
+}
+
+pub fn validate(event: &AgentEvent) -> Result<(), String> {
+    fn hashed(id: &str) -> bool {
+        id.len() == 16
+            && id
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    }
+    let host = &event.host_id;
+    let stamp = &event.occurred_at;
+    let fields = [
+        ("schema_version", event.schema_version == "1.0"),
+        (
+            "event_id",
+            event.event_id.len() == 36 && uuid::Uuid::parse_str(&event.event_id).is_ok(),
+        ),
+        (
+            "host_id",
+            (1..=64).contains(&host.len())
+                && host
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-'),
+        ),
+        ("session_id", hashed(&event.session_id)),
+        ("turn_id", event.turn_id.as_deref().is_none_or(hashed)),
+        (
+            "tool_call_id",
+            event.tool_call_id.as_deref().is_none_or(hashed),
+        ),
+        (
+            "occurred_at",
+            (stamp.ends_with(['Z', 'z']) || stamp.ends_with("+00:00"))
+                && time::OffsetDateTime::parse(
+                    stamp,
+                    &time::format_description::well_known::Rfc3339,
+                )
+                .is_ok(),
+        ),
+    ];
+    match fields.into_iter().find(|(_, valid)| !valid) {
+        Some((name, _)) => Err(format!("invalid v1 {name}")),
+        None => Ok(()),
+    }
 }

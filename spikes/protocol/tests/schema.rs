@@ -83,3 +83,32 @@ fn real_fixtures_validate() {
     }
     assert!(count > 0, "no fixture events found");
 }
+
+#[test]
+fn rejects_invalid_values_in_known_event_fields() {
+    use u2ac_protocol::event::{validate, AgentEvent};
+    let line = include_str!("../../../fixtures/synthetic/lifecycle.jsonl")
+        .lines()
+        .next()
+        .unwrap();
+    let valid: serde_json::Value = serde_json::from_str(line).unwrap();
+    assert!(validate(&serde_json::from_value(valid.clone()).unwrap()).is_ok());
+    for (field, value) in [
+        ("schema_version", "2.0"),
+        ("event_id", "00000000000040008000000000000012"),
+        ("host_id", "LOCAL!"),
+        ("session_id", "111111111111111X"),
+        ("turn_id", "private-turn-id"),
+        ("tool_call_id", "private-tool-id"),
+        ("occurred_at", "2026-12-02T12:00:00+09:00"),
+        ("occurred_at", "2026-02-30T12:00:00Z"),
+    ] {
+        let mut json = valid.clone();
+        json[field] = value.into();
+        let event: AgentEvent = serde_json::from_value(json).unwrap();
+        assert!(validate(&event).unwrap_err().ends_with(field));
+    }
+    let mut missing = valid;
+    missing.as_object_mut().unwrap().remove("tool_call_id");
+    assert!(serde_json::from_value::<AgentEvent>(missing).is_err());
+}

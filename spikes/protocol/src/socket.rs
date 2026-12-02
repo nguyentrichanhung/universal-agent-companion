@@ -1,4 +1,89 @@
-use std::path::PathBuf;
+use std::{
+    fs::{self, DirBuilder, Permissions},
+    io::{self, BufRead},
+    os::unix::{
+        fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt},
+        net::{UnixListener, UnixStream},
+    },
+    path::{Path, PathBuf},
+};
+
+const MAX_LINE: usize = 64 * 1024;
+
+pub fn parent_dir(path: &Path) -> &Path {
+    path.parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."))
+}
+
+pub fn private_dir_ok(dir: &Path) -> bool {
+    fs::symlink_metadata(dir).is_ok_and(|meta| {
+        meta.is_dir() && meta.mode() & 0o7777 == 0o700 && meta.uid() == unsafe { libc::geteuid() }
+    })
+}
+
+pub fn bind(path: &Path) -> io::Result<UnixListener> {
+    let dir = parent_dir(path);
+    DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+    if !private_dir_ok(dir) {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!(
+                "socket directory must be owned by this user with mode 0700: {}",
+                dir.display()
+            ),
+        ));
+    }
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_socket() => match UnixStream::connect(path) {
+            Ok(_) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::AddrInUse,
+                    "socket is already active",
+                ))
+            }
+            Err(err) if err.kind() == io::ErrorKind::ConnectionRefused => fs::remove_file(path)?,
+            Err(err) => return Err(err),
+        },
+        Ok(_) => {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "socket path is not a socket",
+            ))
+        }
+        Err(err) if err.kind() == io::ErrorKind::NotFound => (),
+        Err(err) => return Err(err),
+    }
+    let listener = UnixListener::bind(path)?;
+    fs::set_permissions(path, Permissions::from_mode(0o600))?;
+    Ok(listener)
+}
+
+pub fn read_lines(mut reader: impl BufRead, mut handle: impl FnMut(&[u8])) -> io::Result<()> {
+    let mut line = Vec::new();
+    let mut oversized = false;
+    loop {
+        let buffer = reader.fill_buf()?;
+        if buffer.is_empty() {
+            return Ok(());
+        }
+        let newline = buffer.iter().position(|&byte| byte == b'\n');
+        let len = newline.unwrap_or(buffer.len());
+        oversized |= line.len() + len > MAX_LINE;
+        if !oversized {
+            line.extend_from_slice(&buffer[..len]);
+        }
+        reader.consume(len + usize::from(newline.is_some()));
+        if newline.is_some() {
+            if !oversized {
+                handle(&line);
+            }
+            line.clear();
+            oversized = false;
+        }
+    }
+}
+
 pub fn socket_path() -> PathBuf {
     if let Some(value) = std::env::var_os("U2AC_SOCKET").filter(|v| !v.is_empty()) {
         return value.into();
@@ -19,6 +104,45 @@ pub fn socket_path() -> PathBuf {
 }
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use std::io::BufReader;
+
+    #[test]
+    fn read_lines_caps_and_drains_oversized_lines() {
+        let input = [
+            vec![b'x'; MAX_LINE],
+            b"\n".to_vec(),
+            vec![b'y'; MAX_LINE + 1],
+            b"\nok\npartial".to_vec(),
+        ]
+        .concat();
+        let mut lines = Vec::new();
+        read_lines(BufReader::with_capacity(1024, input.as_slice()), |line| {
+            lines.push(line.to_vec())
+        })
+        .unwrap();
+        assert_eq!(lines, [vec![b'x'; MAX_LINE], b"ok".to_vec()]);
+    }
+    #[test]
+    fn rejects_existing_private_directory_owned_by_another_user() {
+        let uid = unsafe { libc::geteuid() };
+        // These system directories need not be readable to inspect their owner and mode.
+        let found = ["/root", "/var/root", "/var/lib/private", "/home"]
+            .into_iter()
+            .map(Path::new)
+            .find(|dir| {
+                fs::symlink_metadata(dir).is_ok_and(|meta| {
+                    meta.is_dir() && meta.mode() & 0o7777 == 0o700 && meta.uid() != uid
+                })
+            });
+        if let Some(dir) = found {
+            assert!(!private_dir_ok(dir));
+            eprintln!("rejected foreign 0700 directory: {}", dir.display());
+        } else {
+            eprintln!("skipped: no foreign 0700 directory available");
+        }
+    }
+
     #[test]
     fn path_precedence() {
         let names = ["U2AC_SOCKET", "XDG_RUNTIME_DIR", "TMPDIR"];
