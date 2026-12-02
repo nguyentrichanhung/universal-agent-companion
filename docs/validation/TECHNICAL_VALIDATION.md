@@ -71,7 +71,7 @@ Mọi kết quả runtime dưới đây `unknown` — **chờ người dùng ch�
 | 7. Desktop: listener mặc định, hook Codex/Claude, từ chối quyền | `unknown` (hai app `untested`) |
 | 8. Log/ảnh người dùng gửi lại | `unknown` |
 
-`verified`: [Workflow](../../.github/workflows/spike-macos.yml) chuyển từ `macos-14` đã nghỉ sang `macos-latest` sau lượt đầu không chạy được; tại mốc báo cáo lượt mới đang chạy. `unknown`: build/artefact cuối cùng; cấu hình spike dùng `macOSPrivateApi`, không có bằng chứng ký/notarize hay phân phối App Store.
+`verified`: [Workflow](../../.github/workflows/spike-macos.yml) chuyển từ `macos-14` đã nghỉ sang `macos-latest` sau lượt đầu không chạy được; lượt thứ hai fail ở test capture thô (chỉ dành cho Linux, đã giới hạn test về Linux). Lượt thứ ba thành công trên runner macOS 26.7.2 arm64: test protocol + bridge đạt, build `.app` arm64 chưa ký (binary `u2ac-overlay`) và các binary bridge Mach-O arm64; artefact `u2ac-spike-macos-arm64` đã tải về và kiểm nội dung. Build thành công không chứng minh runtime overlay trên Mac. `unknown`: cấu hình spike dùng `macOSPrivateApi`, không có bằng chứng ký/notarize hay phân phối App Store.
 
 ## Phụ lục bằng chứng và công việc còn mở
 
