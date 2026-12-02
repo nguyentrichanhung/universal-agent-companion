@@ -83,7 +83,7 @@ H=~/u2ac-spike/bin/u2ac-hook
 cp ~/u2ac-spike/capture/claude-settings.json .claude/settings.json
 cp ~/u2ac-spike/capture/codex-hooks.json .codex/hooks.json
 sed -i '' "s#@U2AC_HOOK@#$H#" .claude/settings.json .codex/hooks.json
-export U2AC_SOCKET=/tmp/u2ac-mac-capture.sock
+unset U2AC_SOCKET   # overlay đã tắt ở mục 5; listener dùng socket mặc định
 ~/u2ac-spike/bin/u2ac-listen ~/u2ac-spike/mac-cli.jsonl &
 claude -p "Read calc.py and fix add so add(2,3)==5" --permission-mode acceptEdits
 codex exec --sandbox workspace-write "Read calc.py and fix add so add(2,3)==5"
@@ -105,12 +105,14 @@ Làm với thư mục `~/u2ac-scratch` ở mục 6 (hook phạm vi project, khô
 
 | # | Kiểm tra | Kết quả |
 |---|---|---|
-| 7.1 | Chạy lại `u2ac-listen ~/u2ac-spike/mac-desktop.jsonl &` với cùng `U2AC_SOCKET`. Lưu ý: app Desktop không thừa hưởng biến môi trường của Terminal, nên mục này cần socket mặc định — xem ghi chú bên dưới | |
+| 7.1 | Trong Terminal: `unset U2AC_SOCKET; ~/u2ac-spike/bin/u2ac-listen ~/u2ac-spike/mac-desktop.jsonl &` (socket mặc định) | |
 | 7.2 | Codex Desktop: mở project `~/u2ac-scratch`, duyệt hook trong Settings > Hooks, gửi prompt sửa `calc.py`. Có dòng sự kiện `codex` mới không? | |
 | 7.3 | Claude Desktop (tab Code): mở `~/u2ac-scratch`, gửi cùng prompt. Có dòng sự kiện `claude` mới không? | |
 | 7.4 | Trong một trong hai app, để agent xin quyền (ví dụ chạy lệnh shell) rồi từ chối; ghi lại pose/sự kiện | |
 
-Ghi chú socket cho mục 7: app Desktop không thấy `U2AC_SOCKET` đặt trong Terminal. Vì vậy chạy listener **không** đặt `U2AC_SOCKET` (`env -u U2AC_SOCKET ~/u2ac-spike/bin/u2ac-listen ~/u2ac-spike/mac-desktop.jsonl &`) để nó dùng đường dẫn mặc định dưới `$TMPDIR/u2ac/`. Nếu không thu được dòng nào, ghi `không kiểm được` kèm mô tả; agent sẽ điều tra (có thể do `$TMPDIR` của app khác với Terminal).
+Nếu không thu được dòng nào, ghi `không kiểm được` kèm mô tả; agent sẽ điều tra (có thể do `$TMPDIR` của app khác với Terminal).
+
+Tuỳ chọn, để xem nhân vật phản ứng trực tiếp: dừng listener (`kill %1`), chạy lại overlay như mục 1, rồi gửi prompt trong Codex Desktop / Claude Desktop và quan sát pose. Ghi nhận xét: ______
 
 Nếu một app yêu cầu sửa cấu hình toàn cục (`~/.codex/hooks.json` hoặc `~/.claude/settings.json`) mới chạy hook: **sao lưu trước** (`cp <file> <file>.bak-u2ac`), thêm hook, kiểm, rồi **khôi phục** (`mv <file>.bak-u2ac <file>`). Không bắt buộc; có thể ghi `không kiểm được`.
 
