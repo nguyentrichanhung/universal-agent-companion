@@ -38,3 +38,7 @@ dist/
 /promo/
 # 本机项目汇总迁移简报（项目目录管理文档，非插件产物）
 /MIGRATION_BRIEF.md
+
+# U2AC: private character-pack material (public origin)
+/character-pack/reference/
+/character-pack/reports/generation-log.json
