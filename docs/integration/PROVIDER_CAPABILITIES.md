@@ -43,7 +43,8 @@ Cột: CLI-L = CLI trên Linux (máy này), CLI-M = CLI trên macOS, DT-M = Desk
 | tool.failed | — (PostToolUse cũng chạy khi Bash exit ≠ 0) | unsupported | — | — | PostToolUseFailure | verified | untested | untested |
 | approval.requested | PermissionRequest | verified | untested | untested | PermissionRequest | verified | untested | untested |
 | approval.resolved | — | unsupported | — | — | — | unsupported | — | — |
-| subagent.started / ended | SubagentStart / SubagentStop | documented | untested | untested | SubagentStart / SubagentStop | documented | untested | untested |
+| subagent.started | SubagentStart | documented | untested | untested | SubagentStart | documented | untested | untested |
+| subagent.ended | SubagentStop | documented | untested | untested | SubagentStop | verified (fixture tương tác) | untested | untested |
 
 `approval.requested` và `turn.interrupted` đã xác minh bằng phiên tương tác thật (`docs/validation/INTERACTIVE_CAPTURE.md`).
 
@@ -53,9 +54,11 @@ Cột: CLI-L = CLI trên Linux (máy này), CLI-M = CLI trên macOS, DT-M = Desk
 |---|---|---|
 | Xin quyền | `PreToolUse` rồi `PermissionRequest` (không có `tool_use_id`) | Như Codex |
 | Người dùng cho phép | `PostToolUse` của cùng tool | Như Codex |
-| Người dùng từ chối | `Interrupt` → `turn.interrupted` | **Không có sự kiện nào** (không `PostToolUse`, không `Stop`); lượt kế tiếp bắt đầu bằng `UserPromptSubmit` |
+| Người dùng từ chối trong hộp thoại thủ công | `Interrupt` → `turn.interrupted` | **Không thấy sự kiện từ các hook đã đăng ký** (không `PostToolUse`, không `Stop`); lượt kế tiếp bắt đầu bằng `UserPromptSubmit` |
 | Esc khi tool đang chạy | `Interrupt` → `turn.interrupted` | Không kiểm được: hook toàn cục của người dùng chặn `sleep`; Claude không có hook ngắt |
 | Thoát phiên bằng `/exit` | Không thấy `SessionEnd` khi phiên chạy qua daemon `codex app-server` | `SessionEnd` |
+
+Claude có hook `PermissionDenied` được tài liệu mô tả cho auto mode, không phải người dùng bấm từ chối trong hộp thoại thủ công; chưa kiểm auto mode.
 
 Hệ quả cho reducer: `turn.started` mới trong cùng phiên phải dọn tool và yêu cầu duyệt còn treo của lượt trước; nếu không, Claude sẽ kẹt ở `waiting` sau mỗi lần từ chối. Phiên Codex qua daemon có thể không bao giờ gửi `session.ended`, nên P1 cần timeout stale.
 
@@ -79,16 +82,18 @@ Codex đọc file bằng `Bash` (ví dụ `sed`, `cat`), nên với Codex nhân 
 
 ## Khoảng trống tương quan
 
-- `PermissionRequest` của **cả hai** provider không có `tool_use_id`. U2AC gắn yêu cầu duyệt vào tool vừa bắt đầu gần nhất trong cùng phiên; đây là tương quan **tự suy ra**, không phải dữ liệu của provider.
-- Không provider nào báo kết quả duyệt (`approval.resolved`). Khi người dùng từ chối, có thể không có `PostToolUse`; trạng thái `waiting` có thể kéo dài đến hết turn (sẽ xác nhận bằng phiên tương tác).
+- `PermissionRequest` của **cả hai** provider không có `tool_use_id`. U2AC gắn yêu cầu duyệt vào tool duy nhất đang chạy phù hợp category (nếu có) trong cùng phiên; nếu không thì giữ chưa quy kết; đây là tương quan **tự suy ra**, không phải dữ liệu của provider.
+- Không provider nào báo kết quả duyệt (`approval.resolved`). Khi người dùng từ chối, có thể không có `PostToolUse`; trạng thái `waiting` có thể kéo dài đến hết turn (như đã quan sát với hộp thoại thủ công của Claude).
 - Claude không có `turn_id`; Codex có `turn_id` trên các hook theo turn.
 - `occurred_at` là thời điểm bridge quan sát, không phải timestamp của provider.
 
 ## Fixture
 
+Cờ headless dưới đây ghi lại điều kiện thu cũ: fixture chứng minh vòng đời, không chứng minh chế độ quyền mặc định.
+
 | File | Nguồn | Số sự kiện |
 |---|---|---|
-| `fixtures/claude/headless-linux.jsonl` | `claude -p`, `--permission-mode acceptEdits`, scratch project | 19 |
+| `fixtures/claude/headless-linux.jsonl` | `claude -p --permission-mode acceptEdits --allowedTools 'Bash(python3 -m pytest*)'`, scratch project | 19 |
 | `fixtures/codex/headless-linux.jsonl` | `codex exec --sandbox workspace-write`, scratch project | 12 |
 | `fixtures/claude/interactive-linux.jsonl` | `claude` tương tác: từ chối, cho phép, cho phép (`mv`) | 16 |
 | `fixtures/codex/interactive-linux.jsonl` | `codex` TUI qua daemon: từ chối, cho phép, Esc khi `sleep` | 13 |

@@ -32,13 +32,13 @@
 |---|---|---|---|
 | Transparency và private API Mac | `verified`: config bật `macOSPrivateApi`; runtime/ký `unknown`, chờ người dùng chạy [MAC_CHECKLIST.md](docs/validation/MAC_CHECKLIST.md). | `proposed`: giữ gate yêu cầu cứng; kiểm ký/notarize ngoài Store; nếu fail, so Electron trước khi xin đổi. | A1 |
 | Compositor Linux/Wayland | `verified`: GNOME Xorg có lần PASS; Wayland `untested`. | `proposed`: ma trận compositor, giảm cấp hoặc ghi unsupported theo dữ liệu thật. | A1 |
-| Mất click đầu và phép thử tray dễ vỡ | `verified`: một lượt controller 0→0 sau map, tray tọa độ cố định. | `proposed`: tái lập timing/stacking, xác nhận đã sẵn sàng nhận click và tìm tray không dựa tọa độ; chạy lặp. | A1, A6 |
+| Mất click đầu và phép thử tray dễ vỡ | `verified`: một lượt controller 0→0 sau map, tray tọa độ cố định. | `proposed`: P1: Tổng quát hóa tìm tray theo màn hình và kiểm cửa sổ đã sẵn sàng nhận click và tìm tray không dựa tọa độ; chạy lặp. | A1, A6 |
 | Hook Desktop | `untested`: hai app; tài liệu không thay capture. | `proposed`: test riêng app, project trust, biến môi trường và quyền; công bố gap. | A2 |
 | Môi trường daemon / socket mặc định | `verified`: Codex TUI không thấy override terminal; có thể thiếu `session.ended`. | `proposed`: bind mặc định, override chỉ test, stale 10 phút, báo lỗi mode 0700 không panic. | A1, A4 |
-| Khoảng trống tương quan | `verified`: permission thiếu ID tool, Claude thiếu ID turn, gắn tool mới nhất là heuristic; hook có sẵn gây nhiễu. | `proposed`: fixture thiếu/trùng/sai thứ tự, dọn đúng phiên, đánh dấu suy ra, degrade nếu bằng chứng mâu thuẫn. | A4 |
-| Không quan sát kết quả duyệt | `verified`: không có `approval.resolved` trong capture; Claude từ chối không phát event. | `proposed`: không hiển thị đã duyệt; xóa pending theo tool/lượt hoặc chuyển stale, test song song. | A2, A4 |
+| Khoảng trống tương quan | `verified`: permission thiếu ID tool, Claude thiếu ID turn, chỉ suy ra khi có duy nhất một tool phù hợp; hook có sẵn gây nhiễu. | `proposed`: fixture thiếu/trùng/sai thứ tự, dọn đúng phiên, đánh dấu suy ra, degrade nếu bằng chứng mâu thuẫn. | A4 |
+| Không quan sát kết quả duyệt | `verified`: không có `approval.resolved` trong capture; hộp thoại từ chối thủ công của Claude không có event từ hook đã đăng ký. | `proposed`: không hiển thị đã duyệt; xóa pending theo tool/lượt hoặc chuyển stale, test song song. | A2, A4 |
 | Giấy phép art | `unknown`: giấy phép Rose Chibi; MIT chỉ xác nhận mã upstream. | `proposed`: không bundle art chưa rõ quyền, dùng placeholder có quyền phân phối. | A5 |
-| Riêng tư dữ liệu | `verified`: fixture qua grep mẫu nhạy cảm; raw capture Linux-only và ảnh desktop chỉ cục bộ. | `proposed`: không lưu raw/telemetry, allowlist, test rò và IPC cùng user, dùng fixture sạch cho công khai. | A2, A6 |
+| Riêng tư dữ liệu | `verified`: fixture qua grep mẫu nhạy cảm; bridge không ghi stdin; chẩn đoán Linux chỉ ghi vùng overlay trong thư mục riêng 0700. | `proposed`: không lưu raw/telemetry, allowlist, test rò và IPC cùng user, dùng fixture sạch cho công khai. | A2, A6 |
 | An toàn cấu hình | `untested`: installer/rollback sản phẩm. | `proposed`: trộn có kiểm tra, backup, ghi nguyên tử, giữ quyền và trust, gỡ riêng đăng ký của U2AC. | A2 |
 
 Bằng chứng nền: [kiểm chứng kỹ thuật](docs/validation/TECHNICAL_VALIDATION.md), [kiến trúc](docs/architecture/ARCHITECTURE.md), [ma trận hook](docs/integration/PROVIDER_CAPABILITIES.md), [audit](docs/validation/UPSTREAM_AUDIT.md).

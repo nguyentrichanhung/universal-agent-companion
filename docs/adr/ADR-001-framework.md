@@ -16,8 +16,8 @@
 
 ## Bằng chứng
 
-`verified`: [Kiểm chứng Linux và tiến độ build Mac](../validation/TECHNICAL_VALIDATION.md), [script Linux](../../spikes/overlay/linux-check.sh), [cấu hình Tauri](../../spikes/overlay/src-tauri/tauri.conf.json), [workflow Mac](../../.github/workflows/spike-macos.yml). Workflow chuyển từ runner đã nghỉ sang `macos-latest`; kết quả build `unknown` tại mốc báo cáo.
+`verified`: [Kiểm chứng Linux và tiến độ build Mac](../validation/TECHNICAL_VALIDATION.md), [script Linux](../../spikes/overlay/linux-check.sh), [cấu hình Tauri](../../spikes/overlay/src-tauri/tauri.conf.json), [workflow Mac](../../.github/workflows/spike-macos.yml). Workflow chuyển từ runner đã nghỉ sang `macos-latest`; build `verified` trên CI `macos-latest` (macOS 26.7.2 arm64), runtime `unknown`.
 
 ## Rủi ro
 
-`verified`: Spike bật `macOSPrivateApi`. `proposed`: Không lập kế hoạch phân phối qua Mac App Store với cấu hình dùng private API; kiểm tra lộ trình ký/notarize ngoài Store riêng trước phát hành. Ký, notarize và tương thích runtime Mac đều `unknown`, chờ người dùng chạy [MAC_CHECKLIST.md](../validation/MAC_CHECKLIST.md) cho phần runtime. Linux phụ thuộc compositor; tọa độ tray của phép thử hiện cố định (`verified`), không phải giao kèo UI.
+`verified`: Spike bật `macOSPrivateApi`. Tham khảo chính thức Tauri: [cấu hình `macOSPrivateApi`](https://v2.tauri.app/reference/config/#macosprivateapi), [phân phối](https://v2.tauri.app/distribute/) (truy cập 2026-12-02). `proposed`: Không lập kế hoạch phân phối qua Mac App Store với cấu hình dùng private API; kiểm tra lộ trình ký/notarize ngoài Store riêng trước phát hành. Ký, notarize và tương thích runtime Mac đều `unknown`, chờ người dùng chạy [MAC_CHECKLIST.md](../validation/MAC_CHECKLIST.md) cho phần runtime. Linux phụ thuộc compositor; tọa độ tray của phép thử hiện cố định (`verified`), không phải giao kèo UI.

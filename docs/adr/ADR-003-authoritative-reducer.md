@@ -16,11 +16,12 @@
 | `session.ended` | Xóa riêng phiên; nếu không còn phiên thì `idle` | `verified` |
 | `turn.started` | Xóa tool, approval và phản hồi cũ; bật lượt, hiện `processing` nếu không có ưu tiên cao hơn | `verified` |
 | `tool.started` | Có ID: thay bản ghi cùng ID và đưa tool lên cuối; thiếu ID: không ghi tool; category thiếu dùng `other` | `verified` |
-| `tool.completed` / `tool.failed` | Bỏ approval `__unattributed__`; có ID thì bỏ đúng tool và approval cùng ID; failure đặt `error` thoáng qua. Không tắt cờ lượt | `verified` |
-| `approval.requested` | Ghi theo ID rõ ràng, nếu thiếu thì theo tool mới nhất, nếu không có thì `__unattributed__`; suy ra không phải tương quan được provider xác nhận | `verified` |
+| `tool.completed` / `tool.failed` | Giữ approval `__unattributed__` đến ranh giới lượt/phiên; có ID thì bỏ đúng tool và approval cùng ID; failure đặt `error` thoáng qua. Không tắt cờ lượt | `verified` |
+| `approval.requested` | Ghi theo ID rõ ràng, nếu thiếu thì theo tool duy nhất phù hợp category nếu có, nếu không thì `__unattributed__`; suy ra không phải tương quan được provider xác nhận | `verified` |
 | `approval.resolved` | Chỉ bỏ approval đúng ID; thiếu ID không đổi. Không có hook thật phát sự kiện này trong dữ liệu đã kiểm | `verified` |
 | `turn.completed` / `turn.failed` / `turn.interrupted` | Tắt lượt, xóa tool, approval và phản hồi cũ; đặt lần lượt `completed` / `error` / `interrupted` | `verified` |
-| `model.processing`, `subagent.started` / `subagent.ended`, `agent.disconnected` / `agent.reconnected` | Không đổi vòng đời ở spike, chỉ cập nhật lần quan sát | `verified` |
+| `subagent.started` / `subagent.ended` | Parse được, chỉ cập nhật lần quan sát; không đổi vòng đời ở spike | `verified` |
+| `model.processing`, `agent.disconnected` / `agent.reconnected` | Không thuộc enum/schema v1, spike không parse | `proposed` P1 |
 | Hết hạn phản hồi | `error` sau 3 giây, `interrupted` và `completed` sau 2 giây; tính lại ưu tiên, không làm kết thúc lượt | `verified` |
 | 10 phút không sự kiện / dữ liệu thiếu hoặc mâu thuẫn không đối soát được | `unknown`, không tính stale như đang bận hoặc đã hoàn tất | `proposed` P1 |
 | Listener mất kết nối | `disconnected`; khi khôi phục, chỉ dựng lại từ bằng chứng hợp lệ, nếu thiếu thì `unknown` | `proposed` P1 |
@@ -33,4 +34,4 @@
 
 `proposed`: Bác reducer Rust và TS chạy song song vì dễ lệch nghĩa. Giữ thứ tự ưu tiên, tách stale/disconnected khỏi các phiên đang hoạt động; ưu tiên phiên được chọn khi chọn phiên theo giao diện, còn tổng hợp dùng recency và khóa phiên làm tie-break ổn định. Thêm test fixture về parallel/nested, trùng/sai thứ tự, restart, stale và reconnect.
 
-`verified`: [Test reducer](../../spikes/protocol/tests/reduce.rs) và [kết quả tương tác](../integration/PROVIDER_CAPABILITIES.md): Claude không phát sự kiện khi từ chối, nên lượt mới dọn trạng thái treo; Codex daemon có thể thiếu `session.ended`. Nhiều tool cùng lúc làm phép gắn approval vào tool mới nhất không chắc chắn; gộp nhiều approval thiếu ID có thể mất phân biệt (`verified` theo cấu trúc set trong spike).
+`verified`: [Test reducer](../../spikes/protocol/tests/reduce.rs) và [kết quả tương tác](../integration/PROVIDER_CAPABILITIES.md): Không thấy sự kiện từ hook Claude đã đăng ký khi từ chối trong hộp thoại thủ công, nên lượt mới dọn trạng thái treo; Codex daemon có thể thiếu `session.ended`. Khi không xác định được một tool phù hợp, spike giữ pending chưa quy kết; gộp nhiều approval thiếu ID có thể mất phân biệt (`verified` theo cấu trúc set trong spike).

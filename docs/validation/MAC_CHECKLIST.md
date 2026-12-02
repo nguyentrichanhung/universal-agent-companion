@@ -26,7 +26,7 @@ export U2AC_PACK_DIR=~/u2ac-spike/character-pack
 
 Nếu tên binary bên trong `Contents/MacOS/` khác, dùng tên có trong thư mục đó.
 
-**Socket:** mọi bước trong checklist dùng socket mặc định `$TMPDIR/u2ac/ingress.sock`, không đặt `U2AC_SOCKET`. Lý do: trên Linux đã thấy hook của Codex TUI chạy từ daemon nền nên không thấy biến môi trường của terminal; Desktop app cũng vậy. Overlay và `u2ac-listen` không chạy cùng lúc vì cùng dùng một socket.
+**Socket:** mọi bước trong checklist dùng socket mặc định `$TMPDIR/u2ac/ingress.sock`, không đặt `U2AC_SOCKET`. Lý do: trên Linux đã thấy hook của Codex TUI chạy từ daemon nền nên không thấy biến môi trường của terminal; Desktop có thể chạy hook từ môi trường khác Terminal; đây là giả thuyết cần kiểm ở mục 7. Overlay và `u2ac-listen` không chạy cùng lúc vì cùng dùng một socket.
 
 ## 2. Yêu cầu cứng (một mục FAIL là dừng G0)
 
@@ -63,20 +63,29 @@ grep STATE overlay.log
 
 ## 5. Fail-open của hook
 
+Thoát overlay qua menu bar và dừng listener nếu có. Dùng socket riêng chắc chắn chưa có listener; payload là dữ liệu thử hợp lệ, không phải capture.
+
 ```bash
-pkill -f u2ac-overlay
-time (echo '{}' | bin/u2ac-hook --provider claude; echo "exit=$?")
-time (bin/u2ac-hook --provider codex < /dev/null; echo "exit=$?")
+cd ~/u2ac-spike
+check=$(mktemp -d "${TMPDIR%/}/u2ac-fail-open.XXXXXXXX")
+export U2AC_SOCKET="$check/missing.sock"
+time bin/u2ac-hook --provider claude < capture/pre_tool_use.json > "$check/stdout"
+status=$?
+printf 'exit=%s, stdout bytes=' "$status"; wc -c < "$check/stdout"
+unset U2AC_SOCKET
 ```
 
-- Cả hai in `exit=0`, không in gì khác, thời gian `real` < 0.2 s: ______
+- Kỳ vọng `exit=0`, stdout 0 byte, `real` < 0,2 s: ______
 
 ## 6. Codex CLI và Claude Code CLI trên Mac (nếu đã cài)
 
-Hook được cài ở phạm vi một thư mục thử, không đụng cấu hình toàn cục.
+Hook được cài trong project thử mới; không đụng cấu hình toàn cục, không đổi chính sách quyền. Ghi exit status hoặc việc bị từ chối nếu có.
 
 ```bash
-mkdir -p ~/u2ac-scratch && cd ~/u2ac-scratch && git init -q
+scratch=$(mktemp -d "${TMPDIR%/}/u2ac-scratch.XXXXXXXX")
+cd "$scratch" && git init -q
+results=$(mktemp -d "${TMPDIR%/}/u2ac-results.XXXXXXXX")
+printf 'Project: %s\nResults: %s\n' "$scratch" "$results"
 printf 'def add(a, b):\n    return a - b\n' > calc.py
 mkdir -p .claude .codex
 H=~/u2ac-spike/bin/u2ac-hook
@@ -84,11 +93,16 @@ cp ~/u2ac-spike/capture/claude-settings.json .claude/settings.json
 cp ~/u2ac-spike/capture/codex-hooks.json .codex/hooks.json
 sed -i '' "s#@U2AC_HOOK@#$H#" .claude/settings.json .codex/hooks.json
 unset U2AC_SOCKET   # overlay đã tắt ở mục 5; listener dùng socket mặc định
-~/u2ac-spike/bin/u2ac-listen ~/u2ac-spike/mac-cli.jsonl &
-claude -p "Read calc.py and fix add so add(2,3)==5" --permission-mode acceptEdits
-codex exec --sandbox workspace-write "Read calc.py and fix add so add(2,3)==5"
-kill %1
-wc -l ~/u2ac-spike/mac-cli.jsonl
+~/u2ac-spike/bin/u2ac-listen "$results/mac-cli.jsonl" &
+listener=$!
+sleep 1
+claude -p "Read calc.py and explain add; do not modify it"
+printf 'Claude exit=%s\n' "$?"
+codex exec "Read calc.py and explain add; do not modify it"
+printf 'Codex exit=%s\n' "$?"
+kill "$listener"
+wait "$listener" 2>/dev/null || true
+wc -l "$results/mac-cli.jsonl"
 ```
 
 Codex sẽ yêu cầu trust project và trust hook lần đầu (chạy `codex` tương tác một lần trong thư mục này, chọn trust, gõ `/hooks` để duyệt). Phiên bản: `claude --version` ______, `codex --version` ______.
@@ -97,25 +111,23 @@ Codex sẽ yêu cầu trust project và trust hook lần đầu (chạy `codex` 
 
 ## 7. Codex Desktop và Claude Desktop
 
-Theo tài liệu chính thức (truy cập 2026-12-02):
+Giả thuyết cần kiểm, dựa trên tài liệu chính thức (truy cập 2026-12-02); chưa quan sát runtime Desktop:
 - Codex Desktop chạy cùng hệ thống hook với CLI; hook ở project `.codex/hooks.json` (project đã trust) hoặc user `~/.codex/hooks.json`; duyệt hook trong app qua **Review hooks** ở composer hoặc **Settings > Hooks**.
 - Claude Desktop chạy Claude Code với cùng hook events như terminal; hook đọc từ `.claude/settings.json` của project được mở.
 
-Làm với thư mục `~/u2ac-scratch` ở mục 6 (hook phạm vi project, không cần sửa cấu hình toàn cục):
+Làm với thư mục `$scratch` ở mục 6 (hook phạm vi project, không cần sửa cấu hình toàn cục):
 
 | # | Kiểm tra | Kết quả |
 |---|---|---|
-| 7.1 | Trong Terminal: `unset U2AC_SOCKET; ~/u2ac-spike/bin/u2ac-listen ~/u2ac-spike/mac-desktop.jsonl &` (socket mặc định) | |
-| 7.2 | Codex Desktop: mở project `~/u2ac-scratch`, duyệt hook trong Settings > Hooks, gửi prompt sửa `calc.py`. Có dòng sự kiện `codex` mới không? | |
-| 7.3 | Claude Desktop (tab Code): mở `~/u2ac-scratch`, gửi cùng prompt. Có dòng sự kiện `claude` mới không? | |
-| 7.4 | Trong một trong hai app, để agent xin quyền (ví dụ chạy lệnh shell) rồi từ chối; ghi lại pose/sự kiện | |
+| 7.1 | Trong Terminal: `unset U2AC_SOCKET; ~/u2ac-spike/bin/u2ac-listen "$results/mac-desktop.jsonl" &` (socket mặc định) | |
+| 7.2 | Codex Desktop: mở project `$scratch`, duyệt hook trong Settings > Hooks, gửi prompt sửa `calc.py`. Có dòng sự kiện `codex` mới không? | |
+| 7.3 | Claude Desktop (tab Code): mở `$scratch`, gửi cùng prompt. Có dòng sự kiện `claude` mới không? | |
+| 7.4 | Trong một trong hai app, chọn tác vụ mà chính sách hiện tại thực sự hỏi quyền rồi từ chối; ghi lại pose/sự kiện | |
 
 Nếu không thu được dòng nào, ghi `không kiểm được` kèm mô tả; agent sẽ điều tra (có thể do `$TMPDIR` của app khác với Terminal).
 
 Tuỳ chọn, để xem nhân vật phản ứng trực tiếp: dừng listener (`kill %1`), chạy lại overlay như mục 1, rồi gửi prompt trong Codex Desktop / Claude Desktop và quan sát pose. Ghi nhận xét: ______
 
-Nếu một app yêu cầu sửa cấu hình toàn cục (`~/.codex/hooks.json` hoặc `~/.claude/settings.json`) mới chạy hook: **sao lưu trước** (`cp <file> <file>.bak-u2ac`), thêm hook, kiểm, rồi **khôi phục** (`mv <file>.bak-u2ac <file>`). Không bắt buộc; có thể ghi `không kiểm được`.
-
 ## 8. Gửi lại
 
-- File này đã điền, `overlay.log`, `mac-cli.jsonl`, `mac-desktop.jsonl` (nếu có), và ảnh chụp mục 2.1, 2.3, 4.
+- File này đã điền, `overlay.log`, `mac-cli.jsonl`, `mac-desktop.jsonl` (nếu có), và (nếu muốn) ảnh đã cắt sát vùng overlay ở mục 2.1, 2.3, 4. Xem lại ảnh, không gửi desktop, thông báo hoặc nội dung riêng tư.

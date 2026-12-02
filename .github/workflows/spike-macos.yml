@@ -10,6 +10,8 @@ on:
     paths:
       - "spikes/**"
       - "fixtures/**"
+      - "schemas/**"
+      - "docs/validation/MAC_CHECKLIST.md"
       - ".github/workflows/spike-macos.yml"
 
 permissions:
@@ -52,6 +54,7 @@ jobs:
           cp -R fixtures/. "$OUT/fixtures/"
           mkdir -p "$OUT/capture"
           cp spikes/capture/*.json "$OUT/capture/"
+          cp spikes/protocol/tests/data/claude/pre_tool_use.json "$OUT/capture/"
           cp docs/validation/MAC_CHECKLIST.md "$OUT/"
           sw_vers > "$OUT/build-host.txt"; uname -m >> "$OUT/build-host.txt"
       - uses: actions/upload-artifact@v4
