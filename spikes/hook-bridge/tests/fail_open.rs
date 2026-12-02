@@ -105,6 +105,8 @@ fn raw_dir_outside_tmp_is_ignored() {
     fs::remove_dir_all(d).unwrap();
 }
 
+// Raw capture is a Linux-only Phase 0 tool: on macOS /tmp canonicalizes to /private/tmp.
+#[cfg(target_os = "linux")]
 #[test]
 fn raw_capture_inside_tmp_and_symlink_escape() {
     use std::os::unix::fs::symlink;
