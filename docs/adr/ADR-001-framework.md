@@ -1,0 +1,23 @@
+# ADR-001 — Framework desktop
+
+**Trạng thái: PROPOSED (`proposed`).**
+
+## Bối cảnh
+
+`verified`: Spike dùng Tauri 2.13.0 trên GNOME Xorg: trong suốt, kéo, click-through và khôi phục qua tray, HiDPI đều có lần đạt. Một trong ba lần cuối mất click đầu sau khi cửa sổ hiện, khiến phép kiểm click-through của lần đó không có đối chứng. Wayland `untested`.
+
+## Quyết định đề xuất
+
+`proposed`: Dùng Tauri 2, Rust và TypeScript/Vite cho Linux và macOS, với cửa sổ trong suốt không viền và lối khôi phục qua tray/menu bar. Giữ điều kiện G0: trong suốt, kéo, click-through và khôi phục, HiDPI trên cả hai nền tảng. Focus, nhiều màn hình, Spaces/fullscreen và Wayland là các giới hạn cần ghi riêng.
+
+## Phương án khác
+
+`proposed`: Nếu một yêu cầu cứng không đạt, dừng ở G0; so sánh Electron trên đúng OS và cùng checklist, đo tài nguyên, ghi ADR và xin duyệt trước khi đổi. Electron có chi phí bộ nhớ cần đo (`untested`). Swift/AppKit chỉ xét nếu được duyệt thu hẹp về Mac; hai ứng dụng native riêng không phù hợp mục tiêu song song.
+
+## Bằng chứng
+
+`verified`: [Kiểm chứng Linux và tiến độ build Mac](../validation/TECHNICAL_VALIDATION.md), [script Linux](../../spikes/overlay/linux-check.sh), [cấu hình Tauri](../../spikes/overlay/src-tauri/tauri.conf.json), [workflow Mac](../../.github/workflows/spike-macos.yml). Workflow chuyển từ runner đã nghỉ sang `macos-latest`; kết quả build `unknown` tại mốc báo cáo.
+
+## Rủi ro
+
+`verified`: Spike bật `macOSPrivateApi`. `proposed`: Không lập kế hoạch phân phối qua Mac App Store với cấu hình dùng private API; kiểm tra lộ trình ký/notarize ngoài Store riêng trước phát hành. Ký, notarize và tương thích runtime Mac đều `unknown`, chờ người dùng chạy [MAC_CHECKLIST.md](../validation/MAC_CHECKLIST.md) cho phần runtime. Linux phụ thuộc compositor; tọa độ tray của phép thử hiện cố định (`verified`), không phải giao kèo UI.
