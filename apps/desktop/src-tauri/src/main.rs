@@ -63,6 +63,26 @@ struct Settings {
 }
 
 impl Settings {
+    fn load(path: Option<PathBuf>) -> (Self, Vec<String>) {
+        let (path, prefs, warnings) = match path.as_deref().map(prefs::load) {
+            Some(Ok(prefs)) => (path, prefs, vec![]),
+            // A transient load error may clear later; never save defaults over that file.
+            _ => (
+                None,
+                Prefs::default(),
+                vec!["Không đọc được tùy chọn; đang dùng tùy chọn mặc định trong bộ nhớ".into()],
+            ),
+        };
+        (
+            Self {
+                path,
+                prefs,
+                save_at: None,
+            },
+            warnings,
+        )
+    }
+
     fn changed(&mut self) {
         self.save_at = Some(Instant::now() + SAVE_DELAY);
     }
@@ -254,6 +274,8 @@ fn load_pack(
             return PackOutput::Missing { warnings };
         }
     };
+    // select_pack tries the override first and always warns if it rejects it.
+    let override_selected = env_dir.is_some() && pack_warnings.is_empty();
     warnings.extend(pack_warnings);
     let urls = pack
         .files
@@ -269,6 +291,23 @@ fn load_pack(
         if pack.files.iter().all(|path| scope.allow_file(path).is_ok()) {
             let mut view = packs::pack_view(&pack, |path| urls[path].clone());
             view.warnings = warnings;
+            if env::var("U2AC_TEST_CONTROL").as_deref() == Ok("1") {
+                let matches =
+                    |path: &std::path::Path| path.canonicalize().is_ok_and(|path| path == pack.dir);
+                let source = if override_selected {
+                    "override"
+                } else if matches(&bundled) {
+                    "bundled"
+                } else {
+                    "prefs"
+                };
+                let waiting = if pack.manifest.states.contains_key("waiting") {
+                    "direct"
+                } else {
+                    "fallback"
+                };
+                eprintln!("PACK source={source} waiting={waiting}");
+            }
             return PackOutput::Loaded(view);
         }
         for path in &pack.files {
@@ -305,13 +344,8 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
         .app_config_dir()
         .ok()
         .map(|path| path.join("prefs.json"));
-    let (prefs, warnings) = match path.as_deref().map(prefs::load) {
-        Some(Ok(prefs)) => (prefs, vec![]),
-        _ => (
-            Prefs::default(),
-            vec!["Không đọc được tùy chọn; đang dùng tùy chọn mặc định".into()],
-        ),
-    };
+    let (settings, warnings) = Settings::load(path);
+    let prefs = &settings.prefs;
     let main = app
         .get_webview_window("main")
         .ok_or_else(|| io::Error::other("Không có cửa sổ nhân vật"))?;
@@ -320,7 +354,7 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
         (Some(x), Some(y)) => main.set_position(PhysicalPosition::new(x, y))?,
         _ => main.center()?,
     }
-    let pack = load_pack(app, &main, &prefs, warnings);
+    let pack = load_pack(app, &main, prefs, warnings);
     let mut runtime = Runtime::new(0);
     let initial = runtime.tick(0).expect("first snapshot");
     log_snapshot(&initial);
@@ -346,11 +380,7 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
         start: Instant::now(),
         presentation: Mutex::new((runtime, initial)),
         pack,
-        settings: Mutex::new(Settings {
-            path,
-            prefs,
-            save_at: None,
-        }),
+        settings: Mutex::new(settings),
         motion,
         clicks: AtomicU64::new(0),
     });
@@ -401,6 +431,9 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
         })
         .build(app)?;
 
+    // `focus: false` only prevents initial focus; the X11 overlay needs no keyboard focus.
+    #[cfg(target_os = "linux")]
+    main.set_focusable(false)?;
     // Map only after GTK has applied the frameless window configuration.
     main.show()?;
     let (status_tx, statuses) = mpsc::channel();
@@ -479,4 +512,31 @@ fn main() -> tauri::Result<()> {
         })
         .setup(setup)
         .run(tauri::generate_context!())
+}
+
+#[cfg(test)]
+#[path = "../tests/common/mod.rs"]
+mod common;
+
+#[cfg(test)]
+mod tests {
+    use super::{common::TestDir, Settings};
+    use std::fs;
+
+    #[test]
+    fn failed_load_cannot_overwrite_a_recovered_prefs_file() {
+        let dir = TestDir::new();
+        let path = dir.path().join("prefs.json");
+        fs::create_dir(&path).unwrap();
+        let (mut settings, warnings) = Settings::load(Some(path.clone()));
+        assert!(!warnings.is_empty());
+
+        fs::remove_dir(&path).unwrap();
+        let original = br#"{"active_pack":"chosen","reduced_motion":true}"#;
+        fs::write(&path, original).unwrap();
+        settings.prefs.x = Some(450);
+        settings.changed();
+        settings.save_if_due(true);
+        assert_eq!(fs::read(path).unwrap(), original);
+    }
 }

@@ -39,11 +39,12 @@ function preload(asset: string): Promise<HTMLImageElement> {
 function render() {
   const request = ++generation;
   if (document.hidden || !snapshot) return;
-  const source = snapshot.source;
-  mode.hidden = source === 'live';
-  mode.textContent = source === 'preview' ? 'Xem trước' : source === 'demo' ? 'Kịch bản mẫu' : '';
-  if (!pack) return;
-  const pose = resolvePose(snapshot, pack, { reducedMotion });
+  const pose = pack ? resolvePose(snapshot, pack, { reducedMotion }) : undefined;
+  const label = pose ? pose.label : snapshot.source;
+  const modeText = label === 'preview' ? 'Xem trước' : label === 'demo' ? 'Kịch bản mẫu' : '';
+  mode.textContent = modeText;
+  mode.hidden = !modeText;
+  if (!pose) return;
   badge.hidden = !pose.badge;
   if (pose.badge) {
     const [symbol, name] = badgeText[pose.badge];
