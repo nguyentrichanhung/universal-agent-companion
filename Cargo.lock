@@ -1173,6 +1173,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "u2ac-desktop"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "serde",
+ "serde_json",
+ "u2ac-character-pack",
+ "u2ac-companion-core",
+ "u2ac-event-protocol",
+ "uuid",
+]
+
+[[package]]
 name = "u2ac-event-protocol"
 version = "0.1.0"
 dependencies = [

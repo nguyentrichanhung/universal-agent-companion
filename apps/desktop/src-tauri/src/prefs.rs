@@ -1,0 +1,108 @@
+use serde::{Deserialize, Serialize};
+use std::{
+    fs::{self, File, OpenOptions},
+    io::{self, Write},
+    path::Path,
+};
+use u2ac_event_protocol::socket::parent_dir;
+use uuid::Uuid;
+
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct Prefs {
+    pub x: Option<i32>,
+    pub y: Option<i32>,
+    pub click_through: bool,
+    pub reduced_motion: bool,
+    pub scale: f64,
+    pub active_pack: Option<String>,
+}
+
+impl Default for Prefs {
+    fn default() -> Self {
+        Self {
+            x: None,
+            y: None,
+            click_through: false,
+            reduced_motion: false,
+            scale: 1.0,
+            active_pack: None,
+        }
+    }
+}
+
+fn lock_prefs(path: &Path) -> io::Result<File> {
+    let mut lock_path = path.as_os_str().to_owned();
+    lock_path.push(".lock");
+    // Keep the lock file in place: replacing it would let writers lock different inodes.
+    (|| {
+        let lock = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(lock_path)?;
+        lock.lock()?;
+        Ok(lock)
+    })()
+    .map_err(|err: io::Error| io::Error::new(err.kind(), "Không khóa được tệp tùy chọn"))
+}
+
+pub fn load(path: &Path) -> io::Result<Prefs> {
+    let _lock = match lock_prefs(path) {
+        Ok(lock) => lock,
+        Err(err) if err.kind() == io::ErrorKind::NotFound && !parent_dir(path).is_dir() => {
+            return Ok(Prefs::default());
+        }
+        Err(err) => return Err(err),
+    };
+    load_locked(path)
+}
+
+fn load_locked(path: &Path) -> io::Result<Prefs> {
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Prefs::default()),
+        Err(err) => {
+            return Err(io::Error::new(err.kind(), "Không đọc được tệp tùy chọn"));
+        }
+    };
+    match serde_json::from_slice::<Prefs>(&bytes) {
+        Ok(mut prefs) => {
+            prefs.click_through = false;
+            prefs.scale = prefs.scale.clamp(0.5, 2.0);
+            Ok(prefs)
+        }
+        Err(_) => {
+            let mut backup = path.as_os_str().to_owned();
+            backup.push(".bak");
+            fs::rename(path, backup).map_err(|err| {
+                io::Error::new(err.kind(), "Không sao lưu được tệp tùy chọn bị hỏng")
+            })?;
+            Ok(Prefs::default())
+        }
+    }
+}
+
+pub fn save(path: &Path, p: &Prefs) -> io::Result<()> {
+    let data = serde_json::to_vec_pretty(p)?;
+    let dir = parent_dir(path);
+    fs::create_dir_all(dir)?;
+    let temp = dir.join(format!(".prefs-{}.tmp", Uuid::new_v4()));
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temp)?;
+    let result = file.write_all(&data).and_then(|()| file.sync_all());
+    drop(file);
+    let result = result.and_then(|()| {
+        let _lock = lock_prefs(path)?;
+        // Save may be called after failed recovery or without a prior load.
+        load_locked(path)?;
+        fs::rename(&temp, path)
+    });
+    if result.is_err() {
+        let _ = fs::remove_file(temp);
+    }
+    result
+}

@@ -1,0 +1,241 @@
+use crate::ingress::{EventInbox, IngressStatus};
+use std::vec::IntoIter;
+use u2ac_companion_core::{
+    demo_script, present, Connection, Core, Override, Source, UiSnapshot, COMPLETED_MS,
+};
+use u2ac_event_protocol::{event::AgentEvent, presentation::PresentationState};
+
+const MAX_PREVIEW_MS: u64 = 10_000;
+
+pub struct Runtime {
+    core: Core,
+    queue: EventInbox,
+    preview: Option<Override>,
+    demo: Option<Demo>,
+    previous: Option<UiSnapshot>,
+    last_error: Option<String>,
+}
+
+impl Runtime {
+    pub fn new(start_ms: u64) -> Self {
+        Self {
+            core: Core::new(start_ms),
+            queue: EventInbox::default(),
+            preview: None,
+            demo: None,
+            previous: None,
+            last_error: None,
+        }
+    }
+
+    /// Pass this inbox directly to ingress to bound pending events even between ticks.
+    pub fn event_inbox(&self) -> EventInbox {
+        self.queue.clone()
+    }
+
+    pub fn on_event(&mut self, ev: AgentEvent) {
+        self.queue.push(ev);
+    }
+
+    pub fn on_status(&mut self, status: IngressStatus) {
+        let connection = match status {
+            IngressStatus::Listening => {
+                self.last_error = None;
+                Connection::Listening
+            }
+            IngressStatus::Error(reason) => {
+                self.last_error = Some(reason);
+                Connection::Error
+            }
+        };
+        self.core.set_connection(connection);
+    }
+
+    pub fn preview(&mut self, state: PresentationState, ms: u64, now_ms: u64) {
+        self.demo = None;
+        self.preview = Some(Override {
+            state,
+            source: Source::Preview,
+            until_ms: now_ms.saturating_add(ms.min(MAX_PREVIEW_MS)),
+        });
+    }
+
+    pub fn start_demo(&mut self, now_ms: u64) {
+        self.preview = None;
+        let script = demo_script();
+        // Keep the final completed pose for the reducer's normal completion hold.
+        let end_ms = now_ms
+            .saturating_add(script.last().map_or(0, |(offset, _)| *offset))
+            .saturating_add(COMPLETED_MS);
+        self.demo = Some(Demo {
+            start_ms: now_ms,
+            end_ms,
+            core: Core::new(now_ms),
+            script: script.into_iter().peekable(),
+        });
+    }
+
+    pub fn tick(&mut self, now_ms: u64) -> Option<UiSnapshot> {
+        for ev in self.queue.drain() {
+            self.core.apply(&ev, now_ms);
+        }
+        let live = self.core.observe(now_ms);
+        let demo = self.demo.as_mut().and_then(|demo| demo.advance(now_ms));
+        let (mut snapshot, overridden) =
+            present(&live, demo.as_ref().or(self.preview.as_ref()), now_ms);
+        if !overridden {
+            self.preview = None;
+            self.demo = None;
+        }
+
+        // Compare the presented snapshot, not either reducer's private sequence.
+        snapshot.seq = self.previous.as_ref().map_or(0, |previous| previous.seq);
+        if self.previous.as_ref() == Some(&snapshot) {
+            return None;
+        }
+        snapshot.seq = snapshot.seq.saturating_add(1);
+        self.previous = Some(snapshot.clone());
+        Some(snapshot)
+    }
+
+    pub fn last_error(&self) -> Option<&str> {
+        self.last_error.as_deref()
+    }
+}
+
+struct Demo {
+    core: Core,
+    start_ms: u64,
+    end_ms: u64,
+    script: std::iter::Peekable<IntoIter<(u64, AgentEvent)>>,
+}
+
+impl Demo {
+    fn advance(&mut self, now_ms: u64) -> Option<Override> {
+        if now_ms >= self.end_ms {
+            return None;
+        }
+        while let Some((offset, _)) = self.script.peek() {
+            let at_ms = self.start_ms.saturating_add(*offset);
+            if at_ms > now_ms {
+                break;
+            }
+            let (_, event) = self.script.next().unwrap();
+            self.core.apply(&event, at_ms);
+        }
+        Some(Override {
+            state: self.core.observe(now_ms).state,
+            source: Source::Demo,
+            until_ms: self.end_ms,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Runtime;
+    use crate::ingress::IngressStatus;
+    use u2ac_companion_core::{demo_script, Connection, Source};
+    use u2ac_event_protocol::{event::EventKind, presentation::PresentationState as P};
+
+    #[test]
+    fn tick_emits_only_on_change() {
+        let mut runtime = Runtime::new(0);
+        let idle = runtime.tick(0).unwrap();
+        assert_eq!(idle.state, P::Idle);
+        assert!(runtime.tick(1).is_none());
+
+        runtime.preview(P::Working, 20_000, 2);
+        let preview = runtime.tick(2).unwrap();
+        assert_eq!(preview.state, P::Working);
+        assert_eq!(preview.source, Source::Preview);
+        assert_eq!(preview.transient_until_ms, Some(10_002));
+        assert!(preview.seq > idle.seq);
+        assert!(runtime.tick(10_001).is_none());
+        let live = runtime.tick(10_002).unwrap();
+        assert_eq!(live.state, P::Idle);
+        assert_eq!(live.source, Source::Live);
+        assert!(live.seq > preview.seq);
+        assert!(runtime.tick(10_003).is_none());
+    }
+
+    #[test]
+    fn demo_runs_through_working_then_ends() {
+        let mut runtime = Runtime::new(40);
+        runtime.tick(40).unwrap();
+        runtime.start_demo(50);
+        let demo = runtime.tick(50).unwrap();
+        assert_eq!(demo.source, Source::Demo);
+        let working = runtime.tick(15_050).unwrap();
+        assert_eq!(working.state, P::Working);
+        assert_eq!(working.source, Source::Demo);
+        assert_eq!(working.active_sessions, 0);
+        assert_eq!(working.pending_approvals, 0);
+        assert!(working.seq > demo.seq);
+        let completed = runtime.tick(18_549).unwrap();
+        assert_eq!(completed.state, P::Completed);
+        assert_eq!(completed.source, Source::Demo);
+        let live = runtime.tick(18_550).unwrap();
+        assert_eq!(live.state, P::Idle);
+        assert_eq!(live.source, Source::Live);
+        assert!(live.seq > completed.seq);
+    }
+
+    #[test]
+    fn live_waiting_and_errors_cancel_overrides() {
+        for (kind, expected) in [
+            (EventKind::ApprovalRequested, P::Waiting),
+            (EventKind::TurnFailed, P::Error),
+        ] {
+            let mut runtime = Runtime::new(0);
+            runtime.on_event(demo_script()[1].1.clone());
+            runtime.tick(0).unwrap();
+            if expected == P::Waiting {
+                runtime.start_demo(1);
+            } else {
+                runtime.preview(P::Working, 10_000, 1);
+            }
+            assert_ne!(runtime.tick(1).unwrap().source, Source::Live);
+            let mut ev = demo_script()[8].1.clone();
+            ev.event = kind;
+            runtime.on_event(ev);
+            let live = runtime.tick(2).unwrap();
+            assert_eq!(live.state, expected);
+            assert_eq!(live.source, Source::Live);
+            if expected == P::Waiting {
+                let mut resolved = demo_script()[9].1.clone();
+                resolved.event = EventKind::ApprovalResolved;
+                runtime.on_event(resolved);
+                assert_eq!(runtime.tick(3).unwrap().source, Source::Live);
+            } else {
+                assert_eq!(runtime.tick(4_002).unwrap().source, Source::Live);
+            }
+        }
+    }
+
+    #[test]
+    fn connection_failure_preserves_the_live_reducer() {
+        let mut runtime = Runtime::new(0);
+        runtime.on_event(demo_script()[2].1.clone());
+        assert_eq!(runtime.tick(0).unwrap().state, P::Reading);
+        runtime.on_status(IngressStatus::Error("không có quyền".into()));
+        let failed = runtime.tick(1).unwrap();
+        assert_eq!(failed.connection, Connection::Error);
+        assert_eq!(failed.state, P::Disconnected);
+        assert_eq!(runtime.last_error(), Some("không có quyền"));
+        runtime.on_status(IngressStatus::Listening);
+        assert_eq!(runtime.tick(2).unwrap().state, P::Reading);
+        assert_eq!(runtime.last_error(), None);
+    }
+
+    #[test]
+    fn queue_overflow_counts_drops() {
+        let mut runtime = Runtime::new(0);
+        runtime.on_event(demo_script()[2].1.clone());
+        for _ in 0..256 {
+            runtime.on_event(demo_script()[0].1.clone());
+        }
+        assert_eq!(runtime.queue.dropped(), 1);
+        assert_eq!(runtime.tick(0).unwrap().state, P::Idle);
+    }
+}
