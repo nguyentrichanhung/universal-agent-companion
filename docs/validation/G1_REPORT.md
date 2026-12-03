@@ -2,6 +2,8 @@
 
 Ngày: 03/12/2026. Nhánh: `u2ac/p1`. Tiêu chí G1 (TASKS.md): test contract Cargo và TS chạy trên cùng một bộ fixture; overlay và cửa sổ xem trước dựng được mà không cần chạy agent.
 
+**Duyệt:** chủ dự án duyệt G1 ngày 03/12/2026. Các mục chưa kiểm ở mục 6 chuyển sang các giai đoạn sau.
+
 Nhãn bằng chứng: **verified** = controller tự chạy lại và đọc kết quả; **reported** = do subagent báo, controller chưa chạy lại; **untested** = chưa kiểm.
 
 ## 1. Kết quả theo tiêu chí

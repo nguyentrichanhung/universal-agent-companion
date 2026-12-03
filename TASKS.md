@@ -1,6 +1,6 @@
 # Backlog U2AC — P1 đến P4
 
-**Trạng thái: P1.1–P1.5 đã hoàn thành; G1 đã nộp, chờ duyệt (xem docs/validation/G1_REPORT.md).** Chủ nhiệm theo Plan §8: A0 kiến trúc, A1 nền tảng, A2 provider, A3 renderer/pack, A4 trạng thái, A5 art, A6 QA/bảo mật. Mỗi hàng `proposed` là việc dự kiến; tiêu chí không phải kết quả kiểm. Remote/MCP (P5) nằm ngoài backlog này.
+**Trạng thái: P1.1–P1.5 đã hoàn thành; G1 đã được chủ dự án duyệt ngày 03/12/2026 (xem docs/validation/G1_REPORT.md).** Chủ nhiệm theo Plan §8: A0 kiến trúc, A1 nền tảng, A2 provider, A3 renderer/pack, A4 trạng thái, A5 art, A6 QA/bảo mật. Mỗi hàng `proposed` là việc dự kiến; tiêu chí không phải kết quả kiểm. Remote/MCP (P5) nằm ngoài backlog này.
 
 ## WBS và tiêu chí chấp nhận
 
@@ -11,7 +11,7 @@
 | P1.3 Reducer và vòng đời | A4 | P1.1, P1.2 (giao diện), fixture P0 | Queue 256 drop-oldest, dedup 1 024 ID; fixture song song/lồng, trùng/sai thứ tự/thiếu ID, duyệt, stale 10 phút, restart/reconnect pass; không suy thành công. | `done` | docs/validation/G1_REPORT.md |
 | P1.4 Renderer và preview độc lập | A3 | P1.1, IPC P1.2 | Render fixture không cần agent, đổi pose không nháy, fallback và reduced motion; TS không suy vòng đời; preview pack và placeholder có license. | `done` | docs/validation/G1_REPORT.md |
 | P1.5 Placeholder có quyền phân phối | A5 | P1.1, định dạng P1.4 | Giấy phép/notice rõ ràng, neo/tỉ lệ nhất quán, đủ pose cho luồng cơ bản, không dùng art chưa rõ quyền. | `done` | docs/validation/G1_REPORT.md |
-| G1 Contract và render | A6 | P1.2–P1.5 | Cargo và TS contract test cùng bộ fixture; dựng overlay/preview không cần chạy agent. | `chờ duyệt` | docs/validation/G1_REPORT.md |
+| G1 Contract và render | A6 | P1.2–P1.5 | Cargo và TS contract test cùng bộ fixture; dựng overlay/preview không cần chạy agent. | `approved` | docs/validation/G1_REPORT.md |
 | P2.1 Bridge và adapter hai CLI | A2 | G1 | Hook chính thức, mặc định socket, fail-open/no retry, chỉ allowlist, ma trận có phiên bản và gap; đo latency vắng/stale/live. | `proposed` | — |
 | P2.2 Installer/uninstaller an toàn | A2 | P2.1 | Trust chính thức; idempotent, preserve cấu hình/quyền, backup/rollback và gỡ đúng phần quản lý; test config hỏng, sửa đồng thời, từ chối quyền. | `proposed` | — |
 | P2.3 E2E và năng lực Desktop | A6 | P2.1–P2.2 | Cả hai CLI nối thẳng tới nhân vật khi chạy thật; test có tool, kết thúc, lỗi/ngắt nơi quan sát được và chạy khi companion tắt. Desktop kiểm riêng từng app hoặc ghi `untested` kèm giới hạn. | `proposed` | — |
