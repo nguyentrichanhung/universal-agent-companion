@@ -89,7 +89,9 @@ fn open_parent(path: &Path, create: bool) -> io::Result<File> {
             // our own directory via the fd we hold; anything writable by others is refused.
             let owned = meta.uid() == unsafe { libc::geteuid() };
             let mut mode = meta.mode() & 0o7777;
-            if owned && mode & 0o022 == 0o020 {
+            // Only our own primary group (Ubuntu user-private group): chmod by a non-member
+            // would silently clear setgid on Linux.
+            if owned && mode & 0o022 == 0o020 && meta.gid() == unsafe { libc::getegid() } {
                 let tightened = (mode & !0o020) as libc::mode_t;
                 if unsafe { libc::fchmod(next.as_raw_fd(), tightened) } == 0 {
                     mode = next.metadata()?.mode() & 0o7777;

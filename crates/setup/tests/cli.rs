@@ -1062,3 +1062,28 @@ fn fx1_uninstall_keeps_source_if_post_remove_config_is_unreadable() {
         .is_file());
     assert!(!f.home().join("codex-marketplace").exists());
 }
+
+#[test]
+fn app_root_in_a_foreign_group_is_refused_untouched() {
+    use std::os::unix::fs::MetadataExt;
+    // Only our own primary group is safe to repair: chmod by a non-member clears setgid on Linux.
+    let mut groups = vec![0 as libc::gid_t; 64];
+    let n = unsafe { libc::getgroups(64, groups.as_mut_ptr()) };
+    let egid = unsafe { libc::getegid() };
+    let Some(&other) = groups[..n.max(0) as usize].iter().find(|g| **g != egid) else {
+        eprintln!("skipped: no supplementary group");
+        return;
+    };
+    let f = Fake::new(&["claude"]);
+    let marketplace = f.0.marketplace();
+    let app = marketplace.parent().unwrap().parent().unwrap();
+    fs::create_dir_all(app).unwrap();
+    fs::set_permissions(app.parent().unwrap(), fs::Permissions::from_mode(0o755)).unwrap();
+    std::os::unix::fs::chown(app, None, Some(other)).unwrap();
+    fs::set_permissions(app, fs::Permissions::from_mode(0o2775)).unwrap();
+    f.run(INSTALL, 1);
+    assert!(!marketplace.exists());
+    let meta = fs::metadata(app).unwrap();
+    assert_eq!(meta.permissions().mode() & 0o7777, 0o2775);
+    assert_eq!(meta.gid(), other);
+}
