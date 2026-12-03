@@ -1,0 +1,150 @@
+#![cfg(unix)]
+use std::{
+    fs,
+    os::unix::fs::{symlink, PermissionsExt},
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
+use u2ac_setup::{fingerprint, marketplace, run};
+
+struct Temp(PathBuf);
+impl Temp {
+    fn new() -> Self {
+        let p = std::env::temp_dir().join(format!(
+            "u2ac-blocks-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&p).unwrap();
+        Self(p)
+    }
+    fn path(&self) -> &Path {
+        &self.0
+    }
+    fn template(&self) -> (PathBuf, PathBuf, PathBuf) {
+        let t = self.0.join("template");
+        fs::create_dir_all(t.join("plugins/u2ac/hooks")).unwrap();
+        fs::write(t.join("manifest.json"), "@VERSION@ and @VERSION@").unwrap();
+        fs::write(t.join("plugins/u2ac/hooks/test.json"), "@VERSION@").unwrap();
+        let hook = self.0.join("hook");
+        fs::write(&hook, "hook binary").unwrap();
+        (t, hook, self.0.join("marketplace"))
+    }
+}
+impl Drop for Temp {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+#[test]
+fn build_creates_complete_tree_with_modes() {
+    let temp = Temp::new();
+    let (template, hook, dest) = temp.template();
+    marketplace::build(&template, &hook, &dest, "1.2.3").unwrap();
+    assert_eq!(
+        fs::read_to_string(dest.join("manifest.json")).unwrap(),
+        "1.2.3 and 1.2.3"
+    );
+    assert_eq!(
+        fs::read_to_string(dest.join("plugins/u2ac/hooks/test.json")).unwrap(),
+        "1.2.3"
+    );
+    assert_eq!(
+        fs::read(dest.join("plugins/u2ac/bin/u2ac-hook")).unwrap(),
+        b"hook binary"
+    );
+    assert_eq!(
+        fs::metadata(dest.join("plugins/u2ac/bin/u2ac-hook"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o755
+    );
+    for dir in [
+        "",
+        "plugins",
+        "plugins/u2ac",
+        "plugins/u2ac/hooks",
+        "plugins/u2ac/bin",
+    ] {
+        assert_eq!(
+            fs::metadata(dest.join(dir)).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+    }
+}
+#[test]
+fn build_replaces_existing_atomically() {
+    let temp = Temp::new();
+    let (template, hook, dest) = temp.template();
+    fs::create_dir(&dest).unwrap();
+    fs::write(dest.join("extra"), "old").unwrap();
+    marketplace::build(&template, &hook, &dest, "2").unwrap();
+    assert!(!dest.join("extra").exists());
+    assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 3);
+}
+#[test]
+fn build_refuses_symlinked_dest() {
+    let temp = Temp::new();
+    let (template, hook, dest) = temp.template();
+    let target = temp.path().join("target");
+    fs::create_dir(&target).unwrap();
+    symlink(&target, &dest).unwrap();
+    assert!(marketplace::build(&template, &hook, &dest, "1").is_err());
+    assert!(target.is_dir());
+}
+#[test]
+fn build_refuses_symlinked_parent() {
+    let temp = Temp::new();
+    let (template, hook, _) = temp.template();
+    let target = temp.path().join("target");
+    fs::create_dir(&target).unwrap();
+    let link = temp.path().join("link");
+    symlink(&target, &link).unwrap();
+    assert!(marketplace::build(&template, &hook, &link.join("marketplace"), "1").is_err());
+    assert!(!target.join("marketplace").exists());
+}
+#[test]
+fn fingerprint_detects_content_and_mode_change_and_missing_file() {
+    let temp = Temp::new();
+    let a = temp.path().join("a");
+    let b = temp.path().join("b");
+    let c = temp.path().join("c");
+    for p in [&a, &b, &c] {
+        fs::write(p, "before").unwrap();
+    }
+    fs::set_permissions(&b, fs::Permissions::from_mode(0o640)).unwrap();
+    let paths = vec![a.clone(), b.clone(), c.clone()];
+    let before = fingerprint::take(&paths);
+    fs::write(&a, "after").unwrap();
+    fs::set_permissions(&b, fs::Permissions::from_mode(0o600)).unwrap();
+    fs::remove_file(&c).unwrap();
+    let after = fingerprint::take(&paths);
+    assert_eq!(fingerprint::changed(&before, &after), paths);
+    assert!(after[2].state.is_none());
+}
+#[test]
+fn run_times_out_and_kills() {
+    let start = Instant::now();
+    let out = run::run("sleep", &["5"], Duration::from_millis(200)).unwrap();
+    assert!(out.timed_out);
+    assert!(start.elapsed() < Duration::from_secs(1));
+    assert!(out.code.is_none());
+}
+#[test]
+fn run_captures_exit_code_and_output() {
+    let out = run::run(
+        "sh",
+        &["-c", "printf hello; printf error >&2; exit 7"],
+        Duration::from_secs(2),
+    )
+    .unwrap();
+    assert_eq!(out.code, Some(7));
+    assert_eq!(out.stdout, "hello");
+    assert_eq!(out.stderr, "error");
+    assert!(!out.timed_out);
+}

@@ -3922,6 +3922,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "u2ac-setup"
+version = "0.1.0"
+dependencies = [
+ "dirs",
+ "libc",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "u2ac-event-protocol",
+]
+
+[[package]]
 name = "unicode-ident"
 version = "1.0.27"
 source = "registry+https://github.com/rust-lang/crates.io-index"
