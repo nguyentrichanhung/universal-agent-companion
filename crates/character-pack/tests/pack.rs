@@ -176,3 +176,25 @@ fn requires_idle_and_positive_square_canvas() {
         assert!(!jsonschema::is_valid(&schema, &json));
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn check_assets_accepts_ancestor_alias_but_rejects_pack_root_symlink() {
+    use std::os::unix::fs::symlink;
+    let dir = std::env::temp_dir().join(format!("u2ac-assets-{}", uuid::Uuid::new_v4()));
+    let pack = dir.join("pack");
+    let manifest =
+        load_manifest(include_str!("../../../characters/test-pack/manifest.json")).unwrap();
+    for item in manifest.states.values() {
+        let file = pack.join(&item.asset);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, b"image").unwrap();
+    }
+    symlink(&dir, dir.join("ancestor")).unwrap();
+    symlink(&pack, dir.join("root-link")).unwrap();
+    let ancestor = check_assets(&manifest, &dir.join("ancestor/pack"));
+    let root = check_assets(&manifest, &dir.join("root-link/."));
+    std::fs::remove_dir_all(dir).unwrap();
+    assert!(ancestor.is_empty(), "{ancestor:?}");
+    assert!(!root.is_empty());
+}

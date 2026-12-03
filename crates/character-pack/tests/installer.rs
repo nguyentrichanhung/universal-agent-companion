@@ -22,6 +22,7 @@ fn setup() -> (PathBuf, PathBuf) {
         fs::create_dir_all(p.parent().unwrap()).unwrap();
         fs::copy("../../characters/test-pack/poses/idle.png", p).unwrap();
     }
+    script(&d.join("bin/pgrep"), "exit 1");
     (d, src)
 }
 fn script(p: &Path, body: &str) {
@@ -126,5 +127,91 @@ fn darwin_installer_stays_in_test_home() {
     assert!(!d
         .join("data/io.u2ac.companion/characters/rose-chibi")
         .exists());
+    fs::remove_dir_all(d).unwrap();
+}
+
+#[test]
+fn installer_refuses_when_companion_is_running() {
+    let (d, src) = setup();
+    script(&d.join("bin/pgrep"), "echo 123; exit 0");
+    script(&d.join("bin/u2ac-pack"), "exit 0");
+    let output = command(&d, &src).output().unwrap();
+    let (data, config) = platform_dirs(&d, cfg!(target_os = "macos"));
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("Thoát"));
+    assert!(!data.join("characters/rose-chibi").exists());
+    assert!(!config.join("prefs.json").exists());
+    fs::remove_dir_all(d).unwrap();
+}
+
+#[test]
+fn installer_waits_for_app_prefs_lock_and_merges_latest_settings() {
+    let (d, src) = setup();
+    script(&d.join("bin/u2ac-pack"), "touch \"$TEST_DIR/ready\"");
+    let (_, config) = platform_dirs(&d, cfg!(target_os = "macos"));
+    fs::create_dir_all(&config).unwrap();
+    let lock = fs::File::create(config.join("prefs.json.lock")).unwrap();
+    lock.lock().unwrap();
+    let path = config.join("prefs.json");
+    fs::write(&path, br#"{"x":1,"active_pack":"test-pack"}"#).unwrap();
+    let mut child = command(&d, &src).spawn().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !d.join("ready").exists() && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(20));
+    }
+    thread::sleep(Duration::from_millis(300));
+    let done_while_locked = child.try_wait().unwrap().is_some();
+    fs::write(
+        &path,
+        br#"{"x":42,"reduced_motion":true,"active_pack":"test-pack"}"#,
+    )
+    .unwrap();
+    drop(lock);
+    let output = child.wait_with_output().unwrap();
+    assert!(d.join("ready").exists());
+    assert!(!done_while_locked, "installer bypassed the app's lock");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let prefs: serde_json::Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    assert_eq!(
+        prefs,
+        serde_json::json!({"x":42,"reduced_motion":true,"active_pack":"rose-chibi"})
+    );
+    fs::remove_dir_all(d).unwrap();
+}
+
+#[test]
+fn installer_accepts_source_ancestor_symlink_but_rejects_source_root_and_asset_links() {
+    use std::os::unix::fs::symlink;
+    let (d, src) = setup();
+    script(&d.join("bin/u2ac-pack"), "exit 0");
+    let alias = d.join("ancestor");
+    symlink(&d, &alias).unwrap();
+    let output = command(&d, &alias.join("src")).output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let root_link = d.join("root-link");
+    symlink(&src, &root_link).unwrap();
+    assert!(!command(&d, &root_link.join("."))
+        .output()
+        .unwrap()
+        .status
+        .success());
+    let asset = fs::read_dir(src.join("assets/generated"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let real = d.join("real.png");
+    fs::rename(&asset, &real).unwrap();
+    symlink(&real, &asset).unwrap();
+    assert!(!command(&d, &src).output().unwrap().status.success());
     fs::remove_dir_all(d).unwrap();
 }

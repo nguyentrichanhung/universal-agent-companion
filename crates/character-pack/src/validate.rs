@@ -93,27 +93,28 @@ fn walk(dir: &Path, total: &mut u64, errors: &mut Vec<PackError>) {
         }
     }
 }
-pub fn validate_dir(dir: &Path) -> Result<ValidPack, Vec<PackError>> {
-    let mut errors = vec![];
-    let mut path = PathBuf::new();
-    for part in dir.components() {
-        path.push(part);
-        if fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink()) {
-            return Err(vec![PackError::File(
-                path,
-                "là liên kết tượng trưng, không được phép".into(),
-            )]);
-        }
+pub(crate) fn pack_root(dir: &Path) -> Result<PathBuf, PackError> {
+    // Strip trailing slashes and `/.` before checking the final component.
+    let path: PathBuf = dir.components().collect();
+    let meta = fs::symlink_metadata(&path)
+        .map_err(|_| PackError::File(dir.into(), "không tìm thấy thư mục".into()))?;
+    if meta.file_type().is_symlink() {
+        return Err(PackError::File(
+            path,
+            "là liên kết tượng trưng, không được phép".into(),
+        ));
     }
-    let dir = match dir.canonicalize() {
-        Ok(p) => p,
-        Err(_) => {
-            return Err(vec![PackError::File(
-                dir.into(),
-                "không tìm thấy thư mục".into(),
-            )])
-        }
-    };
+    if !meta.is_dir() {
+        return Err(PackError::File(path, "không phải thư mục".into()));
+    }
+    // Ancestors may be aliases (e.g. macOS /var -> /private/var).
+    path.canonicalize()
+        .map_err(|_| PackError::File(dir.into(), "không tìm thấy thư mục".into()))
+}
+
+pub fn validate_dir(dir: &Path) -> Result<ValidPack, Vec<PackError>> {
+    let dir = pack_root(dir).map_err(|e| vec![e])?;
+    let mut errors = vec![];
     let mut total = 0;
     walk(&dir, &mut total, &mut errors);
     if total > MAX_TOTAL_BYTES {

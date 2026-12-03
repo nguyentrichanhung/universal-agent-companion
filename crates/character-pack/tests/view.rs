@@ -88,6 +88,35 @@ fn rejects_symlink_asset() {
     assert!(validate_dir(&d).is_err());
     std::fs::remove_dir_all(d).unwrap();
 }
+#[cfg(unix)]
+#[test]
+fn accepts_symlinked_ancestor_of_pack() {
+    let d = copy_pack();
+    let alias = d.with_extension("alias");
+    std::os::unix::fs::symlink(d.parent().unwrap(), &alias).unwrap();
+    let result = validate_dir(&alias.join(d.file_name().unwrap()));
+    let canonical = d.canonicalize().unwrap();
+    std::fs::remove_file(alias).unwrap();
+    std::fs::remove_dir_all(d).unwrap();
+    assert_eq!(result.unwrap().dir, canonical);
+}
+
+#[cfg(unix)]
+#[test]
+fn rejects_symlink_pack_root() {
+    let d = copy_pack();
+    let alias = d.with_extension("alias");
+    std::os::unix::fs::symlink(&d, &alias).unwrap();
+    for path in [alias.clone(), alias.join(".")] {
+        let errors = validate_dir(&path).unwrap_err();
+        assert!(errors
+            .iter()
+            .any(|e| e.to_string().contains("liên kết tượng trưng")));
+    }
+    std::fs::remove_file(alias).unwrap();
+    std::fs::remove_dir_all(d).unwrap();
+}
+
 #[test]
 fn cli_validate_exit_codes() {
     let bin = env!("CARGO_BIN_EXE_u2ac-pack");
@@ -124,6 +153,7 @@ fn view_survives_pack_move_using_validated_paths() {
     let d = copy_pack();
     let p = validate_dir(&d).unwrap();
     let expected = p.files.clone();
+    let canonical = d.canonicalize().unwrap();
     let moved = d.with_extension("moved");
     std::fs::rename(&d, &moved).unwrap();
     let v = pack_view(&p, |path| {
@@ -132,7 +162,7 @@ fn view_survives_pack_move_using_validated_paths() {
     });
     assert_eq!(
         v.states[&S::Coding].asset_url,
-        d.join("poses/coding.png").to_string_lossy()
+        canonical.join("poses/coding.png").to_string_lossy()
     );
     std::fs::remove_dir_all(moved).unwrap();
 }
@@ -147,7 +177,10 @@ fn custom_parent_resolves_to_overridden_pose() {
     assert_eq!(v.states[&S::Reading].from_state, S::Completed);
     assert_eq!(
         v.states[&S::Reading].asset_url,
-        d.join("poses/completed.png").to_string_lossy()
+        d.canonicalize()
+            .unwrap()
+            .join("poses/completed.png")
+            .to_string_lossy()
     );
     std::fs::remove_dir_all(d).unwrap();
 }
@@ -213,7 +246,7 @@ fn valid_unreferenced_image_is_not_exposed() {
     std::fs::copy(d.join("poses/idle.png"), d.join("extra.png")).unwrap();
     let p = validate_dir(&d).unwrap();
     assert_eq!(p.files.len(), 5);
-    assert!(!p.files.contains(&d.join("extra.png")));
+    assert!(!p.files.contains(&p.dir.join("extra.png")));
     std::fs::remove_dir_all(d).unwrap();
 }
 

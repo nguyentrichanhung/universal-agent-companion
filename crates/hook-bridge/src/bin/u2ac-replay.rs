@@ -29,12 +29,13 @@ fn main() -> io::Result<()> {
             ))
         }
     };
-    let mut stream = UnixStream::connect(socket_path())?;
+    let socket = socket_path();
     for (i, line) in BufReader::new(File::open(file)?).lines().enumerate() {
         if i > 0 {
             std::thread::sleep(Duration::from_millis(delay));
         }
-        writeln!(stream, "{}", line?)?;
+        let line = line?;
+        writeln!(UnixStream::connect(&socket)?, "{line}")?;
     }
     Ok(())
 }

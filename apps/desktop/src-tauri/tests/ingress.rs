@@ -125,7 +125,7 @@ fn receive(events: &EventInbox, count: usize) -> Vec<AgentEvent> {
     let mut received = Vec::new();
     let until = Instant::now() + WAIT;
     while received.len() < count {
-        received.extend(events.drain());
+        received.extend(events.drain().into_iter().map(|received| received.event));
         if received.len() < count {
             assert!(
                 Instant::now() < until,
@@ -230,7 +230,7 @@ fn ingress_bounds_connections() {
         loop {
             let _ = write_event(&mut connect());
             if let Some(ev) = events.drain().into_iter().next() {
-                assert_eq!(ev, event());
+                assert_eq!(ev.event, event());
                 break;
             }
             assert!(Instant::now() < until, "no event after idle peers closed");
@@ -337,7 +337,11 @@ fn ingress_drops_oldest_during_paused_consumer_burst() {
             }
             assert_eq!(events.dropped(), 44);
             assert_eq!(
-                events.drain(),
+                events
+                    .drain()
+                    .into_iter()
+                    .map(|received| received.event)
+                    .collect::<Vec<_>>(),
                 (44..300).map(numbered_event).collect::<Vec<_>>()
             );
             assert_eq!(events.dropped(), 44);

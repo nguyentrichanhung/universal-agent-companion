@@ -37,29 +37,64 @@ pub enum ControlMsg {
     PlayDemo,
 }
 
+pub struct ReceivedEvent {
+    pub event: AgentEvent,
+    pub received_ms: u64,
+}
+
 /// Shared bounded backlog between Unix socket workers and the runtime.
 #[derive(Clone)]
-pub struct EventInbox(Arc<Mutex<EventQueue>>);
+pub struct EventInbox {
+    queue: Arc<Mutex<EventQueue<ReceivedEvent>>>,
+    epoch: Instant,
+    start_ms: u64,
+}
 
 impl Default for EventInbox {
     fn default() -> Self {
-        Self(Arc::new(Mutex::new(EventQueue::new(QUEUE_CAP))))
+        Self::new(0)
     }
 }
 
 impl EventInbox {
+    pub(crate) fn new(start_ms: u64) -> Self {
+        Self {
+            queue: Arc::new(Mutex::new(EventQueue::new(QUEUE_CAP))),
+            epoch: Instant::now(),
+            start_ms,
+        }
+    }
+
+    pub fn now_ms(&self) -> u64 {
+        self.start_ms
+            .saturating_add(self.epoch.elapsed().as_millis() as u64)
+    }
+
     pub(crate) fn push(&self, event: AgentEvent) {
-        self.0.lock().unwrap().push(event);
+        let mut queue = self.queue.lock().unwrap();
+        // Sample with the lock held so timestamps follow queue order across peers.
+        queue.push(ReceivedEvent {
+            event,
+            received_ms: self.now_ms(),
+        });
+    }
+
+    #[cfg(test)]
+    pub(crate) fn push_at(&self, event: AgentEvent, received_ms: u64) {
+        self.queue
+            .lock()
+            .unwrap()
+            .push(ReceivedEvent { event, received_ms });
     }
 
     /// Takes one bounded batch so a busy producer cannot keep a tick from finishing.
-    pub fn drain(&self) -> Vec<AgentEvent> {
-        let mut queue = self.0.lock().unwrap();
+    pub fn drain(&self) -> Vec<ReceivedEvent> {
+        let mut queue = self.queue.lock().unwrap();
         std::iter::from_fn(|| queue.pop()).collect()
     }
 
     pub fn dropped(&self) -> u64 {
-        self.0.lock().unwrap().dropped()
+        self.queue.lock().unwrap().dropped()
     }
 }
 

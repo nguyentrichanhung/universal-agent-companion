@@ -85,9 +85,13 @@ fn load_locked(path: &Path) -> io::Result<Prefs> {
 }
 
 pub fn save(path: &Path, p: &Prefs) -> io::Result<()> {
-    let data = serde_json::to_vec_pretty(p)?;
     let dir = parent_dir(path);
     fs::create_dir_all(dir)?;
+    let _lock = lock_prefs(path)?;
+    let mut prefs = p.clone();
+    // The installer owns pack selection; the app only saves overlay settings.
+    prefs.active_pack = load_locked(path)?.active_pack;
+    let data = serde_json::to_vec_pretty(&prefs)?;
     let temp = dir.join(format!(".prefs-{}.tmp", Uuid::new_v4()));
     let mut file = OpenOptions::new()
         .write(true)
@@ -95,12 +99,7 @@ pub fn save(path: &Path, p: &Prefs) -> io::Result<()> {
         .open(&temp)?;
     let result = file.write_all(&data).and_then(|()| file.sync_all());
     drop(file);
-    let result = result.and_then(|()| {
-        let _lock = lock_prefs(path)?;
-        // Save may be called after failed recovery or without a prior load.
-        load_locked(path)?;
-        fs::rename(&temp, path)
-    });
+    let result = result.and_then(|()| fs::rename(&temp, path));
     if result.is_err() {
         let _ = fs::remove_file(temp);
     }

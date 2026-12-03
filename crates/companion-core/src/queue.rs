@@ -1,13 +1,12 @@
 use std::collections::VecDeque;
-use u2ac_event_protocol::event::AgentEvent;
 
-pub struct EventQueue {
-    events: VecDeque<AgentEvent>,
+pub struct EventQueue<T> {
+    events: VecDeque<T>,
     cap: usize,
     dropped: u64,
 }
 
-impl EventQueue {
+impl<T> EventQueue<T> {
     pub fn new(cap: usize) -> Self {
         Self {
             events: VecDeque::new(),
@@ -16,7 +15,7 @@ impl EventQueue {
         }
     }
 
-    pub fn push(&mut self, ev: AgentEvent) {
+    pub fn push(&mut self, ev: T) {
         if self.events.len() == self.cap {
             self.events.pop_front();
             self.dropped = self.dropped.saturating_add(1);
@@ -26,7 +25,7 @@ impl EventQueue {
         }
     }
 
-    pub fn pop(&mut self) -> Option<AgentEvent> {
+    pub fn pop(&mut self) -> Option<T> {
         self.events.pop_front()
     }
 

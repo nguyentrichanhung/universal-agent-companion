@@ -15,6 +15,10 @@ describe('presentation', () => {
     }
     for (const state of ['waiting', 'error', 'disconnected', 'idle', 'planning', 'completed'] as const) expect(pose(state).state).toBe(state);
   });
+  it.each(['preview', 'demo'] as const)('keeps requested %s poses with two live sessions', (source) => {
+    expect(resolvePose({ ...snapshot, source, state: 'coding' }, multi, { reducedMotion: false }).state).toBe('coding');
+    expect(resolvePose({ ...snapshot, source, state: 'multi_agent' }, multi, { reducedMotion: false }).state).toBe('multi_agent');
+  });
   it('badges only fallback poses for attention states', () => {
     for (const state of ['waiting', 'error', 'disconnected'] as const) {
       expect(pose(state).badge).toBe(state);

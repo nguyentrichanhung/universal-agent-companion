@@ -40,7 +40,8 @@ fn prefs_scale_clamped() {
 fn prefs_save_is_atomic() {
     let dir = TestDir::new();
     let path = dir.path().join("prefs.json");
-    fs::write(&path, b"{}").unwrap();
+    let initial = r#"{"active_pack":"test-pack"}"#;
+    fs::write(&path, initial).unwrap();
     let previous = fs::File::open(&path).unwrap();
     let prefs = Prefs {
         x: Some(-25),
@@ -53,7 +54,7 @@ fn prefs_save_is_atomic() {
     save(&path, &prefs).unwrap();
     assert_eq!(load(&path).unwrap(), prefs);
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
-    assert_eq!(std::io::read_to_string(previous).unwrap(), "{}");
+    assert_eq!(std::io::read_to_string(previous).unwrap(), initial);
 }
 
 #[test]
@@ -127,4 +128,18 @@ fn prefs_concurrent_recovery_keeps_original_backup() {
     });
     assert_eq!(fs::read(backup).unwrap(), b"{original");
     assert_eq!(load(&path).unwrap().x, Some(2));
+}
+
+#[test]
+fn prefs_save_preserves_pack_selected_since_load() {
+    let dir = TestDir::new();
+    let path = dir.path().join("prefs.json");
+    fs::write(&path, br#"{"active_pack":"test-pack"}"#).unwrap();
+    let mut prefs = load(&path).unwrap();
+    fs::write(&path, br#"{"active_pack":"rose-chibi"}"#).unwrap();
+    prefs.x = Some(42);
+    save(&path, &prefs).unwrap();
+    let restarted = load(&path).unwrap();
+    assert_eq!(restarted.active_pack.as_deref(), Some("rose-chibi"));
+    assert_eq!(restarted.x, Some(42));
 }

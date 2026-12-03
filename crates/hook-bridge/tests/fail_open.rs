@@ -309,3 +309,54 @@ fn listener_and_replay_filter_control_lines() {
     assert_eq!(fs::read_to_string(&out).unwrap(), event.repeat(3));
     fs::remove_dir_all(d).unwrap();
 }
+
+#[test]
+fn paced_replay_sends_one_event_per_deadline_bound_connection() {
+    use std::io::{BufReader, ErrorKind};
+    use u2ac_event_protocol::socket::{bind, read_lines, DeadlineReader};
+
+    let d = dir();
+    let path = d.join("socket");
+    let listener = bind(&path).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let input = d.join("replay.jsonl");
+    let expected: Vec<_> = include_str!("../../../fixtures/synthetic/lifecycle.jsonl")
+        .lines()
+        .take(3)
+        .collect();
+    fs::write(&input, format!("{}\n", expected.join("\n"))).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_u2ac-replay"))
+        .arg(&input)
+        .args(["--delay-ms", "5"])
+        .env("U2AC_SOCKET", &path)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{:?}", output);
+    let mut connections = Vec::new();
+    loop {
+        match listener.accept() {
+            Ok((stream, _)) => {
+                let reader = DeadlineReader {
+                    stream,
+                    until: Instant::now() + Duration::from_secs(5),
+                };
+                let mut lines = Vec::new();
+                read_lines(BufReader::new(reader), |line| {
+                    lines.push(String::from_utf8(line.to_vec()).unwrap());
+                })
+                .unwrap();
+                connections.push(lines);
+            }
+            Err(err) if err.kind() == ErrorKind::WouldBlock => break,
+            Err(err) => panic!("{err}"),
+        }
+    }
+    fs::remove_dir_all(d).unwrap();
+    assert_eq!(
+        connections,
+        expected
+            .into_iter()
+            .map(|line| vec![line])
+            .collect::<Vec<_>>()
+    );
+}

@@ -45,16 +45,10 @@ function render() {
   mode.textContent = modeText;
   mode.hidden = !modeText;
   if (!pose) return;
-  badge.hidden = !pose.badge;
-  if (pose.badge) {
-    const [symbol, name] = badgeText[pose.badge];
-    badge.dataset.kind = pose.badge;
-    badge.textContent = symbol;
-    badge.setAttribute('aria-label', name);
-  }
   const animation = `anim-${pose.animation}`;
   const visible = layers[active];
   if (visible.getAttribute('src') === pose.asset && !visible.hidden) {
+    showBadge(pose.badge);
     visible.className = animation;
     return;
   }
@@ -67,11 +61,26 @@ function render() {
     visible.hidden = true;
     next.className = animation;
     next.hidden = false;
+    showBadge(pose.badge);
     status.hidden = true;
     active = 1 - active;
   }).catch(() => {
-    if (generation === request && visible.hidden) showStatus('Không hiển thị được ảnh nhân vật');
+    if (generation !== request) return;
+    visible.hidden = true;
+    showBadge('error');
+    const message = 'Không hiển thị được ảnh nhân vật';
+    showStatus(message);
+    console.error(message);
   });
+}
+
+function showBadge(kind: keyof typeof badgeText | null) {
+  badge.hidden = !kind;
+  if (!kind) return;
+  const [symbol, name] = badgeText[kind];
+  badge.dataset.kind = kind;
+  badge.textContent = symbol;
+  badge.setAttribute('aria-label', name);
 }
 
 function showStatus(message: string) {

@@ -7,7 +7,7 @@ export function resolvePose(snap: UiSnapshot, view: PackView, opts: { reducedMot
   state: PresentationState; asset: string; animation: Animation;
   badge: 'waiting' | 'error' | 'disconnected' | null; label: 'preview' | 'demo' | null;
 } {
-  const state = snap.active_sessions >= 2 && working.has(snap.state) && view.states.multi_agent.from_state === 'multi_agent'
+  const state = snap.source === 'live' && snap.active_sessions >= 2 && working.has(snap.state) && view.states.multi_agent.from_state === 'multi_agent'
     ? 'multi_agent' : snap.state;
   const resolved = view.states[state];
   const attention = state === 'waiting' || state === 'error' || state === 'disconnected';

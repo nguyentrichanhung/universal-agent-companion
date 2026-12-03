@@ -158,13 +158,17 @@ pub fn asset_for(m: &PackManifest, state: PresentationState) -> &StateEntry {
 }
 
 pub fn check_assets(m: &PackManifest, pack_dir: &Path) -> Vec<String> {
+    let pack_dir = match crate::validate::pack_root(pack_dir) {
+        Ok(dir) => dir,
+        Err(err) => return vec![err.to_string()],
+    };
     let mut errors = Vec::new();
     for (state, entry) in &m.states {
         if !safe_asset(&entry.asset) {
             errors.push(format!("{state}: unsafe asset path"));
             continue;
         }
-        let mut path = pack_dir.to_path_buf();
+        let mut path = pack_dir.clone();
         let mut valid = true;
         for component in Path::new(&entry.asset).components() {
             if let Component::Normal(part) = component {

@@ -19,7 +19,7 @@ use tauri::{
 use u2ac_character_pack::PackView;
 use u2ac_companion_core::{Source, UiSnapshot};
 use u2ac_desktop::{
-    ingress::{self, ControlMsg},
+    ingress::{self, ControlMsg, EventInbox},
     packs,
     prefs::{self, Prefs},
     runtime::Runtime,
@@ -32,7 +32,7 @@ const TICK: Duration = Duration::from_millis(250);
 const SAVE_DELAY: Duration = Duration::from_millis(500);
 
 struct Shell {
-    start: Instant,
+    inbox: EventInbox,
     presentation: Mutex<(Runtime, UiSnapshot)>,
     pack: PackOutput,
     settings: Mutex<Settings>,
@@ -101,7 +101,7 @@ impl Settings {
 
 impl Shell {
     fn now(&self) -> u64 {
-        self.start.elapsed().as_millis() as u64
+        self.inbox.now_ms()
     }
 
     fn demo(&self) {
@@ -377,7 +377,7 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
         &[&click, &visibility, &preview, &motion, &status, &quit],
     )?;
     app.manage(Shell {
-        start: Instant::now(),
+        inbox: inbox.clone(),
         presentation: Mutex::new((runtime, initial)),
         pack,
         settings: Mutex::new(settings),
