@@ -821,11 +821,21 @@ fn fx1_accepts_shared_p1_root_without_removing_character_pack() {
     fs::create_dir_all(character.parent().unwrap()).unwrap();
     fs::write(&character, "test character").unwrap();
     fs::set_permissions(app.parent().unwrap(), fs::Permissions::from_mode(0o755)).unwrap();
-    fs::set_permissions(app, fs::Permissions::from_mode(0o775)).unwrap();
+    // Writable by others: refused, left untouched.
+    fs::set_permissions(app, fs::Permissions::from_mode(0o777)).unwrap();
     f.run(INSTALL, 1);
     assert!(!marketplace.exists());
-    fs::set_permissions(app, fs::Permissions::from_mode(0o755)).unwrap();
-    f.run(INSTALL, 0);
+    assert_eq!(
+        fs::metadata(app).unwrap().permissions().mode() & 0o777,
+        0o777
+    );
+    // Group-writable (P1 under umask 0002): group write is dropped, install proceeds.
+    fs::set_permissions(app, fs::Permissions::from_mode(0o775)).unwrap();
+    assert!(f.run(INSTALL, 0).contains("Đã bỏ quyền ghi nhóm"));
+    assert_eq!(
+        fs::metadata(app).unwrap().permissions().mode() & 0o777,
+        0o755
+    );
     for dir in [integrations, &marketplace] {
         assert_eq!(
             fs::metadata(dir).unwrap().permissions().mode() & 0o777,

@@ -85,7 +85,17 @@ fn open_parent(path: &Path, create: bool) -> io::Result<File> {
         let depth = i + 1;
         if app_depth == Some(depth) {
             // P1 shares this directory. It need not be private, but it must be ours.
-            if meta.uid() != unsafe { libc::geteuid() } || meta.mode() & 0o022 != 0 {
+            // P1 creates it under the user's umask (0775 on Ubuntu): drop group write on
+            // our own directory via the fd we hold; anything writable by others is refused.
+            let owned = meta.uid() == unsafe { libc::geteuid() };
+            let mut mode = meta.mode() & 0o7777;
+            if owned && mode & 0o022 == 0o020 {
+                let tightened = (mode & !0o020) as libc::mode_t;
+                if unsafe { libc::fchmod(next.as_raw_fd(), tightened) } == 0 {
+                    mode = next.metadata()?.mode() & 0o7777;
+                }
+            }
+            if !owned || mode & 0o022 != 0 {
                 return Err(io::Error::new(
                     io::ErrorKind::PermissionDenied,
                     "unsafe app data directory",

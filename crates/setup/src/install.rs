@@ -5,6 +5,7 @@ use crate::{
 };
 use std::{
     fmt::Write,
+    fs,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
 };
@@ -349,7 +350,20 @@ pub fn install(opts: Options) -> Report {
     }
 
     if !pending.is_empty() {
-        match build_marketplace(&dest) {
+        let group_writable = || {
+            paths::data_dir()
+                .and_then(|d| fs::symlink_metadata(d).ok())
+                .is_some_and(|m| m.permissions().mode() & 0o020 != 0)
+        };
+        let was_group_writable = group_writable();
+        let built = build_marketplace(&dest);
+        if was_group_writable && !group_writable() {
+            note(
+                &mut report,
+                "Đã bỏ quyền ghi nhóm của thư mục dữ liệu U2AC.",
+            );
+        }
+        match built {
             Ok(()) => {
                 let mut refresh = Vec::new();
                 for (index, upgrade, owned, files, before) in pending {
