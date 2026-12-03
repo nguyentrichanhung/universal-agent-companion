@@ -54,7 +54,11 @@ fn main() -> ExitCode {
         (Some("uninstall"), None, 1) => change(Action::Uninstall, false),
         (Some("uninstall"), Some("--yes"), 2) => change(Action::Uninstall, true),
         (Some("status"), None, 1) => {
-            print!("{}", status::status());
+            let report = status::status_with_companion(|companion| {
+                print!("{companion}");
+                let _ = io::stdout().flush();
+            });
+            print!("{}", report.providers_display());
             ExitCode::SUCCESS
         }
         (Some("status"), Some("--json"), 2) => {

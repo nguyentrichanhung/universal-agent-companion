@@ -49,8 +49,13 @@ fn real_install_uninstall_in_temp_home() {
     let codex: toml::Table = fs::read_to_string(&paths[3]).unwrap().parse().unwrap();
     assert_eq!(codex["model"].as_str(), Some("test-model"));
     let status: Value = serde_json::from_str(&run(&["status", "--json"])).unwrap();
-    assert!(status["providers"]["claude"]["plugin"].is_null());
-    assert!(status["providers"]["codex"]["plugin"].is_null());
+    for provider in ["claude", "codex"] {
+        assert!(status["providers"][provider]["error"].is_null(), "{status}");
+        assert!(
+            status["providers"][provider]["plugin"].is_null(),
+            "{status}"
+        );
+    }
     for path in fingerprint::changed(&before, &fingerprint::take(&paths)) {
         eprintln!(
             "Provider-managed file changed: {}",

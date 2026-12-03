@@ -12,6 +12,12 @@ pub fn codex_home() -> Option<PathBuf> {
         .map(PathBuf::from)
         .or_else(|| dirs::home_dir().map(|p| p.join(".codex")))
 }
+pub fn claude_config_dir() -> Option<PathBuf> {
+    std::env::var_os("CLAUDE_CONFIG_DIR")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| dirs::home_dir().map(|p| p.join(".claude")))
+}
 pub fn claude_settings() -> Option<PathBuf> {
-    dirs::home_dir().map(|p| p.join(".claude/settings.json"))
+    claude_config_dir().map(|dir| dir.join("settings.json"))
 }

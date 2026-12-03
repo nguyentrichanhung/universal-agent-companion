@@ -29,9 +29,14 @@ impl Fake {
         let home = Home::new();
         let bin = home.0.join("bin");
         fs::create_dir(&bin).unwrap();
-        fs::hard_link(SETUP, bin.join("u2ac-setup"))
-            .or_else(|_| fs::copy(SETUP, bin.join("u2ac-setup")).map(|_| ()))
-            .unwrap();
+        // A child owns the writable fd so parallel setup spawns cannot inherit it.
+        assert!(Command::new("/bin/cp")
+            .arg(SETUP)
+            .arg(bin.join("u2ac-setup"))
+            .status()
+            .unwrap()
+            .success());
+        fs::create_dir_all(home.path().join("share/u2ac/plugin")).unwrap();
         fs::write(bin.join("u2ac-hook"), "fake hook for installer tests").unwrap();
         let path = home.0.join("fake-cli");
         fs::create_dir(&path).unwrap();
@@ -201,7 +206,7 @@ fn install_rolls_back_provider_on_failure() {
 }
 
 #[test]
-#[cfg(debug_assertions)]
+#[cfg(feature = "test-cli")]
 fn provider_timeout_is_killed() {
     let f = Fake::new(&["codex"]);
     let start = Instant::now();
@@ -437,4 +442,216 @@ fn uninstall_never_follows_a_marketplace_symlink() {
     f.run(UNINSTALL, 1);
     assert!(other.join("plugins/u2ac/bin/u2ac-hook").is_file());
     assert!(marketplace.is_symlink());
+}
+
+#[test]
+fn status_marks_unsafe_and_malformed_configs_unchecked() {
+    use std::{ffi::CString, os::unix::ffi::OsStrExt};
+    let f = Fake::new(&[]);
+    let claude = f.project().join(".claude");
+    fs::create_dir(&claude).unwrap();
+    let fifo = claude.join("settings.fifo.json");
+    let c_fifo = CString::new(fifo.as_os_str().as_bytes()).unwrap();
+    assert_eq!(unsafe { libc::mkfifo(c_fifo.as_ptr(), 0o600) }, 0);
+    let malformed = claude.join("settings.broken.json");
+    fs::write(&malformed, "not json").unwrap();
+    let unrelated = f.home().join("not-config");
+    let hook_json = r#"{"hooks":{"Stop":[{"command":"/opt/u2ac-hook"}]}}"#;
+    fs::write(&unrelated, hook_json).unwrap();
+    let link = claude.join("settings.link.json");
+    symlink(&unrelated, &link).unwrap();
+    let oversized = claude.join("settings.huge.json");
+    let huge = fs::File::create(&oversized).unwrap();
+    huge.set_len(16 * 1024 * 1024).unwrap();
+    let codex_home = f.home().join(".codex");
+    fs::create_dir(&codex_home).unwrap();
+    let codex_config = codex_home.join("config.toml");
+    symlink(&unrelated, &codex_config).unwrap();
+    // Also reject a symlink at the project configuration directory itself.
+    let project_codex = f.project().join(".codex");
+    fs::write(codex_home.join("hooks.json"), hook_json).unwrap();
+    symlink(&codex_home, &project_codex).unwrap();
+
+    let mut child = f
+        .cmd(&["status", "--json"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let start = Instant::now();
+    let mut timed_out = false;
+    while child.try_wait().unwrap().is_none() {
+        if start.elapsed() >= Duration::from_secs(3) {
+            timed_out = true;
+            let _ = child.kill();
+            break;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    let output = child.wait_with_output().unwrap();
+    assert!(!timed_out, "status was blocked by a FIFO");
+    let json: Value = serde_json::from_str(&expect(&output, 0)).unwrap();
+    let claude = &json["providers"]["claude"];
+    assert_eq!(claude["duplicate_registrations"], serde_json::json!([]));
+    for path in [fifo, malformed, link, oversized] {
+        assert!(
+            claude["unchecked_config_files"]
+                .as_array()
+                .unwrap()
+                .contains(&serde_json::json!(path)),
+            "{json}"
+        );
+    }
+    let codex = &json["providers"]["codex"];
+    assert!(codex["approval"].is_null());
+    assert_eq!(
+        codex["duplicate_registrations"],
+        serde_json::json!([codex_home.join("hooks.json")])
+    );
+    assert!(codex["unchecked_config_files"]
+        .as_array()
+        .unwrap()
+        .contains(&serde_json::json!(codex_config)));
+    assert!(codex["unchecked_config_files"]
+        .as_array()
+        .unwrap()
+        .contains(&serde_json::json!(project_codex.join("hooks.json"))));
+    assert!(f
+        .run(&["status"], 0)
+        .contains("Chưa kiểm tra được tệp cấu hình"));
+}
+
+#[test]
+fn human_status_surfaces_absent_socket_before_stalled_provider() {
+    use std::{io::Read, sync::mpsc};
+    let f = Fake::new(&["claude"]);
+    let mut child = f
+        .cmd(&["status"])
+        .env("FAKE_CLAUDE_MODE", "stall-version")
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let pipe = child.stdout.take().unwrap();
+    let (tx, rx) = mpsc::channel();
+    let reader = thread::spawn(move || {
+        let mut stream = BufReader::new(pipe);
+        let mut first = String::new();
+        stream.read_line(&mut first).unwrap();
+        let _ = tx.send(first);
+        let mut rest = String::new();
+        stream.read_to_string(&mut rest).unwrap();
+        rest
+    });
+    let first = rx.recv_timeout(Duration::from_secs(1));
+    let result = child.wait().unwrap();
+    let remaining = reader.join().unwrap();
+    assert!(result.success());
+    assert!(first
+        .expect("socket diagnostic exceeded 1 s")
+        .contains("companion không chạy"));
+    assert!(!remaining.contains("companion không chạy"));
+    assert!(remaining.contains("Claude Code"));
+}
+
+#[test]
+fn install_rolls_back_an_unchanged_plugin_list_after_success() {
+    for installed in [None, Some("0.0.1\n")] {
+        let f = Fake::new(&["claude", "codex"]);
+        if let Some(version) = installed {
+            fs::write(f.home().join("codex-version"), version).unwrap();
+        }
+        let out = f
+            .cmd(INSTALL)
+            .env("FAKE_CODEX_MODE", "unchanged")
+            .output()
+            .unwrap();
+        assert!(expect(&out, 1).contains("không thấy plugin U2AC ở phiên bản"));
+        assert!(f.home().join("claude-version").is_file());
+        assert!(!f.home().join("codex-marketplace").exists());
+        assert!(f.argv().windows(2).any(|cmds| cmds
+            == [
+                "codex plugin remove u2ac@u2ac-local",
+                "codex plugin marketplace remove u2ac-local"
+            ]));
+    }
+}
+
+#[test]
+fn install_reports_failed_verification_without_removing_an_unknown_install() {
+    let f = Fake::new(&["codex"]);
+    let out = f
+        .cmd(INSTALL)
+        .env("FAKE_CODEX_MODE", "unknown")
+        .output()
+        .unwrap();
+    assert!(expect(&out, 1).contains("không xác minh được phiên bản plugin U2AC"));
+    assert!(f.home().join("codex-version").is_file());
+    assert!(!f.argv().iter().any(|cmd| cmd.contains(" remove ")));
+}
+
+#[test]
+fn claude_profile_override_drives_status_and_install_fingerprints() {
+    let f = Fake::new(&["claude"]);
+    let profile = f.home().join("claude-profile");
+    fs::create_dir(&profile).unwrap();
+    let settings = profile.join("settings.json");
+    fs::write(
+        &settings,
+        r#"{"hooks":{"Stop":[{"command":"/opt/u2ac-hook"}]}}"#,
+    )
+    .unwrap();
+    let out = f
+        .cmd(&["status", "--json"])
+        .env("CLAUDE_CONFIG_DIR", &profile)
+        .output()
+        .unwrap();
+    let json: Value = serde_json::from_str(&expect(&out, 0)).unwrap();
+    assert_eq!(
+        json["providers"]["claude"]["duplicate_registrations"],
+        serde_json::json!([settings])
+    );
+    let out = f
+        .cmd(INSTALL)
+        .env("FAKE_CLAUDE_MODE", "fail")
+        .env("CLAUDE_CONFIG_DIR", &profile)
+        .output()
+        .unwrap();
+    assert!(expect(&out, 1).contains(&format!("tệp cấu hình đã thay đổi: {}", settings.display())));
+    assert!(!f.home().join(".claude").exists());
+}
+
+#[test]
+#[cfg(not(feature = "test-cli"))]
+fn ordinary_binary_ignores_timeout_override() {
+    let f = Fake::new(&["codex"]);
+    let out = f
+        .cmd(&["status", "--json"])
+        .env("FAKE_CODEX_MODE", "stall-version")
+        .env("U2AC_SETUP_TIMEOUT_MS", "100")
+        .output()
+        .unwrap();
+    let json: Value = serde_json::from_str(&expect(&out, 0)).unwrap();
+    assert!(json["providers"]["codex"]["error"].is_null(), "{json}");
+    assert!(
+        json["providers"]["codex"]["cli_version"].is_string(),
+        "{json}"
+    );
+}
+
+#[test]
+fn relocated_binary_refuses_to_install_without_packaged_template() {
+    let f = Fake::new(&["claude"]);
+    let _ = fs::remove_dir_all(f.home().join("share"));
+    assert!(Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../integrations/plugin")
+        .exists());
+    // Even inherited Cargo markers don't make a relocated executable a dev binary.
+    let out = f
+        .cmd(INSTALL)
+        .env("CARGO", env!("CARGO"))
+        .env("CARGO_MANIFEST_DIR", env!("CARGO_MANIFEST_DIR"))
+        .output()
+        .unwrap();
+    assert!(expect(&out, 1).contains("Không tìm thấy mẫu plugin"));
+    assert!(!f.0.marketplace().exists());
+    assert_eq!(f.argv(), ["claude --version", "claude plugin list --json"]);
 }

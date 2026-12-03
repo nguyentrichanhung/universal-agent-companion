@@ -3,6 +3,10 @@ name = "u2ac-setup"
 version = "0.1.0"
 edition = "2021"
 
+[features]
+# Integration tests opt in to shortening child-process deadlines. Never enable for distribution.
+test-cli = []
+
 [dependencies]
 dirs = "7"
 sha2 = "0.10"

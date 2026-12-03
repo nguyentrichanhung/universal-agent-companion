@@ -3,7 +3,11 @@ use crate::{
     provider::{self, CommandError, Provider, VERSION},
     status::{self, StatusReport, CODEX_HINT},
 };
-use std::{fmt::Write, os::unix::fs::PermissionsExt, path::Path};
+use std::{
+    fmt::Write,
+    os::unix::fs::PermissionsExt,
+    path::{Path, PathBuf},
+};
 
 #[derive(Clone, Copy)]
 pub enum Action {
@@ -164,6 +168,38 @@ fn remove_provider(provider: Provider, report: &mut Report) {
     }
 }
 
+fn rollback(
+    provider: Provider,
+    report: &mut Report,
+    files: &[PathBuf],
+    before: &[fingerprint::Fingerprint],
+) {
+    let label = provider.label();
+    note(report, format!("{label}: thử gỡ phần U2AC của CLI này."));
+    remove_provider(provider, report);
+    match fingerprint::try_take(files) {
+        Ok(after) => {
+            let changed = fingerprint::changed(before, &after);
+            if changed.is_empty() {
+                note(
+                    report,
+                    format!("{label}: không thấy tệp cấu hình thay đổi."),
+                );
+            }
+            for path in changed {
+                note(
+                    report,
+                    format!("{label}: tệp cấu hình đã thay đổi: {}", path.display()),
+                );
+            }
+        }
+        Err(_) => note(
+            report,
+            format!("{label}: không thể so sánh tệp cấu hình sau khi gỡ."),
+        ),
+    }
+}
+
 pub fn install(opts: Options) -> Report {
     let mut report = confirmed(opts);
     if !report.success {
@@ -218,54 +254,47 @@ pub fn install(opts: Options) -> Report {
             Ok(dest) => {
                 let mut refresh = Vec::new();
                 for (index, upgrade, files, before) in pending {
-                    let probe = &mut probes[index];
-                    let label = probe.provider.label();
-                    match install_provider(probe.provider, &dest, upgrade) {
-                        Ok(()) => note(
-                            &mut report,
-                            format!(
-                                "{label}: đã chạy lệnh {} plugin U2AC.",
-                                if upgrade { "cập nhật" } else { "cài" }
-                            ),
-                        ),
+                    let provider = probes[index].provider;
+                    let label = provider.label();
+                    let verify = match install_provider(provider, &dest, upgrade) {
+                        Ok(()) => Some((files, before)),
                         Err((step, e)) => {
-                            fail(
+                            fail(&mut report, format!("{label}: lỗi khi {step}: {e}."));
+                            rollback(provider, &mut report, &files, &before);
+                            None
+                        }
+                    };
+                    refresh.push((index, verify));
+                }
+                for (index, verify) in refresh {
+                    let probe = &mut probes[index];
+                    probe.refresh_plugin();
+                    let Some((files, before)) = verify else {
+                        continue;
+                    };
+                    let label = probe.provider.label();
+                    match probe.plugin.as_ref() {
+                        Some(Ok(Some(plugin))) if plugin.version.as_deref() == Some(VERSION) => {
+                            note(
                                 &mut report,
                                 format!(
-                                    "{label}: lỗi khi {step}: {e}. Thử gỡ phần U2AC của CLI này."
+                                    "{label}: danh sách plugin xác nhận phiên bản U2AC {VERSION}."
                                 ),
                             );
-                            remove_provider(probe.provider, &mut report);
-                            match fingerprint::try_take(&files) {
-                                Ok(after) => {
-                                    let changed = fingerprint::changed(&before, &after);
-                                    if changed.is_empty() {
-                                        note(
-                                            &mut report,
-                                            format!("{label}: không thấy tệp cấu hình thay đổi."),
-                                        );
-                                    }
-                                    for path in changed {
-                                        note(
-                                            &mut report,
-                                            format!(
-                                                "{label}: tệp cấu hình đã thay đổi: {}",
-                                                path.display()
-                                            ),
-                                        );
-                                    }
-                                }
-                                Err(_) => note(
-                                    &mut report,
-                                    format!("{label}: không thể so sánh tệp cấu hình sau khi gỡ."),
-                                ),
-                            }
+                        }
+                        Some(Ok(None))
+                        | Some(Ok(Some(provider::Plugin {
+                            version: Some(_), ..
+                        }))) => {
+                            fail(&mut report, format!("{label}: không thấy plugin U2AC ở phiên bản {VERSION} sau khi chạy lệnh cài đặt."));
+                            rollback(probe.provider, &mut report, &files, &before);
+                            probe.refresh_plugin();
+                        }
+                        _ => {
+                            // Don't undo a potentially successful install on inconclusive evidence.
+                            fail(&mut report, format!("{label}: không xác minh được phiên bản plugin U2AC sau khi chạy lệnh cài đặt."));
                         }
                     }
-                    refresh.push(index);
-                }
-                for index in refresh {
-                    probes[index].refresh_plugin();
                 }
             }
             Err(e) => fail(&mut report, e),

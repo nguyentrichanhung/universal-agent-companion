@@ -188,8 +188,7 @@ fn version_token(s: &str) -> bool {
 }
 
 fn timeout() -> Duration {
-    // Debug builds are used by the fake CLI tests; packaged builds always use 60 s.
-    #[cfg(debug_assertions)]
+    #[cfg(feature = "test-cli")]
     if let Some(ms) = env::var("U2AC_SETUP_TIMEOUT_MS")
         .ok()
         .and_then(|v| v.parse::<u64>().ok())
@@ -205,9 +204,25 @@ pub(crate) fn bundled_hook() -> io::Result<PathBuf> {
 
 pub(crate) fn template() -> Option<PathBuf> {
     let exe = env::current_exe().ok()?;
-    let packaged = exe.parent()?.join("../share/u2ac/plugin");
-    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../integrations/plugin");
-    [packaged, repo].into_iter().find(|p| p.is_dir())
+    let dir = exe.parent()?;
+    let packaged = dir.join("../share/u2ac/plugin");
+    if packaged.is_dir() {
+        return Some(packaged);
+    }
+    // Require Cargo's runtime markers and the actual development executable location.
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    if env::var_os("CARGO").is_none()
+        || env::var_os("CARGO_MANIFEST_DIR").as_deref() != Some(manifest.as_os_str())
+        || Path::new(env!("U2AC_CARGO_PROFILE_DIR"))
+            .canonicalize()
+            .ok()?
+            .as_path()
+            != dir
+    {
+        return None;
+    }
+    let repo = manifest.join("../../integrations/plugin");
+    repo.is_dir().then_some(repo)
 }
 
 pub(crate) struct Plugin {

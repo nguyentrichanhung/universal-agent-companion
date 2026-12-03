@@ -137,9 +137,12 @@ fn child_dir(parent: &File, s: &str) -> io::Result<File> {
     }
     open_dir_at(parent.as_raw_fd(), &n)
 }
-fn remove_tree_at(parent: &File, n: &CStr) -> io::Result<()> {
-    let dir = open_dir_at(parent.as_raw_fd(), n)?;
-    let fd = cvt(unsafe { libc::dup(dir.as_raw_fd()) })?;
+// Enumerate the opened directory rather than resolving its path again.
+pub(crate) fn for_each_entry(
+    dir: &File,
+    mut visit: impl FnMut(&CStr) -> io::Result<()>,
+) -> io::Result<()> {
+    let fd = cvt(unsafe { libc::fcntl(dir.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 0) })?;
     let stream = unsafe { libc::fdopendir(fd) };
     if stream.is_null() {
         unsafe {
@@ -170,28 +173,36 @@ fn remove_tree_at(parent: &File, n: &CStr) -> io::Result<()> {
             if n.to_bytes() == b"." || n.to_bytes() == b".." {
                 continue;
             }
-            let mut st = std::mem::MaybeUninit::<libc::stat>::uninit();
-            cvt(unsafe {
-                libc::fstatat(
-                    dir.as_raw_fd(),
-                    n.as_ptr(),
-                    st.as_mut_ptr(),
-                    libc::AT_SYMLINK_NOFOLLOW,
-                )
-            })?;
-            let st = unsafe { st.assume_init() };
-            if st.st_mode & libc::S_IFMT == libc::S_IFDIR {
-                remove_tree_at(&dir, n)?;
-            } else {
-                cvt(unsafe { libc::unlinkat(dir.as_raw_fd(), n.as_ptr(), 0) })?;
-            }
+            visit(n)?;
         }
         Ok(())
     })();
     unsafe {
         libc::closedir(stream);
     }
-    result?;
+    result
+}
+
+fn remove_tree_at(parent: &File, n: &CStr) -> io::Result<()> {
+    let dir = open_dir_at(parent.as_raw_fd(), n)?;
+    for_each_entry(&dir, |n| {
+        let mut st = std::mem::MaybeUninit::<libc::stat>::uninit();
+        cvt(unsafe {
+            libc::fstatat(
+                dir.as_raw_fd(),
+                n.as_ptr(),
+                st.as_mut_ptr(),
+                libc::AT_SYMLINK_NOFOLLOW,
+            )
+        })?;
+        let st = unsafe { st.assume_init() };
+        if st.st_mode & libc::S_IFMT == libc::S_IFDIR {
+            remove_tree_at(&dir, n)?;
+        } else {
+            cvt(unsafe { libc::unlinkat(dir.as_raw_fd(), n.as_ptr(), 0) })?;
+        }
+        Ok(())
+    })?;
     cvt(unsafe { libc::unlinkat(parent.as_raw_fd(), n.as_ptr(), libc::AT_REMOVEDIR) })?;
     Ok(())
 }

@@ -1,5 +1,5 @@
 use crate::{
-    fingerprint, paths,
+    fingerprint, marketplace, paths,
     provider::{self, Plugin, Probe, Provider, PLUGIN_ID},
 };
 use serde::{Deserialize, Serialize};
@@ -7,11 +7,17 @@ use serde_json::Value;
 use socket2::{Domain, SockAddr, Socket, Type};
 use std::{
     collections::BTreeMap,
-    fmt, fs,
+    ffi::CString,
+    fmt,
+    fs::{self, File, OpenOptions},
     io::{self, BufRead, BufReader, Read, Write},
     os::{
-        fd::OwnedFd,
-        unix::{fs::MetadataExt, net::UnixStream},
+        fd::{AsRawFd, FromRawFd, OwnedFd},
+        unix::{
+            ffi::OsStrExt,
+            fs::{MetadataExt, OpenOptionsExt},
+            net::UnixStream,
+        },
     },
     path::{Path, PathBuf},
     time::{Duration, Instant},
@@ -34,6 +40,7 @@ pub struct ProviderStatus {
     pub error: Option<String>,
     pub approval: Option<ApprovalStatus>,
     pub duplicate_registrations: Vec<PathBuf>,
+    pub unchecked_config_files: Vec<PathBuf>,
     pub activity: Option<Activity>,
 }
 
@@ -76,17 +83,31 @@ struct Reply {
 }
 
 pub fn status() -> StatusReport {
+    status_with_companion(|_| {})
+}
+
+/// Emit the socket observation before running provider subprocesses.
+pub fn status_with_companion(on_companion: impl FnOnce(&CompanionStatus)) -> StatusReport {
+    let (socket, activity) = companion();
+    let companion = CompanionStatus { socket };
+    on_companion(&companion);
     let mut probes = provider::detect();
     for probe in &mut probes {
         probe.refresh_plugin();
     }
-    from_probes(probes)
+    collect_status(probes, companion, activity)
 }
 
 pub(crate) fn from_probes(probes: Vec<Probe>) -> StatusReport {
-    let (state, mut activity) = companion();
-    let codex_config =
-        paths::codex_home().and_then(|home| read_codex_config(&home.join("config.toml")).ok());
+    let (socket, activity) = companion();
+    collect_status(probes, CompanionStatus { socket }, activity)
+}
+
+fn collect_status(
+    probes: Vec<Probe>,
+    companion: CompanionStatus,
+    mut activity: BTreeMap<String, Activity>,
+) -> StatusReport {
     let providers = probes
         .into_iter()
         .map(|probe| {
@@ -103,10 +124,26 @@ pub(crate) fn from_probes(probes: Vec<Probe>) -> StatusReport {
                 }
                 None => None,
             };
-            let approval = (provider == Provider::Codex)
-                .then(|| codex_config.as_ref().map(approval_status))
-                .flatten();
-            let duplicate_registrations = duplicates(provider, codex_config.as_ref());
+            let (mut duplicate_registrations, mut unchecked_config_files) = duplicates(provider);
+            let approval = if provider == Provider::Codex {
+                paths::codex_home().and_then(|home| {
+                    let path = home.join("config.toml");
+                    match read_codex_config(&path) {
+                        Ok(config) => {
+                            if config.get("hooks").is_some_and(toml_hook_command) {
+                                duplicate_registrations.push(path);
+                            }
+                            Some(approval_status(&config))
+                        }
+                        Err(_) => {
+                            unchecked_config_files.push(path);
+                            None
+                        }
+                    }
+                })
+            } else {
+                None
+            };
             let activity = activity.remove(provider.program());
             (
                 provider.program(),
@@ -116,6 +153,7 @@ pub(crate) fn from_probes(probes: Vec<Probe>) -> StatusReport {
                     error,
                     approval,
                     duplicate_registrations,
+                    unchecked_config_files,
                     activity,
                 },
             )
@@ -123,7 +161,7 @@ pub(crate) fn from_probes(probes: Vec<Probe>) -> StatusReport {
         .collect();
     StatusReport {
         providers,
-        companion: CompanionStatus { socket: state },
+        companion,
     }
 }
 
@@ -147,12 +185,65 @@ fn plugin_status(plugin: Plugin) -> PluginStatus {
     }
 }
 
-fn read_codex_config(path: &Path) -> io::Result<toml::Table> {
-    match fs::read_to_string(path) {
-        Ok(text) => text.parse().map_err(|_| io::ErrorKind::InvalidData.into()),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(toml::Table::new()),
+const MAX_CONFIG_BYTES: u64 = 1024 * 1024;
+
+fn open_config_dir(dir: &Path) -> io::Result<File> {
+    let dir = if dir.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        dir
+    };
+    OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(dir)
+}
+
+/// Open relative to the provider's config directory, without following a symlink
+/// at either the directory or the candidate entry. O_NONBLOCK protects the open
+/// from hanging on a FIFO before the file-type check is possible.
+fn read_config(path: &Path) -> io::Result<Option<Vec<u8>>> {
+    let result = (|| {
+        let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
+            return Err(io::ErrorKind::InvalidInput.into());
+        };
+        let parent = open_config_dir(dir)?;
+        let name = CString::new(name.as_bytes())?;
+        let fd = unsafe {
+            libc::openat(
+                parent.as_raw_fd(),
+                name.as_ptr(),
+                libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC,
+            )
+        };
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let file = unsafe { File::from_raw_fd(fd) };
+        let meta = file.metadata()?;
+        if !meta.is_file() || meta.len() > MAX_CONFIG_BYTES {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        let mut data = Vec::new();
+        file.take(MAX_CONFIG_BYTES + 1).read_to_end(&mut data)?;
+        if data.len() as u64 > MAX_CONFIG_BYTES {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        Ok(data)
+    })();
+    match result {
+        Ok(data) => Ok(Some(data)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e),
     }
+}
+
+fn read_codex_config(path: &Path) -> io::Result<toml::Table> {
+    let Some(data) = read_config(path)? else {
+        return Ok(toml::Table::new());
+    };
+    let text = std::str::from_utf8(&data).map_err(|_| io::ErrorKind::InvalidData)?;
+    text.parse().map_err(|_| io::ErrorKind::InvalidData.into())
 }
 
 fn approval_status(config: &toml::Table) -> ApprovalStatus {
@@ -176,16 +267,16 @@ fn approval_status(config: &toml::Table) -> ApprovalStatus {
     ApprovalStatus { recorded_entries }
 }
 
-fn claude_files(dir: &Path) -> impl Iterator<Item = PathBuf> {
-    fs::read_dir(dir)
-        .into_iter()
-        .flatten()
-        .filter_map(Result::ok)
-        .filter_map(|entry| {
-            let name = entry.file_name();
-            let name = name.to_str()?;
-            (name.starts_with("settings") && name.ends_with(".json")).then(|| entry.path())
-        })
+fn claude_files(dir: &Path) -> io::Result<Vec<PathBuf>> {
+    let mut candidates = Vec::new();
+    marketplace::for_each_entry(&open_config_dir(dir)?, |entry| {
+        let name = entry.to_bytes();
+        if name.starts_with(b"settings") && name.ends_with(b".json") {
+            candidates.push(dir.join(std::ffi::OsStr::from_bytes(name)));
+        }
+        Ok(())
+    })?;
+    Ok(candidates)
 }
 
 fn json_hook_command(value: &Value) -> bool {
@@ -223,43 +314,52 @@ fn is_hook_command(command: &str) -> bool {
     command.contains("u2ac-hook")
 }
 
-fn duplicates(provider: Provider, codex_config: Option<&toml::Table>) -> Vec<PathBuf> {
+fn duplicates(provider: Provider) -> (Vec<PathBuf>, Vec<PathBuf>) {
     let cwd = std::env::current_dir().ok();
     let mut found = Vec::new();
-    let candidates: Vec<_> = match provider {
-        Provider::Claude => paths::claude_settings()
-            .into_iter()
-            .chain(cwd.iter().map(|p| p.join(".claude/settings.json")))
-            .flat_map(|settings| claude_files(settings.parent().unwrap_or(Path::new("."))))
-            .collect(),
+    let mut unchecked = Vec::new();
+    let mut candidates: Vec<_> = match provider {
+        Provider::Claude => {
+            let mut candidates = Vec::new();
+            for dir in paths::claude_config_dir()
+                .into_iter()
+                .chain(cwd.iter().map(|p| p.join(".claude")))
+            {
+                match claude_files(&dir) {
+                    Ok(paths) => candidates.extend(paths),
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+                    Err(_) => unchecked.push(dir),
+                }
+            }
+            candidates
+        }
         Provider::Codex => paths::codex_home()
             .into_iter()
             .chain(cwd.iter().map(|p| p.join(".codex")))
             .map(|dir| dir.join("hooks.json"))
             .collect(),
     };
+    candidates.sort();
+    candidates.dedup();
     for path in candidates {
-        if fs::read(&path)
-            .ok()
-            .and_then(|data| serde_json::from_slice::<Value>(&data).ok())
-            .and_then(|value| value.get("hooks").map(json_hook_command))
-            .unwrap_or(false)
-        {
-            found.push(path);
+        match has_json_hook(&path) {
+            Ok(true) => found.push(path),
+            Ok(false) => (),
+            Err(_) => unchecked.push(path),
         }
     }
-    if provider == Provider::Codex
-        && codex_config
-            .and_then(|config| config.get("hooks"))
-            .is_some_and(toml_hook_command)
-    {
-        if let Some(home) = paths::codex_home() {
-            found.push(home.join("config.toml"));
-        }
-    }
-    found.sort();
-    found.dedup();
-    found
+    unchecked.sort();
+    unchecked.dedup();
+    (found, unchecked)
+}
+
+fn has_json_hook(path: &Path) -> io::Result<bool> {
+    let Some(data) = read_config(path)? else {
+        return Ok(false);
+    };
+    let value: Value = serde_json::from_slice(&data)?;
+    let settings = value.as_object().ok_or(io::ErrorKind::InvalidData)?;
+    Ok(settings.get("hooks").is_some_and(json_hook_command))
 }
 
 fn companion() -> (SocketStatus, BTreeMap<String, Activity>) {
@@ -325,16 +425,31 @@ fn query(mut stream: UnixStream, until: Instant) -> io::Result<Reply> {
     Ok(reply)
 }
 
-impl fmt::Display for StatusReport {
+impl fmt::Display for CompanionStatus {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self.companion.socket {
-            SocketStatus::Ok => writeln!(f, "Companion: đang nghe ở cổng sự kiện.")?,
-            SocketStatus::Insecure => writeln!(f, "Companion: cổng sự kiện sai quyền.")?,
-            SocketStatus::Absent => writeln!(f, "Trạng thái: companion không chạy.")?,
+        match self.socket {
+            SocketStatus::Ok => writeln!(f, "Companion: đang nghe ở cổng sự kiện."),
+            SocketStatus::Insecure => writeln!(f, "Companion: cổng sự kiện sai quyền."),
+            SocketStatus::Absent => writeln!(f, "Trạng thái: companion không chạy."),
             SocketStatus::Unresponsive => {
-                writeln!(f, "Trạng thái: companion không trả lời truy vấn sự kiện.")?
+                writeln!(f, "Trạng thái: companion không trả lời truy vấn sự kiện.")
             }
         }
+    }
+}
+
+impl fmt::Display for StatusReport {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}{}", self.companion, self.providers_display())
+    }
+}
+
+impl StatusReport {
+    pub fn providers_display(&self) -> impl fmt::Display + '_ {
+        fmt::from_fn(|f| self.fmt_providers(f))
+    }
+
+    fn fmt_providers(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         for provider in Provider::ALL {
             let status = &self.providers[provider.program()];
             writeln!(f, "{}:", provider.label())?;
@@ -385,6 +500,9 @@ impl fmt::Display for StatusReport {
                     "  Cảnh báo: đăng ký hook U2AC trùng ngoài plugin: {}",
                     path.display()
                 )?;
+            }
+            for path in &status.unchecked_config_files {
+                writeln!(f, "  Chưa kiểm tra được tệp cấu hình: {}", path.display())?;
             }
             if let Some(activity) = &status.activity {
                 if let Some(ago) = activity.last_event_ms_ago {
