@@ -365,24 +365,10 @@ fn replay_zero_delay_keeps_fixture_order() {
         let (events, status) = launch(socket_path());
         listening(&status);
         for _ in 0..3 {
-            // Replay one connection per line with no sleeps. Wait for worker slots
-            // only at the admission limit: this fixture is longer than 16 lines.
-            for batch in fixture.chunks(16) {
-                let mut peers: Vec<_> = batch
-                    .iter()
-                    .map(|line| {
-                        let mut peer = connect();
-                        writeln!(peer, "{line}").unwrap();
-                        peer.shutdown(Shutdown::Write).unwrap();
-                        peer
-                    })
-                    .collect();
-                let until = Instant::now() + WAIT;
-                for peer in &mut peers {
-                    while !is_closed(peer) {
-                        assert!(Instant::now() < until, "replay worker did not finish");
-                    }
-                }
+            // Match u2ac-replay --delay-ms 0: one connection per line, no waits.
+            let path = socket_path();
+            for line in &fixture {
+                writeln!(UnixStream::connect(&path).unwrap(), "{line}").unwrap();
             }
             let actual: Vec<_> = receive(&events, expected.len())
                 .into_iter()

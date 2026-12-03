@@ -5,26 +5,23 @@ use std::{
     io::{self, BufReader, Write},
     os::unix::net::{UnixListener, UnixStream},
     path::PathBuf,
-    sync::{
-        atomic::{AtomicUsize, Ordering::Relaxed},
-        mpsc::Sender,
-        Arc, Mutex,
-    },
+    sync::{mpsc::Sender, Arc, Condvar, Mutex},
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
 use u2ac_companion_core::QUEUE_CAP;
 use u2ac_event_protocol::{
     event::{validate, AgentEvent, Provider},
-    socket::{bind, peer_uid, read_lines, DeadlineReader},
+    socket::{bind, peer_uid, try_read_lines, DeadlineReader},
 };
 
 #[cfg(test)]
-use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 pub use u2ac_event_protocol::socket::socket_path;
 
 const MAX_CONNECTIONS: usize = 16;
+const ADMISSION_GRACE: Duration = Duration::from_millis(250);
 const PEER_DEADLINE: Duration = Duration::from_secs(5);
 const ORDER_HOLD_MS: u64 = 250;
 const BIND_RETRY: Duration = Duration::from_secs(5);
@@ -186,18 +183,18 @@ pub fn spawn_with_control(
 ) -> JoinHandle<()> {
     let controls = controls.filter(|_| env::var("U2AC_TEST_CONTROL").as_deref() == Ok("1"));
     thread::spawn(move || {
-        let live = Arc::new(AtomicUsize::new(0));
+        let slots = Arc::new(PeerSlots::default());
         loop {
             let error = match bind(&path) {
                 Ok(listener) => {
                     if status.send(IngressStatus::Listening).is_err() {
                         return;
                     }
-                    accept_peers(listener, &live, &events, |stream, until, peer| {
+                    accept_peers(listener, &slots, &events, |stream, until, peer| {
                         let controls = controls.clone();
                         thread::Builder::new()
                             .spawn(move || {
-                                read_peer(stream, until, peer, controls.as_ref());
+                                let _ = read_peer(stream, until, peer, controls.as_ref());
                             })
                             .map(|_| ())
                     })
@@ -217,25 +214,27 @@ pub fn spawn_with_control(
 
 fn accept_peers(
     listener: UnixListener,
-    live: &Arc<AtomicUsize>,
+    slots: &Arc<PeerSlots>,
     events: &EventInbox,
     mut start_worker: impl FnMut(UnixStream, Instant, PeerConnection) -> io::Result<()>,
 ) -> io::Error {
     // SAFETY: geteuid has no pointer arguments or preconditions.
     let uid = unsafe { libc::geteuid() };
     loop {
+        // Let transient bursts queue in the listener backlog without adding a worker.
+        // After a bounded wait, reject excess peers if all slots are still occupied.
+        slots.wait_for_capacity();
         let stream = match listener.accept() {
             Ok((stream, _)) => stream,
             Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
             Err(err) => return err,
         };
         let until = Instant::now() + PEER_DEADLINE;
-        if live.load(Relaxed) >= MAX_CONNECTIONS || peer_uid(&stream).ok() != Some(uid) {
+        if peer_uid(&stream).ok() != Some(uid) || !slots.try_acquire() {
             continue;
         }
-        live.fetch_add(1, Relaxed);
         let peer = PeerConnection {
-            live: Arc::clone(live),
+            slots: Arc::clone(slots),
             seq: events.open_connection(),
             events: events.clone(),
         };
@@ -245,8 +244,35 @@ fn accept_peers(
     }
 }
 
+#[derive(Default)]
+struct PeerSlots {
+    live: Mutex<usize>,
+    available: Condvar,
+}
+
+impl PeerSlots {
+    fn wait_for_capacity(&self) {
+        drop(
+            self.available
+                .wait_timeout_while(self.live.lock().unwrap(), ADMISSION_GRACE, |live| {
+                    *live >= MAX_CONNECTIONS
+                })
+                .unwrap(),
+        );
+    }
+
+    fn try_acquire(&self) -> bool {
+        let mut live = self.live.lock().unwrap();
+        if *live >= MAX_CONNECTIONS {
+            return false;
+        }
+        *live += 1;
+        true
+    }
+}
+
 struct PeerConnection {
-    live: Arc<AtomicUsize>,
+    slots: Arc<PeerSlots>,
     seq: u64,
     events: EventInbox,
 }
@@ -254,7 +280,8 @@ struct PeerConnection {
 impl Drop for PeerConnection {
     fn drop(&mut self) {
         self.events.close_connection(self.seq);
-        self.live.fetch_sub(1, Relaxed);
+        *self.slots.live.lock().unwrap() -= 1;
+        self.slots.available.notify_one();
     }
 }
 
@@ -263,14 +290,11 @@ fn read_peer(
     until: Instant,
     peer: PeerConnection,
     controls: Option<&Sender<ControlMsg>>,
-) {
-    let mut writer = stream.try_clone().ok();
+) -> io::Result<()> {
     let mut reader = BufReader::new(DeadlineReader { stream, until });
-    let _ = read_lines(&mut reader, |line| {
+    let result = try_read_lines(&mut reader, |reader, line| {
         if line == br#"{"query":"status"}"# {
-            if let Some(writer) = &mut writer {
-                let _ = write_status(writer, until, &peer.events);
-            }
+            write_status(&mut reader.get_mut().stream, until, &peer.events)?;
         } else if let Ok(event) = serde_json::from_slice::<AgentEvent>(line) {
             if validate(&event).is_ok() {
                 peer.events.push(peer.seq, event);
@@ -280,9 +304,11 @@ fn read_peer(
                 let _ = controls.send(control);
             }
         }
+        Ok(())
     });
     // EOF observed by the sender also means the worker's admission slot is free.
     drop(peer);
+    result
 }
 
 fn write_status(stream: &mut UnixStream, until: Instant, events: &EventInbox) -> io::Result<()> {
@@ -400,20 +426,66 @@ mod tests {
     }
 
     #[test]
+    fn peer_stops_after_failed_status_reply() {
+        use std::net::Shutdown;
+        let (inbox, _) = EventInbox::test_clock(0);
+        let (server, mut client) = UnixStream::pair().unwrap();
+        client.shutdown(Shutdown::Read).unwrap();
+        writeln!(client, "{{\"query\":\"status\"}}").unwrap();
+        writeln!(client, "{}", serde_json::to_string(&event(1)).unwrap()).unwrap();
+        client.shutdown(Shutdown::Write).unwrap();
+
+        let slots = Arc::new(PeerSlots::default());
+        assert!(slots.try_acquire());
+        let peer = PeerConnection {
+            slots,
+            seq: inbox.open_connection(),
+            events: inbox.clone(),
+        };
+        assert!(read_peer(server, Instant::now() + PEER_DEADLINE, peer, None).is_err());
+        assert!(
+            inbox.drain().is_empty(),
+            "processed a line after reply failure"
+        );
+    }
+
+    #[test]
+    fn status_age_uses_the_most_recent_receipt() {
+        use std::io::BufRead;
+        let (inbox, clock) = EventInbox::test_clock(25);
+        let seq = inbox.open_connection();
+        inbox.push(seq, event(1));
+        clock.store(100, Relaxed);
+        inbox.push(seq, event(2));
+        inbox.close_connection(seq);
+        inbox.drain();
+        clock.store(450, Relaxed);
+
+        let (mut server, client) = UnixStream::pair().unwrap();
+        write_status(&mut server, Instant::now() + PEER_DEADLINE, &inbox).unwrap();
+        drop(server);
+        let mut reply = String::new();
+        BufReader::new(client).read_line(&mut reply).unwrap();
+        let reply: serde_json::Value = serde_json::from_str(&reply).unwrap();
+        assert_eq!(reply["providers"]["claude"]["last_event_ms_ago"], 350);
+        assert_eq!(reply["providers"]["claude"]["events"], 2);
+    }
+
+    #[test]
     fn worker_start_failure_leaves_accept_loop_and_releases_slot() {
         let dir = test_dir::TestDir::new();
         let path = dir.path().join("ingress.sock");
         let listener = bind(&path).unwrap();
         let _peer = UnixStream::connect(path).unwrap();
         listener.set_nonblocking(true).unwrap();
-        let live = Arc::new(AtomicUsize::new(0));
+        let slots = Arc::new(PeerSlots::default());
         let (inbox, _) = EventInbox::test_clock(0);
-        let error = accept_peers(listener, &live, &inbox, |_, _, _| {
-            assert_eq!(live.load(Relaxed), 1);
+        let error = accept_peers(listener, &slots, &inbox, |_, _, _| {
+            assert_eq!(*slots.live.lock().unwrap(), 1);
             Err(io::ErrorKind::OutOfMemory.into())
         });
         assert_eq!(error.kind(), io::ErrorKind::OutOfMemory);
-        assert_eq!(live.load(Relaxed), 0);
+        assert_eq!(*slots.live.lock().unwrap(), 0);
         let next = inbox.open_connection();
         inbox.push(next, event(1));
         assert_eq!(inbox.drain().len(), 1);
