@@ -1,0 +1,218 @@
+use crate::manifest::{load_manifest, PackManifest};
+use std::{
+    collections::BTreeSet,
+    fmt, fs,
+    io::Read,
+    path::{Component, Path, PathBuf},
+};
+pub const MAX_FILE_BYTES: u64 = 4 << 20;
+pub const MAX_TOTAL_BYTES: u64 = 64 << 20;
+pub const MAX_SIDE: usize = 2048;
+#[derive(Debug)]
+pub enum PackError {
+    File(PathBuf, String),
+    Manifest(String),
+}
+impl fmt::Display for PackError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::File(p, e) => write!(f, "Tệp {}: {}", p.display(), e),
+            Self::Manifest(e) => write!(f, "Manifest không hợp lệ: {e}"),
+        }
+    }
+}
+#[derive(Debug)]
+pub struct ValidPack {
+    pub dir: PathBuf,
+    pub manifest: PackManifest,
+    pub files: Vec<PathBuf>,
+}
+fn walk(dir: &Path, total: &mut u64, errors: &mut Vec<PackError>) {
+    let entries = match fs::read_dir(dir) {
+        Ok(x) => x,
+        Err(_) => {
+            errors.push(PackError::File(dir.into(), "không đọc được thư mục".into()));
+            return;
+        }
+    };
+    for entry in entries {
+        let Ok(entry) = entry else {
+            errors.push(PackError::File(dir.into(), "không đọc được mục".into()));
+            continue;
+        };
+        let path = entry.path();
+        let name = entry.file_name();
+        let meta = match fs::symlink_metadata(&path) {
+            Ok(m) => m,
+            Err(_) => {
+                errors.push(PackError::File(path, "không đọc được".into()));
+                continue;
+            }
+        };
+        if meta.file_type().is_symlink() {
+            errors.push(PackError::File(
+                path,
+                "là liên kết tượng trưng, không được phép".into(),
+            ));
+            continue;
+        }
+        if name.to_string_lossy().starts_with('.') {
+            errors.push(PackError::File(
+                path.clone(),
+                "là tệp ẩn, không được phép".into(),
+            ));
+        }
+        if meta.is_dir() {
+            walk(&path, total, errors);
+        } else if meta.is_file() {
+            *total = total.saturating_add(meta.len());
+            if meta.len() > MAX_FILE_BYTES {
+                errors.push(PackError::File(path.clone(), "vượt quá 4 MiB".into()));
+            }
+            if matches!(
+                path.extension()
+                    .and_then(|s| s.to_str())
+                    .map(str::to_ascii_lowercase)
+                    .as_deref(),
+                Some("png" | "webp")
+            ) && meta.len() <= MAX_FILE_BYTES
+            {
+                validate_image(&path, errors);
+            }
+            if matches!(
+                path.extension()
+                    .and_then(|s| s.to_str())
+                    .map(str::to_ascii_lowercase)
+                    .as_deref(),
+                Some("html" | "js" | "css" | "svg")
+            ) {
+                errors.push(PackError::File(path, "định dạng không được phép".into()));
+            }
+        } else {
+            errors.push(PackError::File(path, "không phải tệp thông thường".into()));
+        }
+    }
+}
+pub fn validate_dir(dir: &Path) -> Result<ValidPack, Vec<PackError>> {
+    let mut errors = vec![];
+    let mut path = PathBuf::new();
+    for part in dir.components() {
+        path.push(part);
+        if fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink()) {
+            return Err(vec![PackError::File(
+                path,
+                "là liên kết tượng trưng, không được phép".into(),
+            )]);
+        }
+    }
+    let dir = match dir.canonicalize() {
+        Ok(p) => p,
+        Err(_) => {
+            return Err(vec![PackError::File(
+                dir.into(),
+                "không tìm thấy thư mục".into(),
+            )])
+        }
+    };
+    let mut total = 0;
+    walk(&dir, &mut total, &mut errors);
+    if total > MAX_TOTAL_BYTES {
+        errors.push(PackError::File(
+            dir.clone(),
+            "tổng dung lượng vượt quá 64 MiB".into(),
+        ));
+    }
+    let manifest_path = dir.join("manifest.json");
+    let manifest = match fs::symlink_metadata(&manifest_path) {
+        Ok(m) if m.is_file() && !m.file_type().is_symlink() && m.len() <= MAX_FILE_BYTES => {
+            match fs::read_to_string(&manifest_path) {
+                Ok(content) => load_manifest(&content).map_err(PackError::Manifest),
+                Err(e) => Err(PackError::File(
+                    manifest_path.clone(),
+                    format!("không đọc được manifest ({})", io_reason(&e)),
+                )),
+            }
+        }
+        Ok(_) => Err(PackError::File(
+            manifest_path.clone(),
+            "manifest không phải tệp an toàn hoặc vượt quá 4 MiB".into(),
+        )),
+        Err(e) => Err(PackError::File(
+            manifest_path.clone(),
+            format!("không đọc được manifest ({})", io_reason(&e)),
+        )),
+    };
+    let manifest = match manifest {
+        Ok(m) => m,
+        Err(e) => {
+            errors.push(e);
+            return Err(errors);
+        }
+    };
+    let mut files = BTreeSet::new();
+    for entry in manifest.states.values() {
+        let mut p = dir.clone();
+        let mut ok = true;
+        for part in Path::new(&entry.asset).components() {
+            match part {
+                Component::Normal(s) if !s.to_string_lossy().starts_with('.') => p.push(s),
+                _ => {
+                    ok = false;
+                    break;
+                }
+            }
+            if !fs::symlink_metadata(&p).is_ok_and(|m| !m.file_type().is_symlink()) {
+                ok = false;
+                break;
+            }
+        }
+        if !ok || !fs::metadata(&p).is_ok_and(|m| m.is_file() && m.len() <= MAX_FILE_BYTES) {
+            errors.push(PackError::File(
+                p,
+                "không tồn tại hoặc không an toàn".into(),
+            ));
+            continue;
+        }
+        match p.canonicalize() {
+            Ok(p) if p.starts_with(&dir) => {
+                files.insert(p);
+            }
+            _ => errors.push(PackError::File(p, "đường dẫn không an toàn".into())),
+        }
+    }
+    if errors.is_empty() {
+        Ok(ValidPack {
+            dir,
+            manifest,
+            files: files.into_iter().collect(),
+        })
+    } else {
+        Err(errors)
+    }
+}
+
+fn io_reason(e: &std::io::Error) -> &'static str {
+    match e.kind() {
+        std::io::ErrorKind::NotFound => "không tìm thấy tệp",
+        std::io::ErrorKind::PermissionDenied => "không có quyền truy cập",
+        std::io::ErrorKind::InvalidData => "dữ liệu không phải UTF-8",
+        _ => "lỗi vào ra",
+    }
+}
+fn validate_image(p: &Path, errors: &mut Vec<PackError>) {
+    let mut magic = [0u8; 12];
+    let valid_magic = fs::File::open(p)
+        .and_then(|mut f| f.read_exact(&mut magic))
+        .is_ok()
+        && (magic.starts_with(b"\x89PNG\r\n\x1a\n")
+            || (&magic[0..4] == b"RIFF" && &magic[8..12] == b"WEBP"));
+    let size = imagesize::size(p);
+    if !valid_magic
+        || !size.is_ok_and(|s| s.width > 0 && s.width == s.height && s.width <= MAX_SIDE)
+    {
+        errors.push(PackError::File(
+            p.into(),
+            "ảnh không hợp lệ hoặc kích thước không được phép".into(),
+        ));
+    }
+}
