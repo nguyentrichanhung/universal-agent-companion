@@ -1,7 +1,8 @@
 use serde::Deserialize;
 use std::{
+    collections::{BTreeMap, VecDeque},
     env,
-    io::{self, BufReader},
+    io::{self, BufReader, Write},
     os::unix::net::{UnixListener, UnixStream},
     path::PathBuf,
     sync::{
@@ -12,16 +13,20 @@ use std::{
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
-use u2ac_companion_core::{EventQueue, QUEUE_CAP};
+use u2ac_companion_core::QUEUE_CAP;
 use u2ac_event_protocol::{
-    event::{validate, AgentEvent},
+    event::{validate, AgentEvent, Provider},
     socket::{bind, peer_uid, read_lines, DeadlineReader},
 };
+
+#[cfg(test)]
+use std::sync::atomic::AtomicU64;
 
 pub use u2ac_event_protocol::socket::socket_path;
 
 const MAX_CONNECTIONS: usize = 16;
 const PEER_DEADLINE: Duration = Duration::from_secs(5);
+const ORDER_HOLD_MS: u64 = 250;
 const BIND_RETRY: Duration = Duration::from_secs(5);
 
 #[derive(Debug, PartialEq, Eq)]
@@ -42,12 +47,30 @@ pub struct ReceivedEvent {
     pub received_ms: u64,
 }
 
+/// Accepted event counts and most recent receipt times, by provider.
+#[derive(Clone, Copy, Default)]
+pub struct ProviderStats {
+    pub claude: Option<(u64, u64)>,
+    pub codex: Option<(u64, u64)>,
+}
+
+#[derive(Default)]
+struct InboxState {
+    next_seq: u64,
+    open: BTreeMap<u64, u64>,
+    pending: VecDeque<(u64, ReceivedEvent)>,
+    dropped: u64,
+    stats: ProviderStats,
+}
+
 /// Shared bounded backlog between Unix socket workers and the runtime.
 #[derive(Clone)]
 pub struct EventInbox {
-    queue: Arc<Mutex<EventQueue<ReceivedEvent>>>,
+    state: Arc<Mutex<InboxState>>,
     epoch: Instant,
     start_ms: u64,
+    #[cfg(test)]
+    clock: Option<Arc<AtomicU64>>,
 }
 
 impl Default for EventInbox {
@@ -59,42 +82,94 @@ impl Default for EventInbox {
 impl EventInbox {
     pub(crate) fn new(start_ms: u64) -> Self {
         Self {
-            queue: Arc::new(Mutex::new(EventQueue::new(QUEUE_CAP))),
+            state: Arc::default(),
             epoch: Instant::now(),
             start_ms,
+            #[cfg(test)]
+            clock: None,
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn test_clock(start_ms: u64) -> (Self, Arc<AtomicU64>) {
+        let clock = Arc::new(AtomicU64::new(start_ms));
+        let inbox = Self {
+            clock: Some(Arc::clone(&clock)),
+            ..Self::new(start_ms)
+        };
+        (inbox, clock)
+    }
+
     pub fn now_ms(&self) -> u64 {
+        #[cfg(test)]
+        if let Some(clock) = &self.clock {
+            return clock.load(Relaxed);
+        }
         self.start_ms
             .saturating_add(self.epoch.elapsed().as_millis() as u64)
     }
 
-    pub(crate) fn push(&self, event: AgentEvent) {
-        let mut queue = self.queue.lock().unwrap();
-        // Sample with the lock held so timestamps follow queue order across peers.
-        queue.push(ReceivedEvent {
-            event,
-            received_ms: self.now_ms(),
-        });
+    pub fn open_connection(&self) -> u64 {
+        let mut state = self.state.lock().unwrap();
+        let seq = state.next_seq;
+        state.next_seq += 1;
+        state.open.insert(seq, self.now_ms());
+        seq
     }
 
-    #[cfg(test)]
-    pub(crate) fn push_at(&self, event: AgentEvent, received_ms: u64) {
-        self.queue
-            .lock()
-            .unwrap()
-            .push(ReceivedEvent { event, received_ms });
+    pub fn push(&self, seq: u64, event: AgentEvent) {
+        let mut state = self.state.lock().unwrap();
+        let received_ms = self.now_ms();
+        let stats = match event.provider {
+            Provider::Claude => &mut state.stats.claude,
+            Provider::Codex => &mut state.stats.codex,
+        };
+        *stats = Some((
+            stats.map_or(0, |(count, _)| count).saturating_add(1),
+            received_ms,
+        ));
+        if state.pending.len() == QUEUE_CAP {
+            state.pending.pop_front();
+            state.dropped = state.dropped.saturating_add(1);
+        }
+        state
+            .pending
+            .push_back((seq, ReceivedEvent { event, received_ms }));
+    }
+
+    pub fn close_connection(&self, seq: u64) {
+        self.state.lock().unwrap().open.remove(&seq);
     }
 
     /// Takes one bounded batch so a busy producer cannot keep a tick from finishing.
     pub fn drain(&self) -> Vec<ReceivedEvent> {
-        let mut queue = self.queue.lock().unwrap();
-        std::iter::from_fn(|| queue.pop()).collect()
+        let mut state = self.state.lock().unwrap();
+        let now_ms = self.now_ms();
+        let barrier = state.open.iter().find_map(|(&seq, &opened_ms)| {
+            (now_ms.saturating_sub(opened_ms) < ORDER_HOLD_MS).then_some(seq)
+        });
+        // Preserve receipt order in the backlog for overflow eviction, and line order
+        // within each connection when sorting the batch by sequence.
+        let mut ready = Vec::new();
+        for _ in 0..state.pending.len() {
+            let item = state.pending.pop_front().unwrap();
+            if barrier.is_some_and(|limit| item.0 > limit) {
+                state.pending.push_back(item);
+            } else {
+                ready.push(item);
+            }
+        }
+        drop(state);
+        ready.sort_by_key(|(seq, _)| *seq);
+        ready.into_iter().map(|(_, received)| received).collect()
     }
 
     pub fn dropped(&self) -> u64 {
-        self.queue.lock().unwrap().dropped()
+        self.state.lock().unwrap().dropped
+    }
+
+    pub fn provider_stats(&self) -> ProviderStats {
+        self.state.lock().unwrap().stats
     }
 }
 
@@ -118,13 +193,11 @@ pub fn spawn_with_control(
                     if status.send(IngressStatus::Listening).is_err() {
                         return;
                     }
-                    accept_peers(listener, &live, |stream, until, slot| {
-                        let events = events.clone();
+                    accept_peers(listener, &live, &events, |stream, until, peer| {
                         let controls = controls.clone();
                         thread::Builder::new()
                             .spawn(move || {
-                                let _slot = slot;
-                                read_peer(stream, until, &events, controls.as_ref());
+                                read_peer(stream, until, peer, controls.as_ref());
                             })
                             .map(|_| ())
                     })
@@ -145,7 +218,8 @@ pub fn spawn_with_control(
 fn accept_peers(
     listener: UnixListener,
     live: &Arc<AtomicUsize>,
-    mut start_worker: impl FnMut(UnixStream, Instant, Slot) -> io::Result<()>,
+    events: &EventInbox,
+    mut start_worker: impl FnMut(UnixStream, Instant, PeerConnection) -> io::Result<()>,
 ) -> io::Error {
     // SAFETY: geteuid has no pointer arguments or preconditions.
     let uid = unsafe { libc::geteuid() };
@@ -160,31 +234,46 @@ fn accept_peers(
             continue;
         }
         live.fetch_add(1, Relaxed);
-        if let Err(err) = start_worker(stream, until, Slot(Arc::clone(live))) {
+        let peer = PeerConnection {
+            live: Arc::clone(live),
+            seq: events.open_connection(),
+            events: events.clone(),
+        };
+        if let Err(err) = start_worker(stream, until, peer) {
             return err;
         }
     }
 }
 
-struct Slot(Arc<AtomicUsize>);
+struct PeerConnection {
+    live: Arc<AtomicUsize>,
+    seq: u64,
+    events: EventInbox,
+}
 
-impl Drop for Slot {
+impl Drop for PeerConnection {
     fn drop(&mut self) {
-        self.0.fetch_sub(1, Relaxed);
+        self.events.close_connection(self.seq);
+        self.live.fetch_sub(1, Relaxed);
     }
 }
 
 fn read_peer(
     stream: UnixStream,
     until: Instant,
-    events: &EventInbox,
+    peer: PeerConnection,
     controls: Option<&Sender<ControlMsg>>,
 ) {
-    let reader = BufReader::new(DeadlineReader { stream, until });
-    let _ = read_lines(reader, |line| {
-        if let Ok(event) = serde_json::from_slice::<AgentEvent>(line) {
+    let mut writer = stream.try_clone().ok();
+    let mut reader = BufReader::new(DeadlineReader { stream, until });
+    let _ = read_lines(&mut reader, |line| {
+        if line == br#"{"query":"status"}"# {
+            if let Some(writer) = &mut writer {
+                let _ = write_status(writer, until, &peer.events);
+            }
+        } else if let Ok(event) = serde_json::from_slice::<AgentEvent>(line) {
             if validate(&event).is_ok() {
-                events.push(event);
+                peer.events.push(peer.seq, event);
             }
         } else if let Some(controls) = controls {
             if let Ok(control) = serde_json::from_slice::<ControlMsg>(line) {
@@ -192,6 +281,40 @@ fn read_peer(
             }
         }
     });
+    // EOF observed by the sender also means the worker's admission slot is free.
+    drop(peer);
+}
+
+fn write_status(stream: &mut UnixStream, until: Instant, events: &EventInbox) -> io::Result<()> {
+    let stats = events.provider_stats();
+    let now_ms = events.now_ms();
+    let provider = |activity: Option<(u64, u64)>| {
+        serde_json::json!({
+            "last_event_ms_ago": activity.map(|(_, last_ms)| now_ms.saturating_sub(last_ms)),
+            "events": activity.map_or(0, |(count, _)| count),
+        })
+    };
+    let reply = serde_json::json!({"providers": {
+        "claude": provider(stats.claude),
+        "codex": provider(stats.codex)
+    }});
+    let reply = format!("{reply}\n");
+    let mut remaining = reply.as_bytes();
+    while !remaining.is_empty() {
+        // Replies share the peer's absolute read deadline, even on short writes.
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        stream.set_write_timeout(Some(left))?;
+        match stream.write(remaining) {
+            Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+            Ok(written) => remaining = &remaining[written..],
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+            Err(err) => return Err(err),
+        }
+    }
+    Ok(())
 }
 
 fn reason(error: &io::Error) -> &'static str {
@@ -214,6 +337,68 @@ mod test_dir;
 mod tests {
     use super::*;
 
+    fn event(number: u64) -> AgentEvent {
+        let mut event = u2ac_companion_core::demo_script()[0].1.clone();
+        event.session_id = format!("{number:016x}");
+        event
+    }
+
+    #[test]
+    fn accept_order_is_kept_across_ticks() {
+        let (inbox, _) = EventInbox::test_clock(0);
+        let a = inbox.open_connection();
+        let b = inbox.open_connection();
+        assert!(a < b);
+        inbox.push(b, event(2));
+        inbox.close_connection(b);
+        assert!(inbox.drain().is_empty());
+
+        inbox.push(a, event(1));
+        inbox.close_connection(a);
+        let events: Vec<_> = inbox.drain().into_iter().map(|item| item.event).collect();
+        assert_eq!(events, [event(1), event(2)]);
+    }
+
+    #[test]
+    fn stuck_connection_delays_at_most_250ms() {
+        let (inbox, clock) = EventInbox::test_clock(0);
+        let _stuck = inbox.open_connection();
+        let b = inbox.open_connection();
+        inbox.push(b, event(2));
+        inbox.close_connection(b);
+
+        clock.store(100, Relaxed);
+        assert!(inbox.drain().is_empty());
+        clock.store(249, Relaxed);
+        assert!(inbox.drain().is_empty());
+        clock.store(260, Relaxed);
+        let mut events = inbox.drain();
+        assert_eq!(events.len(), 1);
+        let received = events.pop().unwrap();
+        assert_eq!(received.event, event(2));
+        assert_eq!(received.received_ms, 0);
+    }
+
+    #[test]
+    fn expired_peer_does_not_bypass_a_younger_open_peer() {
+        let (inbox, clock) = EventInbox::test_clock(0);
+        let _stuck = inbox.open_connection();
+        clock.store(200, Relaxed);
+        let b = inbox.open_connection();
+        let c = inbox.open_connection();
+        inbox.push(b, event(1));
+        inbox.push(c, event(3));
+        inbox.push(b, event(2));
+        inbox.close_connection(c);
+
+        clock.store(250, Relaxed);
+        let events: Vec<_> = inbox.drain().into_iter().map(|item| item.event).collect();
+        assert_eq!(events, [event(1), event(2)]);
+        inbox.close_connection(b);
+        let events: Vec<_> = inbox.drain().into_iter().map(|item| item.event).collect();
+        assert_eq!(events, [event(3)]);
+    }
+
     #[test]
     fn worker_start_failure_leaves_accept_loop_and_releases_slot() {
         let dir = test_dir::TestDir::new();
@@ -222,11 +407,15 @@ mod tests {
         let _peer = UnixStream::connect(path).unwrap();
         listener.set_nonblocking(true).unwrap();
         let live = Arc::new(AtomicUsize::new(0));
-        let error = accept_peers(listener, &live, |_, _, _| {
+        let (inbox, _) = EventInbox::test_clock(0);
+        let error = accept_peers(listener, &live, &inbox, |_, _, _| {
             assert_eq!(live.load(Relaxed), 1);
             Err(io::ErrorKind::OutOfMemory.into())
         });
         assert_eq!(error.kind(), io::ErrorKind::OutOfMemory);
         assert_eq!(live.load(Relaxed), 0);
+        let next = inbox.open_connection();
+        inbox.push(next, event(1));
+        assert_eq!(inbox.drain().len(), 1);
     }
 }

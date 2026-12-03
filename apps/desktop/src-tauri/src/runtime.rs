@@ -34,7 +34,9 @@ impl Runtime {
     }
 
     pub fn on_event(&mut self, ev: AgentEvent) {
-        self.queue.push(ev);
+        let seq = self.queue.open_connection();
+        self.queue.push(seq, ev);
+        self.queue.close_connection(seq);
     }
 
     pub fn on_status(&mut self, status: IngressStatus) {
@@ -140,24 +142,34 @@ impl Demo {
 #[cfg(test)]
 mod tests {
     use super::Runtime;
-    use crate::ingress::IngressStatus;
+    use crate::ingress::{EventInbox, IngressStatus};
+    use std::sync::{
+        atomic::{AtomicU64, Ordering::Relaxed},
+        Arc,
+    };
     use u2ac_companion_core::{demo_script, Connection, Source};
     use u2ac_event_protocol::{event::EventKind, presentation::PresentationState as P};
+
+    fn runtime_with_clock() -> (Runtime, Arc<AtomicU64>) {
+        let mut runtime = Runtime::new(0);
+        let (inbox, clock) = EventInbox::test_clock(0);
+        runtime.queue = inbox;
+        (runtime, clock)
+    }
 
     #[test]
     fn same_tick_prefers_the_more_recent_session() {
         use u2ac_event_protocol::event::{Provider, ToolCategory};
-        let mut runtime = Runtime::new(0);
-        let inbox = runtime.event_inbox();
+        let (mut runtime, clock) = runtime_with_clock();
         let mut earlier = demo_script()[2].1.clone();
         let later = earlier.clone();
         earlier.event_id = demo_script()[3].1.event_id.clone();
         earlier.provider = Provider::Codex; // Wins the lexical tie-break.
         earlier.payload.tool_category = Some(ToolCategory::Shell);
-        inbox.push(earlier);
-        std::thread::sleep(std::time::Duration::from_millis(2));
-        inbox.push(later);
-        let snapshot = runtime.tick(inbox.now_ms()).unwrap();
+        runtime.on_event(earlier);
+        clock.store(2, Relaxed);
+        runtime.on_event(later);
+        let snapshot = runtime.tick(runtime.queue.now_ms()).unwrap();
         assert_eq!(snapshot.active_sessions, 2);
         assert_eq!(snapshot.state, P::Reading);
     }
@@ -214,8 +226,8 @@ mod tests {
             (EventKind::ApprovalRequested, P::Waiting),
             (EventKind::TurnFailed, P::Error),
         ] {
-            let mut runtime = Runtime::new(0);
-            runtime.queue.push_at(demo_script()[1].1.clone(), 0);
+            let (mut runtime, clock) = runtime_with_clock();
+            runtime.on_event(demo_script()[1].1.clone());
             runtime.tick(0).unwrap();
             if expected == P::Waiting {
                 runtime.start_demo(1);
@@ -225,14 +237,16 @@ mod tests {
             assert_ne!(runtime.tick(1).unwrap().source, Source::Live);
             let mut ev = demo_script()[8].1.clone();
             ev.event = kind;
-            runtime.queue.push_at(ev, 2);
+            clock.store(2, Relaxed);
+            runtime.on_event(ev);
             let live = runtime.tick(2).unwrap();
             assert_eq!(live.state, expected);
             assert_eq!(live.source, Source::Live);
             if expected == P::Waiting {
                 let mut resolved = demo_script()[9].1.clone();
                 resolved.event = EventKind::ApprovalResolved;
-                runtime.queue.push_at(resolved, 3);
+                clock.store(3, Relaxed);
+                runtime.on_event(resolved);
                 assert_eq!(runtime.tick(3).unwrap().source, Source::Live);
             } else {
                 assert_eq!(runtime.tick(4_002).unwrap().source, Source::Live);
@@ -242,8 +256,8 @@ mod tests {
 
     #[test]
     fn connection_failure_preserves_the_live_reducer() {
-        let mut runtime = Runtime::new(0);
-        runtime.queue.push_at(demo_script()[2].1.clone(), 0);
+        let (mut runtime, _) = runtime_with_clock();
+        runtime.on_event(demo_script()[2].1.clone());
         assert_eq!(runtime.tick(0).unwrap().state, P::Reading);
         runtime.on_status(IngressStatus::Error("không có quyền".into()));
         let failed = runtime.tick(1).unwrap();
@@ -257,10 +271,10 @@ mod tests {
 
     #[test]
     fn queue_overflow_counts_drops() {
-        let mut runtime = Runtime::new(0);
-        runtime.queue.push_at(demo_script()[2].1.clone(), 0);
+        let (mut runtime, _) = runtime_with_clock();
+        runtime.on_event(demo_script()[2].1.clone());
         for _ in 0..256 {
-            runtime.queue.push_at(demo_script()[0].1.clone(), 0);
+            runtime.on_event(demo_script()[0].1.clone());
         }
         assert_eq!(runtime.queue.dropped(), 1);
         assert_eq!(runtime.tick(0).unwrap().state, P::Idle);
