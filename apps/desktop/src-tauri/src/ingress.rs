@@ -60,10 +60,19 @@ struct InboxState {
     stats: ProviderStats,
 }
 
+impl InboxState {
+    fn ordering_barrier(&self, now_ms: u64) -> Option<(u64, u64)> {
+        self.open.iter().find_map(|(&seq, &opened_ms)| {
+            let age_ms = now_ms.saturating_sub(opened_ms);
+            (age_ms < ORDER_HOLD_MS).then(|| (seq, ORDER_HOLD_MS - age_ms))
+        })
+    }
+}
+
 /// Shared bounded backlog between Unix socket workers and the runtime.
 #[derive(Clone)]
 pub struct EventInbox {
-    state: Arc<Mutex<InboxState>>,
+    shared: Arc<(Mutex<InboxState>, Condvar)>,
     epoch: Instant,
     start_ms: u64,
     #[cfg(test)]
@@ -79,7 +88,7 @@ impl Default for EventInbox {
 impl EventInbox {
     pub(crate) fn new(start_ms: u64) -> Self {
         Self {
-            state: Arc::default(),
+            shared: Arc::default(),
             epoch: Instant::now(),
             start_ms,
             #[cfg(test)]
@@ -106,8 +115,33 @@ impl EventInbox {
             .saturating_add(self.epoch.elapsed().as_millis() as u64)
     }
 
+    /// Wait until an event can be drained or the regular maintenance tick is due.
+    pub fn wait_for_tick(&self, next_tick_ms: u64) {
+        let (mutex, changed) = &*self.shared;
+        let mut state = mutex.lock().unwrap();
+        loop {
+            let now_ms = self.now_ms();
+            let mut wait_ms = next_tick_ms.saturating_sub(now_ms);
+            if !state.pending.is_empty() {
+                match state.ordering_barrier(now_ms) {
+                    Some((seq, remaining_ms)) if state.pending.iter().all(|item| item.0 > seq) => {
+                        wait_ms = wait_ms.min(remaining_ms);
+                    }
+                    _ => return,
+                }
+            }
+            if wait_ms == 0 {
+                return;
+            }
+            // Recheck under the same lock after notifications, timeouts or spurious wakes.
+            (state, _) = changed
+                .wait_timeout(state, Duration::from_millis(wait_ms))
+                .unwrap();
+        }
+    }
+
     pub fn open_connection(&self) -> u64 {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.shared.0.lock().unwrap();
         let seq = state.next_seq;
         state.next_seq += 1;
         state.open.insert(seq, self.now_ms());
@@ -115,7 +149,7 @@ impl EventInbox {
     }
 
     pub fn push(&self, seq: u64, event: AgentEvent) {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.shared.0.lock().unwrap();
         let received_ms = self.now_ms();
         let stats = match event.provider {
             Provider::Claude => &mut state.stats.claude,
@@ -132,25 +166,25 @@ impl EventInbox {
         state
             .pending
             .push_back((seq, ReceivedEvent { event, received_ms }));
+        drop(state);
+        self.shared.1.notify_one();
     }
 
     pub fn close_connection(&self, seq: u64) {
-        self.state.lock().unwrap().open.remove(&seq);
+        self.shared.0.lock().unwrap().open.remove(&seq);
+        self.shared.1.notify_one();
     }
 
     /// Takes one bounded batch so a busy producer cannot keep a tick from finishing.
     pub fn drain(&self) -> Vec<ReceivedEvent> {
-        let mut state = self.state.lock().unwrap();
-        let now_ms = self.now_ms();
-        let barrier = state.open.iter().find_map(|(&seq, &opened_ms)| {
-            (now_ms.saturating_sub(opened_ms) < ORDER_HOLD_MS).then_some(seq)
-        });
+        let mut state = self.shared.0.lock().unwrap();
+        let barrier = state.ordering_barrier(self.now_ms());
         // Preserve receipt order in the backlog for overflow eviction, and line order
         // within each connection when sorting the batch by sequence.
         let mut ready = Vec::new();
         for _ in 0..state.pending.len() {
             let item = state.pending.pop_front().unwrap();
-            if barrier.is_some_and(|limit| item.0 > limit) {
+            if barrier.is_some_and(|(seq, _)| item.0 > seq) {
                 state.pending.push_back(item);
             } else {
                 ready.push(item);
@@ -162,11 +196,11 @@ impl EventInbox {
     }
 
     pub fn dropped(&self) -> u64 {
-        self.state.lock().unwrap().dropped
+        self.shared.0.lock().unwrap().dropped
     }
 
     pub fn provider_stats(&self) -> ProviderStats {
-        self.state.lock().unwrap().stats
+        self.shared.0.lock().unwrap().stats
     }
 }
 

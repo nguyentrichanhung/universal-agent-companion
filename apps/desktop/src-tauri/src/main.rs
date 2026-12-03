@@ -28,7 +28,7 @@ use u2ac_event_protocol::presentation::PresentationState;
 
 const SNAPSHOT_EVENT: &str = "u2ac://snapshot";
 const PREFS_EVENT: &str = "u2ac://prefs";
-const TICK: Duration = Duration::from_millis(250);
+const TICK_MS: u64 = 250;
 const SAVE_DELAY: Duration = Duration::from_millis(500);
 
 struct Shell {
@@ -441,8 +441,10 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
     ingress::spawn_with_control(ingress::socket_path(), inbox, status_tx, Some(control_tx));
     let handle = app.handle().clone();
     thread::spawn(move || loop {
-        thread::sleep(TICK);
         let shell = handle.state::<Shell>();
+        shell
+            .inbox
+            .wait_for_tick(shell.now().saturating_add(TICK_MS));
         for control in controls.try_iter() {
             match control {
                 ControlMsg::PlayDemo => shell.demo(),
