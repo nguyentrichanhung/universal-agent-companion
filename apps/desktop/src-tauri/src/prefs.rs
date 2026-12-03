@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::{
-    fs::{self, OpenOptions},
+    fs::{self, File, OpenOptions},
     io::{self, Write},
     path::Path,
 };
@@ -31,7 +31,35 @@ impl Default for Prefs {
     }
 }
 
+fn lock_prefs(path: &Path) -> io::Result<File> {
+    let mut lock_path = path.as_os_str().to_owned();
+    lock_path.push(".lock");
+    // Keep the lock file in place: replacing it would let writers lock different inodes.
+    (|| {
+        let lock = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(lock_path)?;
+        lock.lock()?;
+        Ok(lock)
+    })()
+    .map_err(|err: io::Error| io::Error::new(err.kind(), "Không khóa được tệp tùy chọn"))
+}
+
 pub fn load(path: &Path) -> io::Result<Prefs> {
+    let _lock = match lock_prefs(path) {
+        Ok(lock) => lock,
+        Err(err) if err.kind() == io::ErrorKind::NotFound && !parent_dir(path).is_dir() => {
+            return Ok(Prefs::default());
+        }
+        Err(err) => return Err(err),
+    };
+    load_locked(path)
+}
+
+fn load_locked(path: &Path) -> io::Result<Prefs> {
     let bytes = match fs::read(path) {
         Ok(bytes) => bytes,
         Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Prefs::default()),
@@ -68,8 +96,9 @@ pub fn save(path: &Path, p: &Prefs) -> io::Result<()> {
     let result = file.write_all(&data).and_then(|()| file.sync_all());
     drop(file);
     let result = result.and_then(|()| {
+        let _lock = lock_prefs(path)?;
         // Save may be called after failed recovery or without a prior load.
-        load(path)?;
+        load_locked(path)?;
         fs::rename(&temp, path)
     });
     if result.is_err() {
