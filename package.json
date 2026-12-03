@@ -1,0 +1,17 @@
+{
+  "name": "u2ac",
+  "private": true,
+  "workspaces": [
+    "packages/*"
+  ],
+  "scripts": {
+    "test": "vitest run --config packages/character-engine/vitest.config.ts",
+    "typecheck": "tsc --noEmit -p packages/character-engine/tsconfig.json"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "ajv": "^8.0.0",
+    "typescript": "^5.9.3",
+    "vitest": "^5.1.2"
+  }
+}
