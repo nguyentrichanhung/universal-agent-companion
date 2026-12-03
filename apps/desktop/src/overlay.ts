@@ -1,0 +1,128 @@
+import { invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
+import { CORE_STATES, LruCache, resolvePose, SnapshotGate } from '@u2ac/character-engine';
+import type { PackView, UiSnapshot } from '@u2ac/character-engine';
+import type { PackOutput } from './ipc';
+import { watchPrefs } from './ipc';
+import '@u2ac/character-engine/animations.css';
+import './style.css';
+
+const layers = [...document.querySelectorAll('img')];
+const badge = document.querySelector<HTMLElement>('#badge')!;
+const mode = document.querySelector<HTMLElement>('#mode')!;
+const status = document.querySelector<HTMLElement>('#overlay-status')!;
+const badgeText = {
+  waiting: ['?', 'Đang chờ phê duyệt'],
+  error: ['!', 'Có lỗi'],
+  disconnected: ['•', 'Mất kết nối'],
+};
+const cache = new LruCache<Promise<HTMLImageElement> | undefined>(24);
+const gate = new SnapshotGate();
+let active = 0;
+let generation = 0;
+let snapshot: UiSnapshot | undefined;
+let pack: PackView | undefined;
+let reducedMotion = false;
+
+function preload(asset: string): Promise<HTMLImageElement> {
+  const cached = cache.get(asset);
+  if (cached) return cached;
+  const image = new Image();
+  image.src = asset;
+  const ready = image.decode().then(() => image);
+  cache.set(asset, ready);
+  // A failed preload must not poison later foreground decode attempts.
+  void ready.catch(() => { if (cache.get(asset) === ready) cache.set(asset, undefined); });
+  return ready;
+}
+
+function render() {
+  const request = ++generation;
+  if (document.hidden || !snapshot) return;
+  const source = snapshot.source;
+  mode.hidden = source === 'live';
+  mode.textContent = source === 'preview' ? 'Xem trước' : source === 'demo' ? 'Kịch bản mẫu' : '';
+  if (!pack) return;
+  const pose = resolvePose(snapshot, pack, { reducedMotion });
+  badge.hidden = !pose.badge;
+  if (pose.badge) {
+    const [symbol, name] = badgeText[pose.badge];
+    badge.dataset.kind = pose.badge;
+    badge.textContent = symbol;
+    badge.setAttribute('aria-label', name);
+  }
+  const animation = `anim-${pose.animation}`;
+  const visible = layers[active];
+  if (visible.getAttribute('src') === pose.asset && !visible.hidden) {
+    visible.className = animation;
+    return;
+  }
+  const next = layers[1 - active];
+  void preload(pose.asset).catch(() => {}).then(async () => {
+    if (generation !== request) return;
+    next.src = pose.asset;
+    await next.decode();
+    if (generation !== request) return;
+    visible.hidden = true;
+    next.className = animation;
+    next.hidden = false;
+    status.hidden = true;
+    active = 1 - active;
+  }).catch(() => {
+    if (generation === request && visible.hidden) showStatus('Không hiển thị được ảnh nhân vật');
+  });
+}
+
+function showStatus(message: string) {
+  status.textContent = message;
+  status.hidden = false;
+}
+
+function update(next: UiSnapshot) {
+  if (!gate.accept(next)) return;
+  snapshot = next;
+  render();
+}
+
+async function init() {
+  await listen<UiSnapshot>('u2ac://snapshot', ({ payload }) => update(payload));
+  await watchPrefs((prefs) => { reducedMotion = prefs.reduced_motion; render(); });
+  const result = await invoke<PackOutput>('get_pack_view');
+  if ('states' in result) {
+    pack = result;
+    const states = pack.states;
+    for (const state of CORE_STATES) void preload(states[state].asset_url).catch(() => {});
+  } else {
+    showStatus('Không có ảnh nhân vật');
+  }
+  update(await invoke<UiSnapshot>('get_snapshot'));
+  render();
+}
+
+// Invalidate pending swaps and stop all CSS animations while the WebView is hidden.
+document.addEventListener('visibilitychange', () => {
+  document.documentElement.classList.toggle('hidden-window', document.hidden);
+  render();
+});
+document.documentElement.classList.toggle('hidden-window', document.hidden);
+void init().catch(() => showStatus('Không tải được nhân vật'));
+
+// Wait for motion before dragging so a stationary press still emits a click.
+let press: [number, number] | undefined;
+let dragged = false;
+document.addEventListener('pointerdown', (event) => {
+  if (event.button === 0) {
+    press = [event.clientX, event.clientY];
+    dragged = false;
+  }
+});
+document.addEventListener('pointermove', (event) => {
+  if (press && (event.buttons & 1) && Math.hypot(event.clientX - press[0], event.clientY - press[1]) >= 4) {
+    press = undefined;
+    dragged = true;
+    void invoke('start_drag').catch(() => {});
+  }
+});
+document.addEventListener('pointerup', () => { press = undefined; });
+document.addEventListener('pointercancel', () => { press = undefined; });
+document.addEventListener('click', () => { if (!dragged) void invoke('report_click').catch(() => {}); });

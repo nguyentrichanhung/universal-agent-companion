@@ -71,6 +71,7 @@ impl Runtime {
             start_ms: now_ms,
             end_ms,
             core: Core::new(now_ms),
+            final_pose_shown: false,
             script: script.into_iter().peekable(),
         });
     }
@@ -107,14 +108,17 @@ struct Demo {
     core: Core,
     start_ms: u64,
     end_ms: u64,
+    final_pose_shown: bool,
     script: std::iter::Peekable<IntoIter<(u64, AgentEvent)>>,
 }
 
 impl Demo {
     fn advance(&mut self, now_ms: u64) -> Option<Override> {
-        if now_ms >= self.end_ms {
+        if self.final_pose_shown {
             return None;
         }
+        // Publish the reducer's final idle for one tick before returning to live.
+        self.final_pose_shown = now_ms >= self.end_ms;
         while let Some((offset, _)) = self.script.peek() {
             let at_ms = self.start_ms.saturating_add(*offset);
             if at_ms > now_ms {
@@ -126,7 +130,7 @@ impl Demo {
         Some(Override {
             state: self.core.observe(now_ms).state,
             source: Source::Demo,
-            until_ms: self.end_ms,
+            until_ms: self.end_ms.max(now_ms.saturating_add(1)),
         })
     }
 }
@@ -175,10 +179,13 @@ mod tests {
         let completed = runtime.tick(18_549).unwrap();
         assert_eq!(completed.state, P::Completed);
         assert_eq!(completed.source, Source::Demo);
-        let live = runtime.tick(18_550).unwrap();
+        let final_idle = runtime.tick(18_550).unwrap();
+        assert_eq!(final_idle.state, P::Idle);
+        assert_eq!(final_idle.source, Source::Demo);
+        let live = runtime.tick(18_800).unwrap();
         assert_eq!(live.state, P::Idle);
         assert_eq!(live.source, Source::Live);
-        assert!(live.seq > completed.seq);
+        assert!(live.seq > final_idle.seq);
     }
 
     #[test]
