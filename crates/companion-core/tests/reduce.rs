@@ -301,6 +301,35 @@ fn stale_active_session_becomes_unknown() {
 }
 
 #[test]
+fn stale_child_only_session_becomes_unknown_and_recovers() {
+    let mut s = Core::new(0);
+    apply(&mut s, E::SubagentStarted, "", None, "s", 0);
+    let working = s.observe(STALE_MS - 1);
+    assert_eq!((working.state, working.active_sessions), (P::Working, 0));
+    let stale = s.observe(STALE_MS);
+    assert_eq!((stale.state, stale.active_sessions), (P::Unknown, 0));
+
+    apply(&mut s, E::SessionStarted, "", None, "s", STALE_MS + 1);
+    let recovered = s.observe(STALE_MS + 1);
+    assert_eq!(
+        (recovered.state, recovered.active_sessions),
+        (P::Working, 0)
+    );
+    apply(&mut s, E::SubagentEnded, "", None, "s", STALE_MS + 2);
+    assert_eq!(s.observe(STALE_MS + 2).state, P::Idle);
+    assert_eq!(s.observe(2 * STALE_MS + 2).state, P::Sleeping);
+}
+
+#[test]
+fn stale_child_only_session_recovers_without_intervening_observe() {
+    let mut s = Core::new(0);
+    apply(&mut s, E::SubagentStarted, "", None, "s", 0);
+    apply(&mut s, E::SessionStarted, "", None, "s", STALE_MS);
+    let snapshot = s.observe(STALE_MS);
+    assert_eq!((snapshot.state, snapshot.active_sessions), (P::Working, 0));
+}
+
+#[test]
 fn stale_idle_session_dropped() {
     let mut s = Core::new(0);
     apply(&mut s, E::SessionStarted, "", None, "s", 0);

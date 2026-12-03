@@ -27,6 +27,10 @@ impl SessionState {
         now_ms.saturating_sub(self.last_seen_ms) >= STALE_MS
     }
 
+    fn stale_idle(&self, now_ms: u64) -> bool {
+        self.stale(now_ms) && !self.active() && self.children == 0
+    }
+
     fn presentation(&self, now_ms: u64) -> (u8, P, Option<u64>) {
         let deadline = |at: Option<u64>, duration| {
             at.map(|t| t.saturating_add(duration))
@@ -74,7 +78,7 @@ impl Sessions {
         if self
             .sessions
             .get(&key)
-            .is_some_and(|s| s.stale(now_ms) && !s.active())
+            .is_some_and(|s| s.stale_idle(now_ms))
         {
             self.sessions.remove(&key);
         }
@@ -159,7 +163,7 @@ impl Sessions {
     }
 
     pub(crate) fn presentation(&mut self, now_ms: u64) -> (P, Option<u64>, u32, u32) {
-        self.sessions.retain(|_, s| !s.stale(now_ms) || s.active());
+        self.sessions.retain(|_, s| !s.stale_idle(now_ms));
         let mut active: u32 = 0;
         let mut pending: u32 = 0;
         let (state, until) = self
