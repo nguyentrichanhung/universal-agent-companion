@@ -187,9 +187,10 @@ impl Provider {
 }
 
 fn qualified_plugin_id(id: &str) -> bool {
-    id.rsplit_once('@').is_some_and(|(name, marketplace)| {
+    id.split_once('@').is_some_and(|(name, marketplace)| {
         !name.is_empty()
             && !marketplace.is_empty()
+            && !marketplace.contains('@')
             && !id.chars().any(|c| c.is_whitespace() || c.is_control())
     })
 }

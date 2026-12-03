@@ -663,6 +663,12 @@ fn install_preserves_mutations_when_refresh_has_ambiguous_plugin_ids() {
         ("codex", "FAKE_CODEX_MODE", r#"{"pluginId":42}"#),
         ("claude", "FAKE_CLAUDE_MODE", r#"{"id":""}"#),
         ("claude", "FAKE_CLAUDE_MODE", r#"{"id":"unqualified"}"#),
+        ("claude", "FAKE_CLAUDE_MODE", r#"{"id":"u2ac@@u2ac-local"}"#),
+        (
+            "codex",
+            "FAKE_CODEX_MODE",
+            r#"{"pluginId":"u2ac@u2ac@u2ac-local"}"#,
+        ),
     ] {
         let f = Fake::new(&[provider]);
         let out = f
