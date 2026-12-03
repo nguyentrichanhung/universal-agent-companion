@@ -50,6 +50,16 @@ fn scenarios() -> Vec<EventScenario> {
     }
     let e = |n, kind, tool, category| Some(ev(n, kind, tool, category));
     out.push((
+        "session-ends-after-completion",
+        vec![
+            (0, e(100, E::TurnStarted, None, None)),
+            (100, e(101, E::TurnCompleted, None, None)),
+            (110, e(102, E::SessionEnded, None, None)),
+            (120, None),
+            (2100, None),
+        ],
+    ));
+    out.push((
         "parallel-tools",
         vec![
             (0, e(1, E::TurnStarted, None, None)),
