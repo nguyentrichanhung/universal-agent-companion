@@ -96,7 +96,7 @@ fn write_at(dir: &File, n: &CStr, bytes: &[u8], mode: u32) -> io::Result<()> {
             dir.as_raw_fd(),
             n.as_ptr(),
             libc::O_WRONLY | libc::O_CREAT | libc::O_TRUNC | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-            mode as libc::mode_t,
+            mode as libc::c_uint,
         )
     })?;
     let mut file = unsafe { File::from_raw_fd(fd) };
