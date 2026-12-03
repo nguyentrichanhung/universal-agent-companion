@@ -37,7 +37,7 @@
 | Môi trường daemon / socket mặc định | `verified`: Codex TUI không thấy override terminal; có thể thiếu `session.ended`. | `proposed`: bind mặc định, override chỉ test, stale 10 phút, báo lỗi mode 0700 không panic. | A1, A4 |
 | Khoảng trống tương quan | `verified`: permission thiếu ID tool, Claude thiếu ID turn, chỉ suy ra khi có duy nhất một tool phù hợp; hook có sẵn gây nhiễu. | `proposed`: fixture thiếu/trùng/sai thứ tự, dọn đúng phiên, đánh dấu suy ra, degrade nếu bằng chứng mâu thuẫn. | A4 |
 | Không quan sát kết quả duyệt | `verified`: không có `approval.resolved` trong capture; hộp thoại từ chối thủ công của Claude không có event từ hook đã đăng ký. | `proposed`: không hiển thị đã duyệt; xóa pending theo tool/lượt hoặc chuyển stale, test song song. | A2, A4 |
-| Giấy phép art | `unknown`: giấy phép Rose Chibi; MIT chỉ xác nhận mã upstream. | `proposed`: không bundle art chưa rõ quyền, dùng placeholder có quyền phân phối. | A5 |
+| Giấy phép art | Người dùng tuyên bố (2026-12-03) Rose Chibi là ảnh tự tạo bằng AI, thuộc quyền sở hữu của mình; không có thẩm định pháp lý. MIT chỉ áp dụng cho mã upstream. | `proposed`: dùng Rose Chibi trong P1; `character-pack/` ngoài Git tới khi người dùng quyết định công bố; nếu phân phối công khai, ghi nguồn gốc ảnh trong pack manifest. | Người dùng |
 | Riêng tư dữ liệu | `verified`: fixture qua grep mẫu nhạy cảm; bridge không ghi stdin; chẩn đoán Linux chỉ ghi vùng overlay trong thư mục riêng 0700. | `proposed`: không lưu raw/telemetry, allowlist, test rò và IPC cùng user, dùng fixture sạch cho công khai. | A2, A6 |
 | An toàn cấu hình | `untested`: installer/rollback sản phẩm. | `proposed`: trộn có kiểm tra, backup, ghi nguyên tử, giữ quyền và trust, gỡ riêng đăng ký của U2AC. | A2 |
 

@@ -1,6 +1,6 @@
 # Gói trình duyệt G0 — U2AC Phase 0
 
-Ngày 2026-12-03. Nhánh `u2ac/phase0`. Đây là đề nghị duyệt, **chưa phải phê duyệt**. Chưa có mã kiến trúc sản phẩm nào được viết; `spikes/` là mã thử để bỏ.
+Ngày 2026-12-03. Nhánh `u2ac/phase0`. **Đã duyệt** ngày 2026-12-03 (xem mục Quyết định của người dùng ở cuối). Chưa có mã kiến trúc sản phẩm nào được viết; `spikes/` là mã thử để bỏ.
 
 ## Điều kiện còn mở (đọc trước)
 
@@ -30,3 +30,10 @@ Ngày 2026-12-03. Nhánh `u2ac/phase0`. Đây là đề nghị duyệt, **chưa 
 2. Chấp nhận Codex Desktop ở mức "đạt khi thử lại, lượt đầu chưa rõ", và đưa health check sau cài đặt vào P1?
 3. Nguồn art cho P1: placeholder có giấy phép rõ, hay bạn xác nhận quyền dùng Rose Chibi?
 4. Có cần review lại phần sửa cuối trước khi bắt đầu P1 không?
+
+## Quyết định của người dùng (2026-12-03)
+
+1. Người dùng đã tự kéo tay overlay trên Mac ở build có `acceptFirstMouse` và **duyệt G0**. Điều kiện 1 được khép bằng xác nhận của người dùng; không có artefact kèm.
+2. Đồng ý mức "Codex Desktop đạt khi thử lại, lượt đầu chưa rõ nguyên nhân"; health check sau cài đặt đưa vào P1.
+3. Rose Chibi là ảnh người dùng tạo bằng AI và người dùng khẳng định thuộc quyền sở hữu của mình. Đây là tuyên bố của chủ sở hữu, không phải thẩm định pháp lý. `character-pack/` vẫn nằm ngoài Git cho tới khi người dùng quyết định công bố ảnh.
+4. Không review lại phần sửa cuối; chuyển sang P1.

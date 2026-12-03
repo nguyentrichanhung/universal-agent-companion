@@ -1,6 +1,6 @@
 # ADR-005 — Định dạng Character Pack
 
-**Trạng thái: PROPOSED (`proposed`).**
+**Trạng thái: ACCEPTED** — người dùng duyệt baseline tại G0, 2026-12-03. Các ý `proposed` trong thân ADR là phạm vi P1 trở đi.
 
 ## Bối cảnh và quyết định đề xuất
 

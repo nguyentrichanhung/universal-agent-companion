@@ -42,3 +42,6 @@ Nhãn `reuse / adapt / replace` là **proposed**, vai trò là **verified** từ
 **Verified:** renderer dùng `data-dsh-whale-*` và DOM host, bao gồm observer và truy vấn tool; bootstrap/client và patch Cordis phụ thuộc cơ chế plugin DeepSeek Harness. **Proposed:** thay tín hiệu host bằng adapter Codex/Claude Code, tách renderer desktop khỏi injection, và điều chỉnh CSS hoặc DOM tương thích. State, category và behavior phải được ADR-003/005 cùng kiểm thử thực tế xác nhận; không suy ra khả năng provider từ DOM upstream.
 
 **Unknown:** chất lượng parity đồ họa, hiệu ứng trên desktop và tính tương thích end-to-end chưa được kiểm thử bởi audit này. Pack audit ghi thiếu tham chiếu preload một asset upstream; không coi danh sách preload là inventory hợp lệ. Không có kết luận quyền phân phối art chỉ từ nguồn gốc tạo ảnh.
+
+
+**Cập nhật 2026-12-03:** người dùng tuyên bố art Rose Chibi do chính họ tạo bằng AI và thuộc quyền sở hữu của họ (tuyên bố của chủ sở hữu, không phải thẩm định pháp lý).
