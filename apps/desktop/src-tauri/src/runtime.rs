@@ -158,6 +158,45 @@ mod tests {
     }
 
     #[test]
+    fn stalled_peer_does_not_delay_application_until_second_periodic_tick() {
+        use std::{thread, time::Duration};
+        const TICK_MS: u64 = 250;
+        const SCHEDULING_SLACK_MS: u64 = 80;
+
+        let mut runtime = Runtime::new(0);
+        let inbox = runtime.event_inbox();
+        assert_eq!(runtime.tick(inbox.now_ms()).unwrap().state, P::Idle);
+        let first_tick = inbox.now_ms() + TICK_MS;
+        // Arrive out of phase: still blocked at the first periodic tick, but
+        // eligible well before the second one.
+        thread::sleep(Duration::from_millis(60));
+        let opened_ms = inbox.now_ms();
+        let stalled = inbox.open_connection();
+        let later = inbox.open_connection();
+        let received_ms = inbox.now_ms();
+        inbox.push(later, demo_script()[2].1.clone());
+        inbox.close_connection(later);
+
+        for next_tick in [first_tick, first_tick + TICK_MS] {
+            inbox.wait_for_tick(next_tick);
+            let snapshot = runtime.tick(inbox.now_ms());
+            let applied_ms = inbox.now_ms();
+            if let Some(snapshot) = snapshot {
+                assert_eq!(snapshot.state, P::Reading);
+                assert!(applied_ms >= opened_ms + TICK_MS, "bypassed a live blocker");
+                let delay = applied_ms - received_ms;
+                assert!(
+                    delay <= TICK_MS + SCHEDULING_SLACK_MS,
+                    "event applied {delay} ms after receipt"
+                );
+                inbox.close_connection(stalled);
+                return;
+            }
+        }
+        panic!("event was not applied by the second periodic tick");
+    }
+
+    #[test]
     fn same_tick_prefers_the_more_recent_session() {
         use u2ac_event_protocol::event::{Provider, ToolCategory};
         let (mut runtime, clock) = runtime_with_clock();
