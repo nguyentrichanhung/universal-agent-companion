@@ -31,21 +31,27 @@ impl Default for Prefs {
     }
 }
 
-pub fn load(path: &Path) -> Prefs {
-    let Ok(bytes) = fs::read(path) else {
-        return Prefs::default();
+pub fn load(path: &Path) -> io::Result<Prefs> {
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Prefs::default()),
+        Err(err) => {
+            return Err(io::Error::new(err.kind(), "Không đọc được tệp tùy chọn"));
+        }
     };
     match serde_json::from_slice::<Prefs>(&bytes) {
         Ok(mut prefs) => {
             prefs.click_through = false;
             prefs.scale = prefs.scale.clamp(0.5, 2.0);
-            prefs
+            Ok(prefs)
         }
         Err(_) => {
             let mut backup = path.as_os_str().to_owned();
             backup.push(".bak");
-            let _ = fs::rename(path, backup);
-            Prefs::default()
+            fs::rename(path, backup).map_err(|err| {
+                io::Error::new(err.kind(), "Không sao lưu được tệp tùy chọn bị hỏng")
+            })?;
+            Ok(Prefs::default())
         }
     }
 }
@@ -61,7 +67,11 @@ pub fn save(path: &Path, p: &Prefs) -> io::Result<()> {
         .open(&temp)?;
     let result = file.write_all(&data).and_then(|()| file.sync_all());
     drop(file);
-    let result = result.and_then(|()| fs::rename(&temp, path));
+    let result = result.and_then(|()| {
+        // Save may be called after failed recovery or without a prior load.
+        load(path)?;
+        fs::rename(&temp, path)
+    });
     if result.is_err() {
         let _ = fs::remove_file(temp);
     }

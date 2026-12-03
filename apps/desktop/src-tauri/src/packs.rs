@@ -3,22 +3,8 @@ use u2ac_character_pack::{validate_dir, PackError, ValidPack};
 
 pub use u2ac_character_pack::pack_view;
 
-/// Selects a pack with the required bundled resource as the last fallback.
-///
-/// # Panics
-/// Panics if no candidate validates. Use [`try_select_pack`] in the app to handle
-/// missing or damaged resources without panicking.
+/// Returns the warnings alone if no candidate validates, including the bundled pack.
 pub fn select_pack(
-    env_dir: Option<&Path>,
-    data_dir: &Path,
-    active: Option<&str>,
-    bundled: &Path,
-) -> (ValidPack, Vec<String>) {
-    try_select_pack(env_dir, data_dir, active, bundled)
-        .unwrap_or_else(|warnings| panic!("{}", warnings.join("\n")))
-}
-
-pub fn try_select_pack(
     env_dir: Option<&Path>,
     data_dir: &Path,
     active: Option<&str>,

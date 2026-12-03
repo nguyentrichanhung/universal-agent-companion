@@ -4,6 +4,7 @@ use common::TestDir;
 use std::{
     env, fs,
     io::{self, Read, Write},
+    net::Shutdown,
     os::unix::{fs::PermissionsExt, net::UnixStream},
     path::PathBuf,
     process::{Command, Stdio},
@@ -11,10 +12,15 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-use u2ac_desktop::ingress::{socket_path, spawn, spawn_with_control, ControlMsg, IngressStatus};
+use u2ac_desktop::{
+    ingress::{socket_path, spawn, spawn_with_control, ControlMsg, EventInbox, IngressStatus},
+    runtime::Runtime,
+};
 use u2ac_event_protocol::{event::AgentEvent, socket::MAX_LINE};
 
 const WAIT: Duration = Duration::from_secs(12);
+const RETRY_LIMIT: Duration = Duration::from_secs(6);
+const PEER_LIMIT: Duration = Duration::from_secs(6); // Five seconds plus scheduler tolerance.
 const POLL: Duration = Duration::from_millis(20);
 const CONTROL: &[u8] =
     b"{\"control\":\"click_through\",\"value\":true}\n{\"control\":\"play_demo\"}\n";
@@ -68,7 +74,17 @@ fn event() -> AgentEvent {
 }
 
 fn write_event(stream: &mut UnixStream) -> io::Result<()> {
-    writeln!(stream, "{}", serde_json::to_string(&event()).unwrap())
+    write_record(stream, &event())
+}
+
+fn write_record(stream: &mut UnixStream, event: &AgentEvent) -> io::Result<()> {
+    writeln!(stream, "{}", serde_json::to_string(event).unwrap())
+}
+
+fn numbered_event(number: u64) -> AgentEvent {
+    let mut event = event();
+    event.session_id = format!("{number:016x}");
+    event
 }
 
 fn connect() -> UnixStream {
@@ -94,10 +110,10 @@ fn is_closed(stream: &mut UnixStream) -> bool {
     }
 }
 
-fn launch(path: PathBuf) -> (Receiver<AgentEvent>, Receiver<IngressStatus>) {
-    let (event_tx, events) = mpsc::channel();
+fn launch(path: PathBuf) -> (EventInbox, Receiver<IngressStatus>) {
+    let events = EventInbox::default();
     let (status_tx, status) = mpsc::channel();
-    spawn(path, event_tx, status_tx);
+    spawn(path, events.clone(), status_tx);
     (events, status)
 }
 
@@ -105,8 +121,25 @@ fn listening(status: &Receiver<IngressStatus>) {
     assert_eq!(status.recv_timeout(WAIT).unwrap(), IngressStatus::Listening);
 }
 
-fn expect_event(events: &Receiver<AgentEvent>) {
-    assert_eq!(events.recv_timeout(WAIT).unwrap(), event());
+fn receive(events: &EventInbox, count: usize) -> Vec<AgentEvent> {
+    let mut received = Vec::new();
+    let until = Instant::now() + WAIT;
+    while received.len() < count {
+        received.extend(events.drain());
+        if received.len() < count {
+            assert!(
+                Instant::now() < until,
+                "expected {count} events, got {}",
+                received.len()
+            );
+            thread::sleep(POLL);
+        }
+    }
+    received
+}
+
+fn expect_event(events: &EventInbox) {
+    assert_eq!(receive(events, 1), [event()]);
 }
 
 #[test]
@@ -144,7 +177,7 @@ fn drops_invalid_and_oversized_lines() {
         let mut final_event = event();
         final_event.session_id = "0000000000000002".into();
         writeln!(peer, "{}", serde_json::to_string(&final_event).unwrap()).unwrap();
-        assert_eq!(events.recv_timeout(WAIT).unwrap(), final_event);
+        assert_eq!(receive(&events, 1), [final_event]);
     });
 }
 
@@ -159,8 +192,15 @@ fn ingress_reports_error_and_retries() {
         assert!(
             matches!(status.recv_timeout(WAIT).unwrap(), IngressStatus::Error(reason) if reason.contains("quyền"))
         );
+        let repaired = Instant::now();
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
-        listening(&status);
+        assert_eq!(
+            status
+                .recv_timeout(RETRY_LIMIT.saturating_sub(repaired.elapsed()))
+                .unwrap(),
+            IngressStatus::Listening
+        );
+        assert!(repaired.elapsed() <= RETRY_LIMIT);
         assert!(start.elapsed() >= Duration::from_secs(4));
     });
 }
@@ -179,21 +219,22 @@ fn ingress_bounds_connections() {
                 "extra peer was not promptly refused"
             );
         }
-        // At least one admitted peer still works while all 16 are held open.
-        write_event(&mut idle[0]).unwrap();
-        expect_event(&events);
+        for (n, peer) in idle.iter_mut().enumerate() {
+            write_record(peer, &numbered_event(n as u64)).unwrap();
+        }
+        let mut received = receive(&events, 16);
+        received.sort_by(|a, b| a.session_id.cmp(&b.session_id));
+        assert_eq!(received, (0..16).map(numbered_event).collect::<Vec<_>>());
         drop(idle);
         let until = Instant::now() + WAIT;
         loop {
             let _ = write_event(&mut connect());
-            match events.recv_timeout(POLL) {
-                Ok(ev) => {
-                    assert_eq!(ev, event());
-                    break;
-                }
-                Err(mpsc::RecvTimeoutError::Timeout) if Instant::now() < until => (),
-                other => panic!("no event after idle peers closed: {other:?}"),
+            if let Some(ev) = events.drain().into_iter().next() {
+                assert_eq!(ev, event());
+                break;
             }
+            assert!(Instant::now() < until, "no event after idle peers closed");
+            thread::sleep(POLL);
         }
     });
 }
@@ -203,14 +244,15 @@ fn ingress_bounds_slow_peer() {
     isolated("ingress_bounds_slow_peer", false, || {
         let (events, status) = launch(socket_path());
         listening(&status);
-        let mut slow = connect();
         let start = Instant::now();
+        let mut slow = connect();
+        slow.set_write_timeout(Some(POLL)).unwrap();
         slow.write_all(b"{").unwrap();
         write_event(&mut connect()).unwrap();
         expect_event(&events);
         while !is_closed(&mut slow) {
             assert!(
-                start.elapsed() < WAIT,
+                start.elapsed() < PEER_LIMIT,
                 "trickling peer did not hit total deadline"
             );
             match slow.write_all(b" ") {
@@ -226,15 +268,15 @@ fn ingress_bounds_slow_peer() {
                 Err(e) => panic!("unexpected trickle error: {e}"),
             }
         }
-        assert!(start.elapsed() >= Duration::from_secs(4));
+        assert!((Duration::from_secs(4)..=PEER_LIMIT).contains(&start.elapsed()));
     });
 }
 
 fn control_lines(enabled: bool) {
-    let (event_tx, events) = mpsc::channel();
+    let events = EventInbox::default();
     let (status_tx, status) = mpsc::channel();
     let (control_tx, controls) = mpsc::channel();
-    spawn_with_control(socket_path(), event_tx, status_tx, Some(control_tx));
+    spawn_with_control(socket_path(), events.clone(), status_tx, Some(control_tx));
     listening(&status);
     let mut peer = connect();
     peer.write_all(b"{\"control\":\"click_through\",\"value\":1}\n")
@@ -267,4 +309,38 @@ fn control_lines_delivered_when_enabled() {
     isolated("control_lines_delivered_when_enabled", true, || {
         control_lines(true)
     });
+}
+
+#[test]
+fn ingress_drops_oldest_during_paused_consumer_burst() {
+    isolated(
+        "ingress_drops_oldest_during_paused_consumer_burst",
+        false,
+        || {
+            let runtime = Runtime::new(0);
+            let events = runtime.event_inbox();
+            let (status_tx, status) = mpsc::channel();
+            spawn(socket_path(), events.clone(), status_tx);
+            listening(&status);
+            let mut peer = connect();
+            for n in 0..300 {
+                write_record(&mut peer, &numbered_event(n)).unwrap();
+            }
+            // EOF from the server confirms that all complete lines were handled.
+            peer.shutdown(Shutdown::Write).unwrap();
+            let until = Instant::now() + WAIT;
+            while !is_closed(&mut peer) {
+                assert!(
+                    Instant::now() < until,
+                    "server did not finish reading the burst"
+                );
+            }
+            assert_eq!(events.dropped(), 44);
+            assert_eq!(
+                events.drain(),
+                (44..300).map(numbered_event).collect::<Vec<_>>()
+            );
+            assert_eq!(events.dropped(), 44);
+        },
+    );
 }

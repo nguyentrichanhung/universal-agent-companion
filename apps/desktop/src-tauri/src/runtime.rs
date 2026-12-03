@@ -1,8 +1,7 @@
-use crate::ingress::IngressStatus;
+use crate::ingress::{EventInbox, IngressStatus};
 use std::vec::IntoIter;
 use u2ac_companion_core::{
-    demo_script, present, Connection, Core, EventQueue, Override, Source, UiSnapshot, COMPLETED_MS,
-    QUEUE_CAP,
+    demo_script, present, Connection, Core, Override, Source, UiSnapshot, COMPLETED_MS,
 };
 use u2ac_event_protocol::{event::AgentEvent, presentation::PresentationState};
 
@@ -10,7 +9,7 @@ const MAX_PREVIEW_MS: u64 = 10_000;
 
 pub struct Runtime {
     core: Core,
-    queue: EventQueue,
+    queue: EventInbox,
     preview: Option<Override>,
     demo: Option<Demo>,
     previous: Option<UiSnapshot>,
@@ -21,12 +20,17 @@ impl Runtime {
     pub fn new(start_ms: u64) -> Self {
         Self {
             core: Core::new(start_ms),
-            queue: EventQueue::new(QUEUE_CAP),
+            queue: EventInbox::default(),
             preview: None,
             demo: None,
             previous: None,
             last_error: None,
         }
+    }
+
+    /// Pass this inbox directly to ingress to bound pending events even between ticks.
+    pub fn event_inbox(&self) -> EventInbox {
+        self.queue.clone()
     }
 
     pub fn on_event(&mut self, ev: AgentEvent) {
@@ -72,7 +76,7 @@ impl Runtime {
     }
 
     pub fn tick(&mut self, now_ms: u64) -> Option<UiSnapshot> {
-        while let Some(ev) = self.queue.pop() {
+        for ev in self.queue.drain() {
             self.core.apply(&ev, now_ms);
         }
         let live = self.core.observe(now_ms);
