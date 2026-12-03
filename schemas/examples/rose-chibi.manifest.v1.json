@@ -1,0 +1,91 @@
+{
+  "schema_version": "1.0",
+  "id": "u2ac-rose-chibi",
+  "name": "U2AC Rose Chibi",
+  "version": "0.1.0",
+  "canvas": {
+    "width": 512,
+    "height": 512
+  },
+  "anchor": {
+    "x": 0.5,
+    "y": 0.984375
+  },
+  "states": {
+    "idle": {
+      "asset": "assets/generated/dsh-whale-state-idle-cute.webp",
+      "animation": "breathe-soft"
+    },
+    "greet": {
+      "asset": "assets/generated/dsh-whale-state-greet.webp",
+      "animation": "breathe-soft"
+    },
+    "processing": {
+      "asset": "assets/generated/dsh-whale-state-thinking.webp",
+      "animation": "sway-soft"
+    },
+    "planning": {
+      "asset": "assets/generated/dsh-whale-state-work-idea.webp",
+      "animation": "sway-soft"
+    },
+    "working": {
+      "asset": "assets/generated/dsh-whale-state-running.webp",
+      "animation": "breathe-soft"
+    },
+    "coding": {
+      "asset": "assets/generated/dsh-whale-state-work-meeting.webp",
+      "animation": "breathe-soft"
+    },
+    "reading": {
+      "asset": "assets/generated/dsh-whale-state-curious.webp",
+      "animation": "breathe-soft"
+    },
+    "searching": {
+      "asset": "assets/generated/dsh-whale-state-work-idea.webp",
+      "animation": "breathe-soft"
+    },
+    "terminal": {
+      "asset": "assets/generated/dsh-whale-state-work-slack-phone.webp",
+      "animation": "breathe-soft"
+    },
+    "testing": {
+      "asset": "assets/generated/dsh-whale-state-work-review.webp",
+      "animation": "breathe-soft"
+    },
+    "waiting": {
+      "asset": "assets/generated/dsh-whale-state-waiting.webp",
+      "animation": "breathe-soft"
+    },
+    "completed": {
+      "asset": "assets/generated/dsh-whale-state-success.webp",
+      "animation": "hop-soft",
+      "duration_ms": 2000
+    },
+    "error": {
+      "asset": "assets/generated/dsh-whale-state-failure.webp",
+      "animation": "react-soft"
+    },
+    "interrupted": {
+      "asset": "assets/generated/dsh-whale-state-meme-doubt.webp",
+      "animation": "react-soft",
+      "duration_ms": 2000
+    },
+    "sleeping": {
+      "asset": "assets/generated/dsh-whale-state-sleep.webp",
+      "animation": "breathe-soft"
+    },
+    "multi_agent": {
+      "asset": "assets/generated/dsh-whale-state-work-boss.webp",
+      "animation": "breathe-soft"
+    },
+    "unknown": {
+      "asset": "assets/generated/dsh-whale-state-abstract.webp",
+      "animation": "breathe-soft"
+    },
+    "disconnected": {
+      "asset": "assets/generated/dsh-whale-state-afk.webp",
+      "animation": "breathe-soft"
+    }
+  },
+  "fallback_state": "idle"
+}

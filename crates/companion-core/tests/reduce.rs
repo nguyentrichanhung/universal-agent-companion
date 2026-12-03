@@ -1,0 +1,561 @@
+use std::sync::atomic::{AtomicU64, Ordering};
+use u2ac_companion_core::{
+    demo_script, present, Connection, Core, EventQueue, Override, Source, UiSnapshot, DEDUP_WINDOW,
+    QUEUE_CAP, SLEEP_MS, STALE_MS,
+};
+use u2ac_event_protocol::{
+    event::{validate, AgentEvent, EventKind as E, Payload, Provider, ToolCategory as T},
+    presentation::PresentationState as P,
+};
+
+static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+
+fn event_id(n: u64) -> String {
+    format!("00000000-0000-4000-8000-{n:012x}")
+}
+
+fn event(kind: E, id: &str, category: Option<T>, session: &str) -> AgentEvent {
+    AgentEvent {
+        schema_version: "1.0".into(),
+        event_id: event_id(NEXT_ID.fetch_add(1, Ordering::Relaxed)),
+        provider: Provider::Claude,
+        host_id: "local".into(),
+        session_id: session.into(),
+        turn_id: None,
+        tool_call_id: if id.is_empty() { None } else { Some(id.into()) },
+        event: kind,
+        occurred_at: "2026-01-01T00:00:00Z".into(),
+        payload: Payload {
+            tool_category: category,
+        },
+    }
+}
+fn apply(s: &mut Core, k: E, id: &str, c: Option<T>, session: &str, t: u64) {
+    s.apply(&event(k, id, c, session), t);
+}
+#[test]
+fn turn_lifecycle() {
+    let mut s = Core::new(0);
+    apply(&mut s, E::TurnStarted, "", None, "s", 0);
+    assert_eq!(s.observe(0).state, P::Processing);
+    apply(&mut s, E::ToolStarted, "a", Some(T::CodeEdit), "s", 1);
+    assert_eq!(s.observe(1).state, P::Coding);
+    apply(&mut s, E::ToolCompleted, "a", None, "s", 2);
+    assert_eq!(s.observe(2).state, P::Processing);
+    apply(&mut s, E::TurnCompleted, "", None, "s", 3);
+    assert_eq!(s.observe(3).state, P::Completed);
+    assert_eq!(s.observe(2004).state, P::Idle);
+}
+#[test]
+fn parallel_tools_keep_working() {
+    let mut s = Core::new(0);
+    apply(&mut s, E::ToolStarted, "a", Some(T::Read), "s", 0);
+    apply(&mut s, E::ToolStarted, "b", Some(T::Shell), "s", 1);
+    assert_eq!(s.observe(1).state, P::Terminal);
+    apply(&mut s, E::ToolCompleted, "b", None, "s", 2);
+    assert_eq!(s.observe(2).state, P::Reading);
+}
+#[test]
+fn approval_cleared_only_by_same_tool() {
+    let mut s = Core::new(0);
+    apply(&mut s, E::ApprovalRequested, "a", None, "s", 0);
+    apply(&mut s, E::ApprovalRequested, "b", None, "s", 1);
+    apply(&mut s, E::ToolCompleted, "b", None, "s", 2);
+    assert_eq!(s.observe(2).state, P::Waiting);
+}
+#[test]
+fn failure_is_not_completion() {
+    let mut s = Core::new(0);
+    apply(&mut s, E::TurnFailed, "", None, "s", 5);
+    assert_eq!(s.observe(5).state, P::Error);
+    assert_eq!(s.observe(4005).state, P::Idle);
+}
+#[test]
+fn sessions_are_isolated() {
+    let mut s = Core::new(0);
+    apply(&mut s, E::ToolStarted, "a", Some(T::Read), "s2", 0);
+    apply(&mut s, E::TurnCompleted, "", None, "s1", 1);
+    assert_eq!(s.observe(1).state, P::Reading);
+}
+#[test]
+fn duplicate_tool_completed_is_harmless() {
+    let mut s = Core::new(0);
+    apply(&mut s, E::TurnStarted, "", None, "s", 0);
+    apply(&mut s, E::ToolCompleted, "a", None, "s", 1);
+    apply(&mut s, E::ToolCompleted, "a", None, "s", 2);
+    assert_eq!(s.observe(2).state, P::Processing);
+}
+#[test]
+fn precedence_and_timeouts() {
+    let mut s = Core::new(0);
+    apply(&mut s, E::ToolStarted, "a", Some(T::Shell), "s", 0);
+    apply(&mut s, E::ToolFailed, "b", None, "s", 1);
+    assert_eq!(s.observe(1).state, P::Error);
+    apply(&mut s, E::ApprovalRequested, "a", None, "s", 2);
+    assert_eq!(s.observe(2).state, P::Waiting);
+    apply(&mut s, E::ApprovalResolved, "a", None, "s", 3);
+    assert_eq!(s.observe(4001).state, P::Terminal);
+    apply(&mut s, E::TurnInterrupted, "", None, "s", 4002);
+    assert_eq!(s.observe(4002).state, P::Interrupted);
+    assert_eq!(s.observe(6002).state, P::Idle);
+}
+#[test]
+fn latest_session_breaks_priority_ties() {
+    let mut s = Core::new(0);
+    apply(&mut s, E::ToolStarted, "a", Some(T::Read), "s1", 1);
+    apply(&mut s, E::ToolStarted, "b", Some(T::Shell), "s2", 2);
+    assert_eq!(s.observe(2).state, P::Terminal);
+}
+#[test]
+fn approval_without_id_attaches_to_unique_matching_tool() {
+    let mut s = Core::new(0);
+    apply(&mut s, E::ToolStarted, "a", Some(T::Read), "s", 0);
+    apply(&mut s, E::ToolStarted, "b", Some(T::Shell), "s", 1);
+    apply(&mut s, E::ApprovalRequested, "", Some(T::Shell), "s", 2);
+    assert_eq!(s.observe(2).state, P::Waiting);
+    apply(&mut s, E::ToolCompleted, "a", None, "s", 3);
+    assert_eq!(s.observe(3).state, P::Waiting);
+    apply(&mut s, E::ToolCompleted, "b", None, "s", 4);
+    assert_ne!(s.observe(4).state, P::Waiting);
+}
+#[test]
+fn approval_without_any_tool_is_cleared_by_turn_end() {
+    let mut s = Core::new(0);
+    apply(&mut s, E::ApprovalRequested, "", None, "s", 0);
+    assert_eq!(s.observe(0).state, P::Waiting);
+    apply(&mut s, E::TurnCompleted, "", None, "s", 1);
+    assert_eq!(s.observe(1).state, P::Completed);
+}
+#[test]
+fn unattributed_approval_survives_tool_completion_or_failure() {
+    for kind in [E::ToolCompleted, E::ToolFailed] {
+        let mut s = Core::new(0);
+        apply(&mut s, E::ApprovalRequested, "", None, "s", 0);
+        apply(&mut s, kind, "", None, "other", 1);
+        assert_eq!(s.observe(1).state, P::Waiting);
+        apply(&mut s, kind, "", None, "s", 2);
+        assert_eq!(s.observe(2).state, P::Waiting);
+        apply(&mut s, E::SessionEnded, "", None, "other", 3);
+        apply(&mut s, E::TurnStarted, "", None, "s", 4);
+        assert_eq!(s.observe(4).state, P::Processing);
+    }
+}
+
+#[test]
+fn new_turn_clears_denied_approval() {
+    let mut s = Core::new(0);
+    apply(&mut s, E::TurnStarted, "", None, "s", 0);
+    apply(&mut s, E::ToolStarted, "a", Some(T::Shell), "s", 1);
+    apply(&mut s, E::ApprovalRequested, "", None, "s", 2);
+    assert_eq!(s.observe(2).state, P::Waiting);
+    apply(&mut s, E::TurnStarted, "", None, "s", 3);
+    assert_eq!(s.observe(3).state, P::Processing);
+}
+
+#[test]
+fn real_fixtures_end_idle() {
+    for provider in ["claude", "codex"] {
+        let dir = format!("{}/../../fixtures/{provider}", env!("CARGO_MANIFEST_DIR"));
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_none_or(|ext| ext != "jsonl") {
+                continue;
+            }
+            let interactive_claude =
+                provider == "claude" && path.file_name().unwrap() == "interactive-linux.jsonl";
+            let mut s = Core::new(0);
+            let mut first_approval_seen = false;
+            let mut last_now = 0;
+            for (i, line) in std::fs::read_to_string(&path).unwrap().lines().enumerate() {
+                let event: AgentEvent = serde_json::from_str(line).unwrap();
+                last_now = (i as u64 + 1) * 100;
+                s.apply(&event, last_now);
+                if interactive_claude && !first_approval_seen && event.event == E::ApprovalRequested
+                {
+                    assert_eq!(
+                        s.observe(last_now).state,
+                        P::Waiting,
+                        "{} line {}",
+                        path.display(),
+                        i + 1
+                    );
+                    first_approval_seen = true;
+                }
+            }
+            assert!(
+                !interactive_claude || first_approval_seen,
+                "no approval in {}",
+                path.display()
+            );
+            assert_eq!(
+                s.observe(last_now + 5000).state,
+                P::Idle,
+                "{}",
+                path.display()
+            );
+        }
+    }
+}
+
+#[test]
+fn unrelated_completion_preserves_attached_and_unattributed_approvals() {
+    let mut s = Core::new(0);
+    apply(&mut s, E::ToolStarted, "a", Some(T::Shell), "s", 1);
+    apply(&mut s, E::ToolStarted, "b", Some(T::Shell), "s", 2);
+    apply(&mut s, E::ApprovalRequested, "a", None, "s", 3);
+    apply(&mut s, E::ApprovalRequested, "", Some(T::Shell), "s", 4);
+    apply(&mut s, E::ToolCompleted, "b", None, "s", 5);
+    assert_eq!(s.observe(5).state, P::Waiting);
+    apply(&mut s, E::ToolCompleted, "a", None, "s", 6);
+    assert_eq!(s.observe(6).state, P::Waiting);
+    apply(&mut s, E::SessionEnded, "", None, "s", 7);
+    assert_eq!(s.observe(7).state, P::Idle);
+}
+
+#[test]
+fn duplicate_event_id_ignored() {
+    let mut s = Core::new(0);
+    apply(&mut s, E::TurnStarted, "", None, "s", 0);
+    let tool = event(E::ToolStarted, "a", Some(T::Shell), "s");
+    assert!(s.apply(&tool, 1));
+    assert!(!s.apply(&tool, 2));
+    apply(&mut s, E::ToolCompleted, "a", None, "s", 3);
+    assert_eq!(s.observe(3).state, P::Processing);
+}
+
+#[test]
+fn dedup_evicts_oldest_event_id() {
+    let mut s = Core::new(0);
+    let oldest = event(E::SessionStarted, "", None, "s");
+    assert!(s.apply(&oldest, 0));
+    for n in 1..DEDUP_WINDOW as u64 {
+        apply(&mut s, E::SessionStarted, "", None, "s", n);
+    }
+    assert!(!s.apply(&oldest, DEDUP_WINDOW as u64));
+    apply(
+        &mut s,
+        E::SessionStarted,
+        "",
+        None,
+        "s",
+        DEDUP_WINDOW as u64,
+    );
+    assert!(s.apply(&oldest, DEDUP_WINDOW as u64 + 1));
+}
+
+#[test]
+fn stale_turn_id_does_not_close_new_turn() {
+    let mut s = Core::new(0);
+    for (now, id) in [(0, "a"), (1, "b")] {
+        let mut start = event(E::TurnStarted, "", None, "s");
+        start.turn_id = Some(id.into());
+        assert!(s.apply(&start, now));
+    }
+    let mut end = event(E::TurnCompleted, "", None, "s");
+    end.turn_id = Some("a".into());
+    assert!(!s.apply(&end, 2));
+    assert_eq!(s.observe(2).state, P::Processing);
+    assert_eq!(s.observe(STALE_MS + 1).state, P::Unknown);
+}
+
+#[test]
+fn turn_end_without_id_closes_open_turn() {
+    let mut s = Core::new(0);
+    let mut start = event(E::TurnStarted, "", None, "s");
+    start.turn_id = Some("a".into());
+    assert!(s.apply(&start, 0));
+    apply(&mut s, E::TurnCompleted, "", None, "s", 1);
+    let snapshot = s.observe(1);
+    assert_eq!(snapshot.state, P::Completed);
+    assert_eq!(snapshot.active_sessions, 0);
+    assert_eq!(snapshot.transient_until_ms, Some(2001));
+}
+
+#[test]
+fn subagent_end_never_ends_turn() {
+    let mut s = Core::new(0);
+    apply(&mut s, E::TurnStarted, "", None, "s", 0);
+    apply(&mut s, E::SubagentEnded, "", None, "s", 1);
+    apply(&mut s, E::SubagentEnded, "", None, "s", 2);
+    assert_eq!(s.observe(2).state, P::Processing);
+    apply(&mut s, E::SubagentStarted, "", None, "s", 3);
+    assert_eq!(s.observe(3).state, P::Working);
+    apply(&mut s, E::ToolStarted, "a", Some(T::Read), "s", 4);
+    apply(&mut s, E::SubagentEnded, "", None, "s", 5);
+    assert_eq!(s.observe(5).state, P::Reading);
+    apply(&mut s, E::ToolCompleted, "a", None, "s", 6);
+    assert_eq!(s.observe(6).state, P::Processing);
+}
+
+#[test]
+fn stale_active_session_becomes_unknown() {
+    let mut s = Core::new(0);
+    apply(&mut s, E::ApprovalRequested, "a", None, "s", 0);
+    assert_eq!(s.observe(STALE_MS - 1).state, P::Waiting);
+    let snapshot = s.observe(STALE_MS);
+    assert_eq!(snapshot.state, P::Unknown);
+    assert_eq!(snapshot.active_sessions, 1);
+    assert_eq!(snapshot.pending_approvals, 1);
+    apply(&mut s, E::ApprovalResolved, "a", None, "s", STALE_MS + 1);
+    assert_eq!(s.observe(STALE_MS + 1).state, P::Idle);
+}
+
+#[test]
+fn stale_child_only_session_becomes_unknown_and_recovers() {
+    let mut s = Core::new(0);
+    apply(&mut s, E::SubagentStarted, "", None, "s", 0);
+    let working = s.observe(STALE_MS - 1);
+    assert_eq!((working.state, working.active_sessions), (P::Working, 0));
+    let stale = s.observe(STALE_MS);
+    assert_eq!((stale.state, stale.active_sessions), (P::Unknown, 0));
+
+    apply(&mut s, E::SessionStarted, "", None, "s", STALE_MS + 1);
+    let recovered = s.observe(STALE_MS + 1);
+    assert_eq!(
+        (recovered.state, recovered.active_sessions),
+        (P::Working, 0)
+    );
+    apply(&mut s, E::SubagentEnded, "", None, "s", STALE_MS + 2);
+    assert_eq!(s.observe(STALE_MS + 2).state, P::Idle);
+    assert_eq!(s.observe(2 * STALE_MS + 2).state, P::Sleeping);
+}
+
+#[test]
+fn stale_child_only_session_recovers_without_intervening_observe() {
+    let mut s = Core::new(0);
+    apply(&mut s, E::SubagentStarted, "", None, "s", 0);
+    apply(&mut s, E::SessionStarted, "", None, "s", STALE_MS);
+    let snapshot = s.observe(STALE_MS);
+    assert_eq!((snapshot.state, snapshot.active_sessions), (P::Working, 0));
+}
+
+#[test]
+fn stale_idle_session_dropped() {
+    let mut s = Core::new(0);
+    apply(&mut s, E::SessionStarted, "", None, "s", 0);
+    apply(&mut s, E::SessionStarted, "", None, "keep-awake", 1);
+    assert_eq!(s.observe(STALE_MS).state, P::Idle);
+    assert!(!s.apply(&event(E::SessionEnded, "", None, "s"), STALE_MS));
+    assert!(s.apply(&event(E::SessionEnded, "", None, "keep-awake"), STALE_MS));
+}
+
+#[test]
+fn sleeping_after_quiet_period() {
+    let mut s = Core::new(12);
+    assert_eq!(s.observe(12 + SLEEP_MS - 1).state, P::Idle);
+    assert_eq!(s.observe(12 + SLEEP_MS).state, P::Sleeping);
+    apply(&mut s, E::SessionStarted, "", None, "s", 13 + SLEEP_MS);
+    apply(&mut s, E::SessionEnded, "", None, "s", 14 + SLEEP_MS);
+    assert_eq!(s.observe(14 + SLEEP_MS).state, P::Idle);
+    assert_eq!(s.observe(14 + 2 * SLEEP_MS).state, P::Sleeping);
+}
+
+#[test]
+fn disconnected_overrides_state() {
+    let mut s = Core::new(0);
+    apply(&mut s, E::TurnStarted, "", None, "s", 0);
+    for connection in [Connection::Disconnected, Connection::Error] {
+        s.set_connection(connection);
+        let snapshot = s.observe(1);
+        assert_eq!(snapshot.state, P::Disconnected);
+        assert_eq!(snapshot.active_sessions, 1);
+        assert_eq!(snapshot.connection, connection);
+        assert_eq!(snapshot.transient_until_ms, None);
+    }
+    s.set_connection(Connection::Listening);
+    assert_eq!(s.observe(2).state, P::Processing);
+}
+
+#[test]
+fn error_transient_4s() {
+    let mut s = Core::new(0);
+    apply(&mut s, E::TurnFailed, "", None, "s", 100);
+    let error = s.observe(4099);
+    assert_eq!(error.state, P::Error);
+    assert_eq!(error.transient_until_ms, Some(4100));
+    let idle = s.observe(4100);
+    assert_eq!(idle.state, P::Idle);
+    assert_eq!(idle.transient_until_ms, None);
+}
+
+#[test]
+fn seq_increments_only_on_change() {
+    let mut s = Core::new(0);
+    let idle = s.observe(0);
+    assert_eq!(s.observe(1), idle);
+    apply(&mut s, E::ApprovalRequested, "a", None, "s", 2);
+    let waiting = s.observe(2);
+    assert_eq!(waiting.seq, idle.seq + 1);
+    assert_eq!(waiting.pending_approvals, 1);
+    apply(&mut s, E::ApprovalRequested, "b", None, "s", 3);
+    let two_waiting = s.observe(3);
+    assert_eq!(two_waiting.seq, waiting.seq + 1);
+    assert_eq!(two_waiting.state, waiting.state);
+    assert_eq!(two_waiting.pending_approvals, 2);
+    apply(&mut s, E::ApprovalRequested, "b", None, "s", 4);
+    assert_eq!(s.observe(5), two_waiting);
+}
+
+#[test]
+fn provider_and_session_key_break_remaining_ties() {
+    let mut s = Core::new(0);
+    let mut codex = event(E::ToolStarted, "a", Some(T::Shell), "a");
+    codex.provider = Provider::Codex;
+    assert!(s.apply(&codex, 0));
+    apply(&mut s, E::ToolStarted, "b", Some(T::Read), "a", 0);
+    apply(&mut s, E::ToolStarted, "c", Some(T::Search), "z", 0);
+    let snapshot = s.observe(0);
+    assert_eq!(snapshot.active_sessions, 3);
+    assert_eq!(snapshot.state, P::Terminal);
+    let mut end = event(E::SessionEnded, "", None, "a");
+    end.provider = Provider::Codex;
+    assert!(s.apply(&end, 1));
+    assert_eq!(s.observe(1).state, P::Searching);
+}
+
+#[test]
+fn queue_drops_oldest() {
+    let mut queue = EventQueue::new(QUEUE_CAP);
+    for n in 1..=300 {
+        let mut ev = event(E::SessionStarted, "", None, "s");
+        ev.event_id = event_id(n);
+        queue.push(ev);
+    }
+    assert_eq!(queue.dropped(), 44);
+    for n in 45..=300 {
+        assert_eq!(queue.pop().unwrap().event_id, event_id(n));
+    }
+    assert!(queue.pop().is_none());
+}
+
+#[test]
+fn zero_capacity_queue_drops_every_event() {
+    let mut queue = EventQueue::new(0);
+    queue.push(event(E::SessionStarted, "", None, "s"));
+    assert!(queue.pop().is_none());
+    assert_eq!(queue.dropped(), 1);
+}
+
+#[test]
+fn live_waiting_beats_override() {
+    let mut s = Core::new(0);
+    apply(&mut s, E::ApprovalRequested, "a", None, "s", 0);
+    let live = s.observe(0);
+    let ov = Override {
+        state: P::Completed,
+        source: Source::Preview,
+        until_ms: 1000,
+    };
+    assert_eq!(present(&live, Some(&ov), 0), (live, false));
+}
+
+#[test]
+fn live_error_beats_demo() {
+    let mut s = Core::new(0);
+    apply(&mut s, E::TurnFailed, "", None, "s", 0);
+    let live = s.observe(0);
+    let ov = Override {
+        state: P::Working,
+        source: Source::Demo,
+        until_ms: 1000,
+    };
+    assert_eq!(present(&live, Some(&ov), 0), (live, false));
+}
+
+#[test]
+fn override_expires() {
+    let live = Core::new(0).observe(1000);
+    let ov = Override {
+        state: P::Completed,
+        source: Source::Preview,
+        until_ms: 1000,
+    };
+    assert_eq!(present(&live, Some(&ov), 1000), (live.clone(), false));
+    assert_eq!(present(&live, None, 1000), (live, false));
+}
+
+#[test]
+fn override_shown_when_live_is_working() {
+    let mut s = Core::new(0);
+    apply(&mut s, E::ToolStarted, "a", Some(T::Other), "s", 0);
+    let live = s.observe(0);
+    assert_eq!(live.state, P::Working);
+    let ov = Override {
+        state: P::Completed,
+        source: Source::Preview,
+        until_ms: 1000,
+    };
+    let (shown, keep) = present(&live, Some(&ov), 999);
+    assert!(keep);
+    assert_eq!(
+        shown,
+        UiSnapshot {
+            state: P::Completed,
+            source: Source::Preview,
+            transient_until_ms: Some(1000),
+            ..live
+        }
+    );
+}
+
+#[test]
+fn demo_script_drives_core_through_working_and_completed() {
+    let mut s = Core::new(0);
+    let script = demo_script();
+    let mut states = Vec::new();
+    for (i, (now, ev)) in script.iter().enumerate() {
+        assert_eq!(*now, i as u64 * 1500);
+        validate(ev).unwrap();
+        assert!(s.apply(ev, *now));
+        states.push(s.observe(*now).state);
+    }
+    assert_eq!(
+        states,
+        [
+            P::Idle,
+            P::Processing,
+            P::Reading,
+            P::Processing,
+            P::Coding,
+            P::Terminal,
+            P::Terminal,
+            P::Processing,
+            P::Waiting,
+            P::Processing,
+            P::Working,
+            P::Completed
+        ]
+    );
+    assert_eq!(s.observe(script.last().unwrap().0 + 2000).state, P::Idle);
+}
+
+#[test]
+fn snapshot_serializes_only_presentation_data() {
+    let mut s = Core::new(0);
+    s.set_connection(Connection::Error);
+    let snapshot = s.observe(0);
+    let mut value = serde_json::to_value(&snapshot).unwrap();
+    assert_eq!(
+        value,
+        serde_json::json!({
+            "schema_version": "1.0", "state": "disconnected", "active_sessions": 0,
+            "pending_approvals": 0, "connection": "error", "source": "live",
+            "transient_until_ms": null, "seq": snapshot.seq
+        })
+    );
+    assert_eq!(
+        serde_json::from_value::<UiSnapshot>(value.clone()).unwrap(),
+        snapshot
+    );
+    value["unexpected"] = true.into();
+    assert!(serde_json::from_value::<UiSnapshot>(value).is_err());
+}
+
+#[test]
+fn uncorrelated_tool_end_updates_liveness_without_closing_tool() {
+    let mut s = Core::new(0);
+    apply(&mut s, E::ToolStarted, "a", Some(T::Shell), "s", 0);
+    assert!(s.apply(&event(E::ToolCompleted, "", None, "s"), STALE_MS - 1));
+    assert_eq!(s.observe(STALE_MS).state, P::Terminal);
+    assert_eq!(s.observe(2 * STALE_MS - 1).state, P::Unknown);
+}

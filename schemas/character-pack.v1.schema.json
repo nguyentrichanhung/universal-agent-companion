@@ -1,0 +1,151 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://u2ac.local/schemas/character-pack.v1.schema.json",
+  "title": "Character pack v1",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "id",
+    "name",
+    "version",
+    "canvas",
+    "anchor",
+    "states",
+    "fallback_state"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "1.0"
+    },
+    "id": {
+      "type": "string"
+    },
+    "name": {
+      "type": "string"
+    },
+    "version": {
+      "type": "string"
+    },
+    "canvas": {
+      "type": "object",
+      "required": [
+        "width",
+        "height"
+      ],
+      "properties": {
+        "width": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4294967295
+        },
+        "height": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4294967295
+        }
+      }
+    },
+    "anchor": {
+      "type": "object",
+      "required": [
+        "x",
+        "y"
+      ],
+      "properties": {
+        "x": {
+          "type": "number"
+        },
+        "y": {
+          "type": "number"
+        }
+      }
+    },
+    "states": {
+      "type": "object",
+      "required": [
+        "idle"
+      ],
+      "additionalProperties": {
+        "type": "object",
+        "required": [
+          "asset",
+          "animation"
+        ],
+        "properties": {
+          "asset": {
+            "type": "string",
+            "pattern": "^(?!/)(?!.*\\.\\.)(?!.*[:\\\\]).+\\.(webp|png)$"
+          },
+          "animation": {
+            "enum": [
+              "none",
+              "breathe-soft",
+              "sway-soft",
+              "hop-soft",
+              "react-soft"
+            ]
+          },
+          "duration_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 4294967295
+          }
+        }
+      }
+    },
+    "fallback_state": {
+      "const": "idle"
+    },
+    "parents": {
+      "type": "object",
+      "propertyNames": {
+        "enum": [
+          "idle",
+          "greet",
+          "processing",
+          "planning",
+          "working",
+          "coding",
+          "reading",
+          "searching",
+          "terminal",
+          "testing",
+          "waiting",
+          "completed",
+          "error",
+          "interrupted",
+          "sleeping",
+          "multi_agent",
+          "unknown",
+          "disconnected"
+        ]
+      },
+      "additionalProperties": {
+        "enum": [
+          "idle",
+          "greet",
+          "processing",
+          "planning",
+          "working",
+          "coding",
+          "reading",
+          "searching",
+          "terminal",
+          "testing",
+          "waiting",
+          "completed",
+          "error",
+          "interrupted",
+          "sleeping",
+          "multi_agent",
+          "unknown",
+          "disconnected"
+        ]
+      }
+    }
+  },
+  "$comment": "The canvas must be square; validate equality in the loader."
+}

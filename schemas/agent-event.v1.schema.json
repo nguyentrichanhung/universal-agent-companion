@@ -1,0 +1,106 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://u2ac.local/schemas/agent-event.v1.schema.json",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "event_id",
+    "provider",
+    "host_id",
+    "session_id",
+    "turn_id",
+    "tool_call_id",
+    "event",
+    "occurred_at",
+    "payload"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "1.0"
+    },
+    "event_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "provider": {
+      "enum": [
+        "codex",
+        "claude"
+      ]
+    },
+    "host_id": {
+      "const": "local"
+    },
+    "session_id": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{16}$"
+    },
+    "turn_id": {
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "^[0-9a-f]{16}$"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "tool_call_id": {
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "^[0-9a-f]{16}$"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "event": {
+      "enum": [
+        "session.started",
+        "session.ended",
+        "turn.started",
+        "turn.completed",
+        "turn.failed",
+        "turn.interrupted",
+        "tool.started",
+        "tool.completed",
+        "tool.failed",
+        "approval.requested",
+        "approval.resolved",
+        "subagent.started",
+        "subagent.ended"
+      ]
+    },
+    "occurred_at": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "(?:[Zz]|\\+00:00)$"
+    },
+    "payload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "tool_category"
+      ],
+      "properties": {
+        "tool_category": {
+          "enum": [
+            "read",
+            "code_edit",
+            "search",
+            "shell",
+            "test",
+            "mcp",
+            "subagent",
+            "other",
+            null
+          ]
+        }
+      }
+    }
+  }
+}

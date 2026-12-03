@@ -1,0 +1,37 @@
+{
+  "schema_version": "1.0",
+  "id": "test-pack",
+  "name": "Nhân vật thử nghiệm",
+  "version": "1.0.0",
+  "canvas": {
+    "width": 256,
+    "height": 256
+  },
+  "anchor": {
+    "x": 0.5,
+    "y": 1.0
+  },
+  "states": {
+    "idle": {
+      "asset": "poses/idle.png",
+      "animation": "breathe-soft"
+    },
+    "processing": {
+      "asset": "poses/processing.png",
+      "animation": "breathe-soft"
+    },
+    "working": {
+      "asset": "poses/working.png",
+      "animation": "breathe-soft"
+    },
+    "coding": {
+      "asset": "poses/coding.png",
+      "animation": "breathe-soft"
+    },
+    "completed": {
+      "asset": "poses/completed.png",
+      "animation": "breathe-soft"
+    }
+  },
+  "fallback_state": "idle"
+}
