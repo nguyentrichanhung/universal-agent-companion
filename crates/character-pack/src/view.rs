@@ -49,15 +49,16 @@ pub fn pack_view(p: &ValidPack, url_for: impl Fn(&Path) -> String) -> PackView {
                     .unwrap();
             }
             let entry = &m.states[s.as_str()];
+            let asset_path = p.dir.join(&entry.asset);
             let path = p
-                .dir
-                .join(&entry.asset)
-                .canonicalize()
+                .files
+                .iter()
+                .find(|path| **path == asset_path)
                 .expect("validated asset");
             (
                 state,
                 ResolvedState {
-                    asset_url: url_for(&path),
+                    asset_url: url_for(path),
                     animation: entry.animation.clone(),
                     duration_ms: entry.duration_ms,
                     from_state: s,

@@ -47,25 +47,47 @@ fn safe_asset(asset: &str) -> bool {
 }
 
 pub fn load_manifest(json: &str) -> Result<PackManifest, String> {
-    let m: PackManifest = serde_json::from_str(json).map_err(|e| e.to_string())?;
-    if m.schema_version != "1.0" || m.fallback_state != "idle" || !m.states.contains_key("idle") {
-        return Err("invalid schema version or idle fallback".into());
+    let value: serde_json::Value = serde_json::from_str(json)
+        .map_err(|e| format!("JSON sai cú pháp tại dòng {}, cột {}", e.line(), e.column()))?;
+    let m: PackManifest = serde_path_to_error::deserialize(value).map_err(|e| {
+        let text = e.inner().to_string();
+        if let Some(field) = text
+            .strip_prefix("missing field `")
+            .and_then(|s| s.strip_suffix('`'))
+        {
+            format!("{}: thiếu trường {field}", e.path())
+        } else {
+            format!("{}: cấu trúc hoặc kiểu dữ liệu không hợp lệ", e.path())
+        }
+    })?;
+    if m.schema_version != "1.0" {
+        return Err("schema_version phải là 1.0".into());
+    }
+    if m.fallback_state != "idle" {
+        return Err("fallback_state phải là idle".into());
+    }
+    if !m.states.contains_key("idle") {
+        return Err("states thiếu idle".into());
     }
     if m.canvas.width == 0 || m.canvas.width != m.canvas.height {
-        return Err("canvas must be positive and square".into());
+        return Err("canvas phải có kích thước dương và vuông".into());
     }
     for (state, entry) in &m.states {
-        if !safe_asset(&entry.asset)
-            || ![
-                "none",
-                "breathe-soft",
-                "sway-soft",
-                "hop-soft",
-                "react-soft",
-            ]
-            .contains(&entry.animation.as_str())
+        if !safe_asset(&entry.asset) {
+            return Err(format!(
+                "states.{state}.asset: đường dẫn không an toàn hoặc sai định dạng"
+            ));
+        }
+        if ![
+            "none",
+            "breathe-soft",
+            "sway-soft",
+            "hop-soft",
+            "react-soft",
+        ]
+        .contains(&entry.animation.as_str())
         {
-            return Err(format!("invalid asset or animation for {state}"));
+            return Err(format!("states.{state}.animation: hiệu ứng không hợp lệ"));
         }
     }
     for state in m
@@ -75,7 +97,9 @@ pub fn load_manifest(json: &str) -> Result<PackManifest, String> {
         .chain(m.parents.values())
     {
         if !PresentationState::ALL.iter().any(|s| s.as_str() == state) {
-            return Err("unknown state".into());
+            return Err(format!(
+                "states hoặc parents: trạng thái {state} không hợp lệ"
+            ));
         }
     }
     for state in PresentationState::ALL {
@@ -83,7 +107,10 @@ pub fn load_manifest(json: &str) -> Result<PackManifest, String> {
         let mut current = state;
         loop {
             if !seen.insert(current.as_str()) {
-                return Err("parent cycle".into());
+                return Err(format!(
+                    "parents: vòng lặp tại trạng thái {}",
+                    current.as_str()
+                ));
             }
             if current == PresentationState::Idle {
                 break;
@@ -99,7 +126,7 @@ pub fn load_manifest(json: &str) -> Result<PackManifest, String> {
         }
     }
     if m.parents.contains_key("idle") {
-        return Err("idle cannot have a parent".into());
+        return Err("parents.idle không được có trạng thái cha".into());
     }
     Ok(m)
 }

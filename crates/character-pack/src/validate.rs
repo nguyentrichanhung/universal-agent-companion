@@ -74,6 +74,16 @@ fn walk(dir: &Path, total: &mut u64, errors: &mut Vec<PackError>) {
                     .and_then(|s| s.to_str())
                     .map(str::to_ascii_lowercase)
                     .as_deref(),
+                Some("png" | "webp")
+            ) && meta.len() <= MAX_FILE_BYTES
+            {
+                validate_image(&path, errors);
+            }
+            if matches!(
+                path.extension()
+                    .and_then(|s| s.to_str())
+                    .map(str::to_ascii_lowercase)
+                    .as_deref(),
                 Some("html" | "js" | "css" | "svg")
             ) {
                 errors.push(PackError::File(path, "định dạng không được phép".into()));
@@ -115,17 +125,29 @@ pub fn validate_dir(dir: &Path) -> Result<ValidPack, Vec<PackError>> {
     let manifest_path = dir.join("manifest.json");
     let manifest = match fs::symlink_metadata(&manifest_path) {
         Ok(m) if m.is_file() && !m.file_type().is_symlink() && m.len() <= MAX_FILE_BYTES => {
-            fs::read_to_string(&manifest_path)
-                .ok()
-                .and_then(|s| load_manifest(&s).ok())
+            match fs::read_to_string(&manifest_path) {
+                Ok(content) => load_manifest(&content).map_err(PackError::Manifest),
+                Err(e) => Err(PackError::File(
+                    manifest_path.clone(),
+                    format!("không đọc được manifest ({})", io_reason(&e)),
+                )),
+            }
         }
-        _ => None,
+        Ok(_) => Err(PackError::File(
+            manifest_path.clone(),
+            "manifest không phải tệp an toàn hoặc vượt quá 4 MiB".into(),
+        )),
+        Err(e) => Err(PackError::File(
+            manifest_path.clone(),
+            format!("không đọc được manifest ({})", io_reason(&e)),
+        )),
     };
-    let Some(manifest) = manifest else {
-        errors.push(PackError::Manifest(
-            "không đọc được hoặc sai định dạng".into(),
-        ));
-        return Err(errors);
+    let manifest = match manifest {
+        Ok(m) => m,
+        Err(e) => {
+            errors.push(e);
+            return Err(errors);
+        }
     };
     let mut files = BTreeSet::new();
     for entry in manifest.states.values() {
@@ -151,22 +173,6 @@ pub fn validate_dir(dir: &Path) -> Result<ValidPack, Vec<PackError>> {
             ));
             continue;
         }
-        let mut magic = [0u8; 12];
-        let valid_magic = fs::File::open(&p)
-            .and_then(|mut f| f.read_exact(&mut magic))
-            .is_ok()
-            && (magic.starts_with(b"\x89PNG\r\n\x1a\n")
-                || (&magic[0..4] == b"RIFF" && &magic[8..12] == b"WEBP"));
-        let size = imagesize::size(&p);
-        if !valid_magic
-            || !size.is_ok_and(|s| s.width > 0 && s.width == s.height && s.width <= MAX_SIDE)
-        {
-            errors.push(PackError::File(
-                p,
-                "ảnh không hợp lệ hoặc kích thước không được phép".into(),
-            ));
-            continue;
-        }
         match p.canonicalize() {
             Ok(p) if p.starts_with(&dir) => {
                 files.insert(p);
@@ -182,5 +188,31 @@ pub fn validate_dir(dir: &Path) -> Result<ValidPack, Vec<PackError>> {
         })
     } else {
         Err(errors)
+    }
+}
+
+fn io_reason(e: &std::io::Error) -> &'static str {
+    match e.kind() {
+        std::io::ErrorKind::NotFound => "không tìm thấy tệp",
+        std::io::ErrorKind::PermissionDenied => "không có quyền truy cập",
+        std::io::ErrorKind::InvalidData => "dữ liệu không phải UTF-8",
+        _ => "lỗi vào ra",
+    }
+}
+fn validate_image(p: &Path, errors: &mut Vec<PackError>) {
+    let mut magic = [0u8; 12];
+    let valid_magic = fs::File::open(p)
+        .and_then(|mut f| f.read_exact(&mut magic))
+        .is_ok()
+        && (magic.starts_with(b"\x89PNG\r\n\x1a\n")
+            || (&magic[0..4] == b"RIFF" && &magic[8..12] == b"WEBP"));
+    let size = imagesize::size(p);
+    if !valid_magic
+        || !size.is_ok_and(|s| s.width > 0 && s.width == s.height && s.width <= MAX_SIDE)
+    {
+        errors.push(PackError::File(
+            p.into(),
+            "ảnh không hợp lệ hoặc kích thước không được phép".into(),
+        ));
     }
 }

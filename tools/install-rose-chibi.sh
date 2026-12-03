@@ -7,9 +7,16 @@ case $(uname -s) in
   *) data="${XDG_DATA_HOME:-$HOME/.local/share}/io.u2ac.companion"; config="${XDG_CONFIG_HOME:-$HOME/.config}/io.u2ac.companion" ;;
 esac
 mkdir -p "$data/characters" "$config"
+lock="$data/.rose-chibi.lock"
+if ! mkdir "$lock" 2>/dev/null; then
+  echo "Một lần cài đặt đang chạy hoặc khóa chưa được xóa: $lock" >&2
+  exit 1
+fi
+tmp=
+cleanup() { [ -z "$tmp" ] || rm -rf -- "$tmp"; rmdir "$lock"; }
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
 tmp=$(mktemp -d "$data/.rose-chibi.XXXXXX")
-cleanup() { [ -z "$tmp" ] || rm -rf -- "$tmp"; }
-trap cleanup EXIT HUP INT TERM
 cp "$root/schemas/examples/rose-chibi.manifest.v1.json" "$tmp/manifest.json"
 python3 - "$tmp/manifest.json" <<'PY' | while IFS= read -r asset; do
 import json, sys
@@ -22,7 +29,7 @@ done
 if command -v u2ac-pack >/dev/null 2>&1; then
   u2ac-pack validate "$tmp"
 else
-  cargo run -q --manifest-path "$root/Cargo.toml" -p u2ac-character-pack --bin u2ac-pack -- validate "$tmp"
+  cargo run -q --locked --offline --manifest-path "$root/Cargo.toml" -p u2ac-character-pack --bin u2ac-pack -- validate "$tmp"
 fi
 dest="$data/characters/rose-chibi"
 old="$data/characters/rose-chibi.old"

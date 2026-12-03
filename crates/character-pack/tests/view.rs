@@ -91,16 +91,20 @@ fn rejects_symlink_asset() {
 #[test]
 fn cli_validate_exit_codes() {
     let bin = env!("CARGO_BIN_EXE_u2ac-pack");
-    assert!(std::process::Command::new(bin)
+    let ok = std::process::Command::new(bin)
         .args(["validate", "../../characters/test-pack"])
-        .status()
-        .unwrap()
-        .success());
-    assert!(!std::process::Command::new(bin)
+        .output()
+        .unwrap();
+    assert_eq!(ok.status.code(), Some(0));
+    assert!(String::from_utf8(ok.stdout).unwrap().contains("Hợp lệ:"));
+    let bad = std::process::Command::new(bin)
         .args(["validate", "/missing-u2ac-pack"])
-        .status()
+        .output()
+        .unwrap();
+    assert_eq!(bad.status.code(), Some(1));
+    assert!(String::from_utf8(bad.stderr)
         .unwrap()
-        .success());
+        .contains("không tìm thấy"));
 }
 #[test]
 fn pack_view_schema() {
@@ -113,4 +117,102 @@ fn pack_view_schema() {
     let schema =
         serde_json::from_str(include_str!("../../../schemas/pack-view.v1.schema.json")).unwrap();
     assert!(jsonschema::is_valid(&schema, &instance));
+}
+
+#[test]
+fn view_survives_pack_move_using_validated_paths() {
+    let d = copy_pack();
+    let p = validate_dir(&d).unwrap();
+    let expected = p.files.clone();
+    let moved = d.with_extension("moved");
+    std::fs::rename(&d, &moved).unwrap();
+    let v = pack_view(&p, |path| {
+        assert!(expected.iter().any(|file| file == path));
+        path.to_string_lossy().into()
+    });
+    assert_eq!(
+        v.states[&S::Coding].asset_url,
+        d.join("poses/coding.png").to_string_lossy()
+    );
+    std::fs::remove_dir_all(moved).unwrap();
+}
+#[test]
+fn custom_parent_resolves_to_overridden_pose() {
+    let d = copy_pack();
+    change_manifest(&d, |m| {
+        m["parents"] = serde_json::json!({"reading": "completed"})
+    });
+    let p = validate_dir(&d).unwrap();
+    let v = pack_view(&p, |p| p.to_string_lossy().into());
+    assert_eq!(v.states[&S::Reading].from_state, S::Completed);
+    assert_eq!(
+        v.states[&S::Reading].asset_url,
+        d.join("poses/completed.png").to_string_lossy()
+    );
+    std::fs::remove_dir_all(d).unwrap();
+}
+#[test]
+fn rejects_unreferenced_bad_images() {
+    for (name, data) in [
+        ("extra.png", b"not an image!".to_vec()),
+        ("extra.webp", b"not an image!".to_vec()),
+        ("wide.png", {
+            let mut b = std::fs::read("../../characters/test-pack/poses/idle.png").unwrap();
+            b[16..20].copy_from_slice(&300u32.to_be_bytes());
+            b
+        }),
+        ("huge.png", {
+            let mut b = std::fs::read("../../characters/test-pack/poses/idle.png").unwrap();
+            b[16..20].copy_from_slice(&2049u32.to_be_bytes());
+            b[20..24].copy_from_slice(&2049u32.to_be_bytes());
+            b
+        }),
+    ] {
+        let d = copy_pack();
+        std::fs::write(d.join(name), data).unwrap();
+        assert!(validate_dir(&d).is_err(), "accepted {name}");
+        std::fs::remove_dir_all(d).unwrap();
+    }
+}
+#[test]
+fn cli_manifest_diagnostics_explain_rejection() {
+    let d = copy_pack();
+    let check = |expected: &str| {
+        let o = std::process::Command::new(env!("CARGO_BIN_EXE_u2ac-pack"))
+            .arg("validate")
+            .arg(&d)
+            .output()
+            .unwrap();
+        assert_eq!(o.status.code(), Some(1));
+        let s = String::from_utf8(o.stderr).unwrap();
+        assert!(s.contains(expected), "{s}");
+    };
+    change_manifest(&d, |m| {
+        m["parents"] = serde_json::json!({"working": "coding"})
+    });
+    check("vòng lặp");
+    change_manifest(&d, |m| {
+        m.as_object_mut().unwrap().remove("parents");
+        m["states"]["idle"]["asset"] = "../x.png".into();
+    });
+    check("states.idle.asset");
+    change_manifest(&d, |m| {
+        m["states"]["idle"]["asset"] = serde_json::json!(123)
+    });
+    check("states.idle.asset");
+    std::fs::write(d.join("manifest.json"), "{").unwrap();
+    check("JSON");
+    std::fs::remove_file(d.join("manifest.json")).unwrap();
+    check("không đọc được");
+    std::fs::remove_dir_all(d).unwrap();
+}
+
+#[test]
+fn valid_unreferenced_image_is_not_exposed() {
+    let d = copy_pack();
+    std::fs::copy(d.join("poses/idle.png"), d.join("extra.png")).unwrap();
+    let p = validate_dir(&d).unwrap();
+    assert_eq!(p.files.len(), 5);
+    assert!(!p.files.contains(&d.join("extra.png")));
+    std::fs::remove_dir_all(d).unwrap();
 }
