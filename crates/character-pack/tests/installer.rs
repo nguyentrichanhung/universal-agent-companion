@@ -12,6 +12,7 @@ fn setup() -> (PathBuf, PathBuf) {
     let d = std::env::temp_dir().join(format!("u2ac-install-test-{}", uuid::Uuid::new_v4()));
     let src = d.join("src");
     fs::create_dir_all(d.join("bin")).unwrap();
+    fs::create_dir_all(d.join("home")).unwrap();
     let m: serde_json::Value = serde_json::from_str(include_str!(
         "../../../schemas/examples/rose-chibi.manifest.v1.json"
     ))
@@ -30,6 +31,7 @@ fn script(p: &Path, body: &str) {
 fn command(d: &Path, src: &Path) -> Command {
     let mut c = Command::new("../../tools/install-rose-chibi.sh");
     c.arg(src)
+        .env("HOME", d.join("home"))
         .env("XDG_DATA_HOME", d.join("data"))
         .env("XDG_CONFIG_HOME", d.join("config"))
         .env("PATH", format!("{}:/usr/bin:/bin", d.join("bin").display()))
@@ -87,9 +89,42 @@ fn concurrent_installer_is_refused_until_preferences_written() {
         "{}",
         String::from_utf8_lossy(&first.stderr)
     );
-    let dest = d.join("data/io.u2ac.companion/characters/rose-chibi");
+    let (data, config) = platform_dirs(&d, cfg!(target_os = "macos"));
+    let dest = data.join("characters/rose-chibi");
     assert!(dest.join("manifest.json").exists());
     assert!(!dest.join(".rose-chibi").exists());
-    assert!(d.join("config/io.u2ac.companion/prefs.json").exists());
+    assert!(config.join("prefs.json").exists());
+    fs::remove_dir_all(d).unwrap();
+}
+
+fn platform_dirs(d: &Path, macos: bool) -> (PathBuf, PathBuf) {
+    if macos {
+        let dir = d.join("home/Library/Application Support/io.u2ac.companion");
+        (dir.clone(), dir)
+    } else {
+        (
+            d.join("data/io.u2ac.companion"),
+            d.join("config/io.u2ac.companion"),
+        )
+    }
+}
+
+#[test]
+fn darwin_installer_stays_in_test_home() {
+    let (d, src) = setup();
+    script(&d.join("bin/uname"), "echo Darwin");
+    script(&d.join("bin/u2ac-pack"), "exit 0");
+    let output = command(&d, &src).output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let (data, config) = platform_dirs(&d, true);
+    assert!(data.join("characters/rose-chibi/manifest.json").is_file());
+    assert!(config.join("prefs.json").is_file());
+    assert!(!d
+        .join("data/io.u2ac.companion/characters/rose-chibi")
+        .exists());
     fs::remove_dir_all(d).unwrap();
 }

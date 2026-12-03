@@ -216,3 +216,48 @@ fn valid_unreferenced_image_is_not_exposed() {
     assert!(!p.files.contains(&d.join("extra.png")));
     std::fs::remove_dir_all(d).unwrap();
 }
+
+#[test]
+fn cli_rejects_duplicate_manifest_fields_and_trailing_input() {
+    let d = copy_pack();
+    let path = d.join("manifest.json");
+    let original = std::fs::read_to_string(&path).unwrap();
+    for (data, expected) in [
+        (
+            original.replacen(
+                "\"schema_version\": \"1.0\"",
+                "\"schema_version\": \"2.0\", \"schema_version\": \"1.0\"",
+                1,
+            ),
+            "trùng",
+        ),
+        (
+            original.replacen(
+                "\"asset\": \"poses/idle.png\"",
+                "\"asset\": \"x.png\", \"asset\": \"poses/idle.png\"",
+                1,
+            ),
+            "trùng",
+        ),
+        (format!("{original} {{}}"), "JSON"),
+    ] {
+        std::fs::write(&path, data).unwrap();
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_u2ac-pack"))
+            .arg("validate")
+            .arg(&d)
+            .output()
+            .unwrap();
+        assert_eq!(
+            out.status.code(),
+            Some(1),
+            "{}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains(expected),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    std::fs::remove_dir_all(d).unwrap();
+}

@@ -47,18 +47,37 @@ fn safe_asset(asset: &str) -> bool {
 }
 
 pub fn load_manifest(json: &str) -> Result<PackManifest, String> {
-    let value: serde_json::Value = serde_json::from_str(json)
-        .map_err(|e| format!("JSON sai cú pháp tại dòng {}, cột {}", e.line(), e.column()))?;
-    let m: PackManifest = serde_path_to_error::deserialize(value).map_err(|e| {
-        let text = e.inner().to_string();
+    let mut deserializer = serde_json::Deserializer::from_str(json);
+    let m: PackManifest = serde_path_to_error::deserialize(&mut deserializer).map_err(|e| {
+        let inner = e.inner();
+        if inner.is_syntax() || inner.is_eof() {
+            return format!(
+                "JSON sai cú pháp tại dòng {}, cột {}",
+                inner.line(),
+                inner.column()
+            );
+        }
+        let text = inner.to_string();
         if let Some(field) = text
             .strip_prefix("missing field `")
-            .and_then(|s| s.strip_suffix('`'))
+            .and_then(|s| s.split('`').next())
         {
             format!("{}: thiếu trường {field}", e.path())
+        } else if let Some(field) = text
+            .strip_prefix("duplicate field `")
+            .and_then(|s| s.split('`').next())
+        {
+            format!("{}: trường {field} bị trùng", e.path())
         } else {
             format!("{}: cấu trúc hoặc kiểu dữ liệu không hợp lệ", e.path())
         }
+    })?;
+    deserializer.end().map_err(|e| {
+        format!(
+            "JSON có dữ liệu thừa hoặc sai cú pháp tại dòng {}, cột {}",
+            e.line(),
+            e.column()
+        )
     })?;
     if m.schema_version != "1.0" {
         return Err("schema_version phải là 1.0".into());
