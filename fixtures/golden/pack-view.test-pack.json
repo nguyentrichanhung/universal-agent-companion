@@ -1,0 +1,125 @@
+{
+  "schema_version": "1.0",
+  "id": "test-pack",
+  "name": "Nhân vật thử nghiệm",
+  "version": "1.0.0",
+  "canvas": {
+    "width": 256,
+    "height": 256
+  },
+  "anchor": {
+    "x": 0.5,
+    "y": 1.0
+  },
+  "states": {
+    "idle": {
+      "asset_url": "poses/idle.png",
+      "animation": "breathe-soft",
+      "duration_ms": null,
+      "from_state": "idle"
+    },
+    "greet": {
+      "asset_url": "poses/idle.png",
+      "animation": "breathe-soft",
+      "duration_ms": null,
+      "from_state": "idle"
+    },
+    "processing": {
+      "asset_url": "poses/processing.png",
+      "animation": "breathe-soft",
+      "duration_ms": null,
+      "from_state": "processing"
+    },
+    "planning": {
+      "asset_url": "poses/processing.png",
+      "animation": "breathe-soft",
+      "duration_ms": null,
+      "from_state": "processing"
+    },
+    "working": {
+      "asset_url": "poses/working.png",
+      "animation": "breathe-soft",
+      "duration_ms": null,
+      "from_state": "working"
+    },
+    "coding": {
+      "asset_url": "poses/coding.png",
+      "animation": "breathe-soft",
+      "duration_ms": null,
+      "from_state": "coding"
+    },
+    "reading": {
+      "asset_url": "poses/working.png",
+      "animation": "breathe-soft",
+      "duration_ms": null,
+      "from_state": "working"
+    },
+    "searching": {
+      "asset_url": "poses/working.png",
+      "animation": "breathe-soft",
+      "duration_ms": null,
+      "from_state": "working"
+    },
+    "terminal": {
+      "asset_url": "poses/working.png",
+      "animation": "breathe-soft",
+      "duration_ms": null,
+      "from_state": "working"
+    },
+    "testing": {
+      "asset_url": "poses/working.png",
+      "animation": "breathe-soft",
+      "duration_ms": null,
+      "from_state": "working"
+    },
+    "waiting": {
+      "asset_url": "poses/idle.png",
+      "animation": "breathe-soft",
+      "duration_ms": null,
+      "from_state": "idle"
+    },
+    "completed": {
+      "asset_url": "poses/completed.png",
+      "animation": "breathe-soft",
+      "duration_ms": null,
+      "from_state": "completed"
+    },
+    "error": {
+      "asset_url": "poses/idle.png",
+      "animation": "breathe-soft",
+      "duration_ms": null,
+      "from_state": "idle"
+    },
+    "interrupted": {
+      "asset_url": "poses/idle.png",
+      "animation": "breathe-soft",
+      "duration_ms": null,
+      "from_state": "idle"
+    },
+    "sleeping": {
+      "asset_url": "poses/idle.png",
+      "animation": "breathe-soft",
+      "duration_ms": null,
+      "from_state": "idle"
+    },
+    "multi_agent": {
+      "asset_url": "poses/working.png",
+      "animation": "breathe-soft",
+      "duration_ms": null,
+      "from_state": "working"
+    },
+    "unknown": {
+      "asset_url": "poses/idle.png",
+      "animation": "breathe-soft",
+      "duration_ms": null,
+      "from_state": "idle"
+    },
+    "disconnected": {
+      "asset_url": "poses/idle.png",
+      "animation": "breathe-soft",
+      "duration_ms": null,
+      "from_state": "idle"
+    }
+  },
+  "warnings": []
+}

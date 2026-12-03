@@ -1,0 +1,202 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://u2ac.local/schemas/pack-view.v1.schema.json",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "id",
+    "name",
+    "version",
+    "canvas",
+    "anchor",
+    "states",
+    "warnings"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "1.0"
+    },
+    "id": {
+      "type": "string"
+    },
+    "name": {
+      "type": "string"
+    },
+    "version": {
+      "type": "string"
+    },
+    "canvas": {
+      "type": "object",
+      "required": [
+        "width",
+        "height"
+      ],
+      "properties": {
+        "width": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "height": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "anchor": {
+      "type": "object",
+      "required": [
+        "x",
+        "y"
+      ],
+      "properties": {
+        "x": {
+          "type": "number"
+        },
+        "y": {
+          "type": "number"
+        }
+      }
+    },
+    "states": {
+      "type": "object",
+      "required": [
+        "idle",
+        "greet",
+        "processing",
+        "planning",
+        "working",
+        "coding",
+        "reading",
+        "searching",
+        "terminal",
+        "testing",
+        "waiting",
+        "completed",
+        "error",
+        "interrupted",
+        "sleeping",
+        "multi_agent",
+        "unknown",
+        "disconnected"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "idle": {
+          "$ref": "#/$defs/resolved"
+        },
+        "greet": {
+          "$ref": "#/$defs/resolved"
+        },
+        "processing": {
+          "$ref": "#/$defs/resolved"
+        },
+        "planning": {
+          "$ref": "#/$defs/resolved"
+        },
+        "working": {
+          "$ref": "#/$defs/resolved"
+        },
+        "coding": {
+          "$ref": "#/$defs/resolved"
+        },
+        "reading": {
+          "$ref": "#/$defs/resolved"
+        },
+        "searching": {
+          "$ref": "#/$defs/resolved"
+        },
+        "terminal": {
+          "$ref": "#/$defs/resolved"
+        },
+        "testing": {
+          "$ref": "#/$defs/resolved"
+        },
+        "waiting": {
+          "$ref": "#/$defs/resolved"
+        },
+        "completed": {
+          "$ref": "#/$defs/resolved"
+        },
+        "error": {
+          "$ref": "#/$defs/resolved"
+        },
+        "interrupted": {
+          "$ref": "#/$defs/resolved"
+        },
+        "sleeping": {
+          "$ref": "#/$defs/resolved"
+        },
+        "multi_agent": {
+          "$ref": "#/$defs/resolved"
+        },
+        "unknown": {
+          "$ref": "#/$defs/resolved"
+        },
+        "disconnected": {
+          "$ref": "#/$defs/resolved"
+        }
+      }
+    },
+    "warnings": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  },
+  "$defs": {
+    "resolved": {
+      "type": "object",
+      "required": [
+        "asset_url",
+        "animation",
+        "duration_ms",
+        "from_state"
+      ],
+      "properties": {
+        "asset_url": {
+          "type": "string"
+        },
+        "animation": {
+          "enum": [
+            "none",
+            "breathe-soft",
+            "sway-soft",
+            "hop-soft",
+            "react-soft"
+          ]
+        },
+        "duration_ms": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "from_state": {
+          "enum": [
+            "idle",
+            "greet",
+            "processing",
+            "planning",
+            "working",
+            "coding",
+            "reading",
+            "searching",
+            "terminal",
+            "testing",
+            "waiting",
+            "completed",
+            "error",
+            "interrupted",
+            "sleeping",
+            "multi_agent",
+            "unknown",
+            "disconnected"
+          ]
+        }
+      }
+    }
+  }
+}
