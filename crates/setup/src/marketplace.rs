@@ -51,7 +51,7 @@ fn secure(meta: &fs::Metadata, private: bool) -> io::Result<()> {
     }
     Ok(())
 }
-fn open_parent(path: &Path) -> io::Result<File> {
+fn open_parent(path: &Path, create: bool) -> io::Result<File> {
     let absolute = if path.is_absolute() {
         path.to_path_buf()
     } else {
@@ -73,7 +73,7 @@ fn open_parent(path: &Path) -> io::Result<File> {
         };
         let next = match open_dir_at(dir.as_raw_fd(), &n) {
             Ok(d) => d,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            Err(e) if create && e.kind() == io::ErrorKind::NotFound => {
                 mkdir_at(dir.as_raw_fd(), &n)?;
                 open_dir_at(dir.as_raw_fd(), &n)?
             }
@@ -231,7 +231,7 @@ pub fn build(template: &Path, hook_bin: &Path, dest: &Path, version: &str) -> io
         .file_name()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid destination"))?;
     let dest_name = name(base)?;
-    let parent = open_parent(dest.parent().unwrap_or(Path::new(".")))?;
+    let parent = open_parent(dest.parent().unwrap_or(Path::new(".")), true)?;
     let temp = loop {
         let n = name(OsStr::new(&format!(
             ".u2ac-build-{}-{}",
@@ -274,4 +274,19 @@ pub fn build(template: &Path, hook_bin: &Path, dest: &Path, version: &str) -> io
         let _ = remove_tree_at(&parent, &temp);
     }
     result
+}
+
+/// Remove a published marketplace without following symlinks or creating parents.
+pub(crate) fn remove(dest: &Path) -> io::Result<()> {
+    let base = dest.file_name().ok_or(io::ErrorKind::InvalidInput)?;
+    let result = (|| {
+        let parent = open_parent(dest.parent().unwrap_or(Path::new(".")), false)?;
+        let name = name(base)?;
+        secure(&open_dir_at(parent.as_raw_fd(), &name)?.metadata()?, true)?;
+        remove_tree_at(&parent, &name)
+    })();
+    match result {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        other => other,
+    }
 }

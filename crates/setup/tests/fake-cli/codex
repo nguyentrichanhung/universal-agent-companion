@@ -1,0 +1,2 @@
+#!/bin/sh
+exec /bin/sh "$FAKE_SCRIPTS/provider.sh" codex "${FAKE_CODEX_MODE:-success}" "$@"

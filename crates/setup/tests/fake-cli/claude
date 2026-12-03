@@ -1,0 +1,2 @@
+#!/bin/sh
+exec /bin/sh "$FAKE_SCRIPTS/provider.sh" claude "${FAKE_CLAUDE_MODE:-success}" "$@"
