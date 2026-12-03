@@ -57,10 +57,8 @@ fn synthetic_fixtures_validate() {
 fn real_fixtures_validate() {
     let schema = schema();
     let validator = jsonschema::validator_for(&schema).unwrap();
-    let mut dirs = vec![std::path::PathBuf::from(format!(
-        "{}/../../fixtures",
-        env!("CARGO_MANIFEST_DIR")
-    ))];
+    let fixtures = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures");
+    let mut dirs = vec![fixtures.join("claude"), fixtures.join("codex")];
     let mut count = 0;
     while let Some(dir) = dirs.pop() {
         for entry in std::fs::read_dir(dir).unwrap() {
