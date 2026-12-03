@@ -125,7 +125,7 @@ impl Sessions {
 
         // An uncorrelated tool or approval event still shows that the session is alive.
         let s = self.sessions.entry(key).or_default();
-        s.last_seen_ms = now_ms;
+        s.last_seen_ms = s.last_seen_ms.max(now_ms);
         match ev.event {
             E::TurnStarted => {
                 // Claude emits no event after a denied permission, so the next turn ends it.

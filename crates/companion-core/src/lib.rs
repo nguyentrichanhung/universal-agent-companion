@@ -53,7 +53,7 @@ impl Core {
         if !self.sessions.apply(ev, now_ms) {
             return false;
         }
-        self.last_seen_ms = now_ms;
+        self.last_seen_ms = self.last_seen_ms.max(now_ms);
         true
     }
 

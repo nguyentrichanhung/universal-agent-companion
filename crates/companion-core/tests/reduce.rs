@@ -629,3 +629,21 @@ fn session_end_keeps_tool_failure_transient_without_turn_end() {
     );
     assert_eq!(s.observe(4100).state, P::Idle);
 }
+
+#[test]
+fn late_older_receipt_does_not_reorder_sessions() {
+    let mut s = Core::new(0);
+    apply(&mut s, E::ToolStarted, "a", Some(T::Read), "a", 100);
+    apply(&mut s, E::ToolStarted, "b", Some(T::Shell), "b", 50);
+    apply(&mut s, E::SessionStarted, "", None, "a", 10);
+    assert_eq!(s.observe(100).state, P::Reading);
+}
+
+#[test]
+fn late_older_receipt_does_not_start_sleep_early() {
+    let mut s = Core::new(0);
+    apply(&mut s, E::SessionStarted, "", None, "s", 100);
+    apply(&mut s, E::SessionStarted, "", None, "s", 10);
+    assert_eq!(s.observe(100 + SLEEP_MS - 1).state, P::Idle);
+    assert_eq!(s.observe(100 + SLEEP_MS).state, P::Sleeping);
+}
