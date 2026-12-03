@@ -459,6 +459,10 @@ mod tests {
         assert_eq!(events, [event(3)]);
     }
 
+    // Linux only: shutdown(Read) makes the reply fail with EPIPE there. macOS still accepts
+    // writes after the peer's SHUT_RD, and dropping the client races with forks from other
+    // tests (the child briefly holds the fd). The code under test is platform-independent.
+    #[cfg(target_os = "linux")]
     #[test]
     fn peer_stops_after_failed_status_reply() {
         use std::net::Shutdown;
