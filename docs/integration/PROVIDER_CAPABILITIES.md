@@ -32,21 +32,23 @@ Cột: CLI-L = CLI trên Linux (máy này), CLI-M = CLI trên macOS, DT-M = Desk
 
 | EventKind | Hook Codex | Codex CLI-L | Codex CLI-M | Codex DT-M | Hook Claude | Claude CLI-L | Claude CLI-M | Claude DT-M |
 |---|---|---|---|---|---|---|---|---|
-| session.started | SessionStart | verified | untested | untested | SessionStart | verified | untested | untested |
-| session.ended | SessionEnd | verified | untested | untested | SessionEnd | verified | untested | untested |
-| turn.started | UserPromptSubmit | verified | untested | untested | UserPromptSubmit | verified | untested | untested |
-| turn.completed | Stop | verified | untested | untested | Stop | verified | untested | untested |
+| session.started | SessionStart | verified | verified | không thu được (0 sự kiện) | SessionStart | verified | verified | verified |
+| session.ended | SessionEnd | verified | verified | không thu được (0 sự kiện) | SessionEnd | verified | verified | untested |
+| turn.started | UserPromptSubmit | verified | verified | không thu được (0 sự kiện) | UserPromptSubmit | verified | verified | verified |
+| turn.completed | Stop | verified | verified | không thu được (0 sự kiện) | Stop | verified | verified | verified |
 | turn.failed | — | unsupported | — | — | StopFailure | documented | untested | untested |
-| turn.interrupted | Interrupt | verified | untested | untested | — | unsupported | — | — |
-| tool.started | PreToolUse | verified | untested | untested | PreToolUse | verified | untested | untested |
-| tool.completed | PostToolUse | verified | untested | untested | PostToolUse | verified | untested | untested |
+| turn.interrupted | Interrupt | verified | untested | không thu được (0 sự kiện) | — | unsupported | — | — |
+| tool.started | PreToolUse | verified | verified | không thu được (0 sự kiện) | PreToolUse | verified | verified | verified |
+| tool.completed | PostToolUse | verified | verified | không thu được (0 sự kiện) | PostToolUse | verified | verified | verified |
 | tool.failed | — (PostToolUse cũng chạy khi Bash exit ≠ 0) | unsupported | — | — | PostToolUseFailure | verified | untested | untested |
-| approval.requested | PermissionRequest | verified | untested | untested | PermissionRequest | verified | untested | untested |
+| approval.requested | PermissionRequest | verified | untested | không thu được (0 sự kiện) | PermissionRequest | verified | untested | untested |
 | approval.resolved | — | unsupported | — | — | — | unsupported | — | — |
-| subagent.started | SubagentStart | documented | untested | untested | SubagentStart | documented | untested | untested |
-| subagent.ended | SubagentStop | documented | untested | untested | SubagentStop | verified (fixture tương tác) | untested | untested |
+| subagent.started | SubagentStart | documented | untested | không thu được (0 sự kiện) | SubagentStart | documented | untested | untested |
+| subagent.ended | SubagentStop | documented | untested | không thu được (0 sự kiện) | SubagentStop | verified (fixture tương tác) | untested | verified |
 
 `approval.requested` và `turn.interrupted` đã xác minh bằng phiên tương tác thật (`docs/validation/INTERACTIVE_CAPTURE.md`).
+
+Cột macOS lấy từ lượt kiểm của người dùng ngày 2026-12-03 (macOS 15.7.7, Apple M1; Claude Code 2.1.326, Codex CLI 0.173.0). Mỗi CLI chạy một tác vụ đọc file, thu 6 sự kiện; các hàng còn `untested` không xuất hiện trong tác vụ đó. Claude Desktop (tab Code) thu 20 sự kiện; không thấy `session.ended` vì phiên chưa đóng khi dừng listener. Codex Desktop nhận diện và bật hook project, nhưng listener **không nhận sự kiện nào**; nguyên nhân chưa xác định (xem [báo cáo kiểm chứng](../validation/TECHNICAL_VALIDATION.md), mục macOS).
 
 ## Hành vi quan sát được trong phiên tương tác
 
@@ -64,7 +66,7 @@ Hệ quả cho reducer: `turn.started` mới trong cùng phiên phải dọn too
 
 ## Đường đi của hook và socket
 
-Trên máy kiểm, Codex TUI gắn vào một daemon `codex app-server` chạy nền (từ 2026-11-26). Hook do daemon khởi chạy nên mang biến môi trường của daemon, không thấy `U2AC_SOCKET` đặt trong terminal. Phiên tương tác đầu tiên vì vậy không thu được sự kiện Codex nào (hook fail-open, Codex chạy bình thường). `codex exec` không qua daemon và thấy biến môi trường. Kết luận: companion phải nghe ở socket mặc định (`$XDG_RUNTIME_DIR/u2ac/ingress.sock` trên Linux); `U2AC_SOCKET` chỉ dùng cho test. Desktop app nhiều khả năng cũng chạy hook theo cách này.
+Trên máy kiểm, Codex TUI gắn vào một daemon `codex app-server` chạy nền (từ 2026-11-26). Hook do daemon khởi chạy nên mang biến môi trường của daemon, không thấy `U2AC_SOCKET` đặt trong terminal. Phiên tương tác đầu tiên vì vậy không thu được sự kiện Codex nào (hook fail-open, Codex chạy bình thường). `codex exec` không qua daemon và thấy biến môi trường. Kết luận: companion phải nghe ở socket mặc định (`$XDG_RUNTIME_DIR/u2ac/ingress.sock` trên Linux); `U2AC_SOCKET` chỉ dùng cho test. Trên macOS, hook của Codex Desktop có thể cũng chạy với môi trường khác terminal; bản spike sau lượt Mac đầu tiên lấy thư mục tạm từ hệ điều hành (`confstr`) thay vì `TMPDIR`, chưa kiểm lại trên Mac.
 
 Claude: `~/.claude/settings.json` của người dùng cho phép sẵn `Bash`, `Write`, `Edit`, nên chỉ lệnh trong danh sách `ask` (ví dụ `mv`) mới sinh `PermissionRequest`. Sau mỗi `Stop` có một `SubagentStop`, nhiều khả năng từ hook `Stop` dạng agent của plugin toàn cục (nhiễu, chưa xác minh).
 

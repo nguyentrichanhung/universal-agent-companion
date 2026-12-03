@@ -101,6 +101,10 @@ pub fn socket_path() -> PathBuf {
             return PathBuf::from(dir).join("u2ac/ingress.sock");
         }
     }
+    #[cfg(target_os = "macos")]
+    if let Some(dir) = darwin_user_temp_dir() {
+        return dir.join("u2ac/ingress.sock");
+    }
     if cfg!(target_os = "macos") {
         if let Some(dir) = std::env::var_os("TMPDIR").filter(|v| !v.is_empty()) {
             return PathBuf::from(dir).join("u2ac/ingress.sock");
@@ -110,6 +114,26 @@ pub fn socket_path() -> PathBuf {
         libc::getuid()
     }))
 }
+/// Per-user temp dir from the OS (what launchd puts in TMPDIR), so a hook started by an
+/// app whose environment lacks TMPDIR still finds the same socket as the companion.
+#[cfg(target_os = "macos")]
+fn darwin_user_temp_dir() -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStringExt;
+    let mut buf = vec![0u8; 1024];
+    let len = unsafe {
+        libc::confstr(
+            libc::_CS_DARWIN_USER_TEMP_DIR,
+            buf.as_mut_ptr().cast(),
+            buf.len(),
+        )
+    };
+    if len == 0 || len > buf.len() {
+        return None;
+    }
+    buf.truncate(len - 1); // drop the trailing NUL
+    Some(std::ffi::OsString::from_vec(buf).into())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -158,6 +182,15 @@ mod tests {
         for n in names {
             std::env::remove_var(n);
         }
+        #[cfg(target_os = "macos")]
+        assert_eq!(
+            super::socket_path(),
+            super::darwin_user_temp_dir()
+                .expect("confstr user temp dir")
+                .join("u2ac/ingress.sock"),
+            "macOS default must not depend on TMPDIR"
+        );
+        #[cfg(not(target_os = "macos"))]
         assert_eq!(
             super::socket_path(),
             std::path::PathBuf::from(format!("/tmp/u2ac-{}/ingress.sock", unsafe {

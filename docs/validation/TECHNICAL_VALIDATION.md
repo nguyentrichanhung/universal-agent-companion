@@ -1,21 +1,21 @@
 # Kiểm chứng kỹ thuật U2AC — Phase 0
 
-Báo cáo sau vòng sửa R1, 2026-12-02. `verified` = có bằng chứng cho phát biểu và phạm vi ghi rõ (không đồng nghĩa mọi lần PASS); `untested` = chưa chạy phép thử tương ứng; `unknown` = chưa có kết quả để kết luận; `proposed` = đề xuất, không phải năng lực đã chứng minh.
+Báo cáo sau vòng sửa R1 (2026-12-02) và lượt kiểm Mac đầu tiên của người dùng (2026-12-03). `verified` = có bằng chứng cho phát biểu và phạm vi ghi rõ (không đồng nghĩa mọi lần PASS); `untested` = chưa chạy phép thử tương ứng; `unknown` = chưa có kết quả để kết luận; `proposed` = đề xuất, không phải năng lực đã chứng minh.
 
 ## Đối chiếu G0 (Plan §9)
 
 | Yêu cầu | Trạng thái | Bằng chứng và giới hạn |
 |---|---|---|
-| 1. Overlay trên macOS: trong suốt, kéo, click-through, khôi phục, HiDPI | `unknown` | Chờ người dùng chạy [MAC_CHECKLIST.md](MAC_CHECKLIST.md). Không thay bằng phép thử Linux hoặc build CI. |
-| 1. Overlay trên Linux (bằng chứng bổ sung) | `verified` | GNOME Xorg: cả 3/3 lượt kiểm chính thức sau sửa R1 đạt 9/9, gồm đối chứng click trên hai cửa sổ. Chi tiết và lượt chỉnh phép đo bên dưới. |
+| 1. Overlay trên macOS: trong suốt, kéo, click-through, khôi phục, HiDPI | **2.2 kéo thả `FAIL` ở lần mở đầu**; 2.1, 2.3–2.5 PASS theo phản hồi người dùng | macOS 15.7.7, Apple M1. Kéo chỉ chạy sau khi chọn Reload trong WebView. Các mục còn lại do người dùng xác nhận bằng lời, không có ảnh overlay. Bản sửa ứng viên (`acceptFirstMouse`, log `DRAG`) **chưa kiểm trên Mac**; xem mục macOS bên dưới. |
+| 1. Overlay trên Linux (bằng chứng bổ sung) | `verified` có điều kiện; độ ổn định `unknown` | GNOME Xorg: 3/3 lượt chính thức sau sửa R1 đạt 9/9 (2026-12-02). Ngày 2026-12-03, 3/6 lượt FAIL cùng lúc hai phép focus và click-through (2/3 ở bản mới, 1/3 ở bản R1 cũ), nên đây không phải lỗi mới; nguyên nhân chưa xác định. Chi tiết bên dưới. |
 | 2. Fixture sanitized từ Codex CLI và Claude Code CLI thật | `verified` | Codex: headless 12, tương tác 13; Claude Code: headless 19, tương tác 16. `cargo test -p u2ac-protocol --test schema` kiểm schema; grep kiểm các mẫu dữ liệu nhạy cảm không phát hiện trùng. Xem [ma trận provider](../integration/PROVIDER_CAPABILITIES.md) và phụ lục. |
-| 2. Codex Desktop và Claude Desktop | `untested` | Tài liệu có mô tả hook; không có capture Desktop. Chờ người dùng chạy [MAC_CHECKLIST.md](MAC_CHECKLIST.md); kết quả Mac `unknown`. |
+| 2. Codex Desktop và Claude Desktop | Claude Desktop `verified`; Codex Desktop `FAIL` (0 sự kiện) | Claude Desktop (tab Code): listener nhận 20 sự kiện đã chuẩn hóa. Codex Desktop nhận diện và bật 10 hook project, tác vụ hoàn tất, nhưng 0 sự kiện qua nhiều lần thử; listener đã được đối chứng bằng replay. Giả thuyết `TMPDIR` thiếu trong môi trường hook: bản sửa `confstr` và hook chẩn đoán **chưa kiểm**. |
 | 3. Replay qua socket → overlay | `verified` | Replay tổng hợp có `working`; replay headless thật của Codex và Claude có chuỗi riêng bên dưới. Replay không phải live end-to-end. |
 | 3. Duyệt, lỗi, ngắt | `verified` cho các tín hiệu đã thu | Cả hai CLI có `approval.requested`; `waiting` hiện trong replay tổng hợp. Claude có `tool.failed` thật, `error` hiện khi replay; `turn.failed` `untested`. Codex có `turn.interrupted` thật; pose `interrupted` không được xác nhận trong phép thử màn hình (`untested`). Kết quả duyệt trực tiếp không quan sát được; Không thấy sự kiện từ hook Claude đã đăng ký khi từ chối trong hộp thoại thủ công. |
 | 4. Companion tắt/socket vắng, hook trung tính và latency | `verified` | Payload hợp lệ: exit 0, stdout rỗng khi socket vắng/stale. Đầu ghi stdin không đóng: hook vẫn tự thoát. Wall time và ngân sách socket tách riêng bên dưới. |
 | 4. Phiên live của cả hai provider khi chủ động đóng companion | `verified` trên Linux, cả binary trước và sau sửa R1 | Controller chạy CLI thật, companion tắt, socket mặc định stale, project đã trust, quyền sẵn có, không thêm cờ. Claude Code 2.1.333 và Codex CLI 0.172.0 đều hoàn thành đọc/giải thích hàm, exit 0. Lần cuối dùng binary sau vòng sửa R1 thứ hai (đã đối chiếu `cmp`): mọi hook U2AC của Claude kết thúc status 0 (12–295 ms), mọi hook Codex `Completed`, 0 hook lỗi. Đối chứng ngay trước đó: listener ở socket mặc định nhận 5/5 sự kiện, file capture mode 600. |
 | 5. Năm ADR kèm lựa chọn và rủi ro | `verified` có bản nháp, quyết định `proposed` | [Framework](../adr/ADR-001-framework.md), [sự kiện](../adr/ADR-002-event-interfaces.md), [reducer](../adr/ADR-003-authoritative-reducer.md), [cài hook](../adr/ADR-004-hook-installation.md), [pack](../adr/ADR-005-character-format.md). |
-| 6. Review độc lập và duyệt người dùng | R1 `REQUEST_CHANGES` → đã sửa; duyệt G0 `unknown` | R1 (openai-codex/gpt-6.2-astra, độc lập với người viết) review toàn nhánh: 2 Critical, 9 Important, 5 Minor. Vòng sửa 1 + re-review của R1: 11 đã xử lý, 5 một phần, 4 Important mới. Controller sửa trực tiếp phần còn lại (ranh giới thư mục/endpoint, `host_id` = `local`, hook fail-open khi không tạo được thread, timeout đọc của listener, bước trust Codex, biến zsh trong checklist); 47 test và `linux-check` 9/9 sau sửa. Không có re-review thứ hai; R1 không phải duyệt G0. |
+| 6. Review độc lập và duyệt người dùng | R1 `REQUEST_CHANGES` → đã sửa; duyệt G0 chưa thể trình (2.2 FAIL) | R1 (openai-codex/gpt-6.2-astra, độc lập với người viết) review toàn nhánh: 2 Critical, 9 Important, 5 Minor. Vòng sửa 1 + re-review của R1: 11 đã xử lý, 5 một phần, 4 Important mới. Controller sửa trực tiếp phần còn lại (ranh giới thư mục/endpoint, `host_id` = `local`, hook fail-open khi không tạo được thread, timeout đọc của listener, bước trust Codex, biến zsh trong checklist); 47 test và `linux-check` 9/9 sau sửa. Không có re-review thứ hai; R1 không phải duyệt G0. Hai bản sửa sau lượt Mac (kéo thả, socket macOS) cũng chưa được review độc lập. |
 
 ## Linux — overlay và replay
 
@@ -29,7 +29,7 @@ Báo cáo sau vòng sửa R1, 2026-12-02. `verified` = có bằng chứng cho ph
 | 2 | 0 / 9 PASS | `0/0 → 1/0 → 1/1 → 2/1` | 132 px / AE=0 / 640×640 |
 | 3 | 0 / 9 PASS | `0/0 → 1/0 → 1/1 → 2/1` | 132 px / AE=0 / 640×640 |
 
-Cả ba lượt: focus không đổi khi replay, cửa sổ gốc 320×320. HiDPI R1 đo kích thước vật lý; độ sắc nét chưa xem lại bằng mắt. Tọa độ tray cố định theo GNOME 1920×1080; không tổng quát hóa sang cấu hình khác. Log tổng hợp cục bộ: `/tmp/u2ac-p0/r1-linux-final.log`. Khi chỉnh phép đo, ba lượt dùng cửa sổ thử không qua WM đều exit 1 (một lượt sai stacking, hai lượt không có cửa sổ active); ba lượt với cửa sổ qua WM nhưng quá nhỏ đều exit 1 vì nền thử không phủ vùng capture. Sau khi cho WM bố trí nền thử phủ vùng crop, chạy đủ ba lượt trên cùng bản script cuối, không chọn lượt xanh. Hai bản log chỉnh phép đo cục bộ: `r1-linux-runs.log`, `r1-linux-managed.log`. Trước R1, controller cũng ghi nhận một lượt mất click đầu.
+Cả ba lượt: focus không đổi khi replay, cửa sổ gốc 320×320. HiDPI R1 đo kích thước vật lý; độ sắc nét chưa xem lại bằng mắt. Tọa độ tray cố định theo GNOME 1920×1080; không tổng quát hóa sang cấu hình khác. Log tổng hợp cục bộ: `/tmp/u2ac-p0/r1-linux-final.log`. Khi chỉnh phép đo, ba lượt dùng cửa sổ thử không qua WM đều exit 1 (một lượt sai stacking, hai lượt không có cửa sổ active); ba lượt với cửa sổ qua WM nhưng quá nhỏ đều exit 1 vì nền thử không phủ vùng capture. Sau khi cho WM bố trí nền thử phủ vùng crop, chạy đủ ba lượt trên cùng bản script cuối, không chọn lượt xanh. Hai bản log chỉnh phép đo cục bộ: `r1-linux-runs.log`, `r1-linux-managed.log`. Trước R1, controller cũng ghi nhận một lượt mất click đầu. Ngày 2026-12-03, controller chạy 3 lượt ở bản có sửa Mac và 3 lượt ở bản R1 cũ trên cùng desktop: 3/6 lượt có `8 Focus: FAIL` (cửa sổ active bị đổi) đồng thời `4 Click-through: FAIL` (cửa sổ dưới `0→0`); các phép còn lại PASS. Desktop `:0` đang được dùng chung với tác vụ khác, nên chưa loại được nhiễu môi trường; nguyên nhân `unknown`.
 
 - Tổng hợp (cả ba lượt): `idle → processing → reading → processing → coding → terminal → processing → waiting → processing → working → completed → idle`. Event tổng hợp `tool.started` với category `other` kiểm pose `working`.
 - Codex headless thật (cả ba lượt, fixture không đổi): `idle → processing → terminal → processing → coding → processing → terminal → processing → completed → idle`.
@@ -55,18 +55,29 @@ Ngân sách **connect + write** vẫn 100 ms (giới hạn trong code, không ph
 
 ## macOS — từng nhóm của checklist
 
-Mọi kết quả runtime dưới đây `unknown` — **chờ người dùng chạy [MAC_CHECKLIST.md](MAC_CHECKLIST.md)**. Codex Desktop và Claude Desktop vẫn `untested`.
+Nguồn: thư mục kết quả người dùng gửi ngày 2026-12-03 (checklist đã điền, `overlay.log`, các file sự kiện đã chuẩn hóa, ảnh Settings > Hooks). Thư mục này nằm ngoài Git vì có ảnh màn hình. Máy: macOS 15.7.7, Apple M1, màn hình Retina tích hợp và một màn hình ngoài LG WQHD. Build chạy được dù runner CI là macOS 26.7.2.
 
-| Mục | Trạng thái |
+| Mục | Kết quả |
 |---|---|
-| 0–1. Phiên bản macOS, chip/màn hình thực tế, giải nén và mở app | `unknown` |
-| 2.1–2.5. Transparency/alpha, kéo, click-through, khôi phục menu bar, Retina | `unknown` |
-| 3.1–3.5. Focus, màn hình thứ hai, Spaces, fullscreen, ẩn/hiện và thoát | `unknown` |
-| 4. Replay, log STATE, pose không nháy | `unknown` |
-| 5. Fail-open, exit/output và thời gian | `unknown` |
-| 6. CLI, phiên bản provider và số sự kiện | `unknown` |
-| 7. Desktop: listener mặc định, hook Codex/Claude, từ chối quyền | `unknown` (hai app `untested`) |
-| 8. Log/ảnh người dùng gửi lại | `unknown` |
+| 0–1. Thông tin máy, giải nén và mở app | PASS: gỡ quarantine, mở app với socket mặc định, log bắt đầu `STATE idle`. |
+| 2.1 Trong suốt | PASS theo phản hồi người dùng; không có ảnh overlay. |
+| **2.2 Kéo thả** | **FAIL ở lần mở đầu.** Chỉ kéo được sau khi chọn Reload trong WebView. |
+| 2.3–2.4 Click-through và khôi phục qua menu bar | PASS theo phản hồi người dùng. |
+| 2.5 Retina | PASS theo phản hồi người dùng. |
+| 3.1–3.5 Focus, màn hình thứ hai, Spaces, fullscreen, ẩn/hiện/thoát | `untested`. |
+| 4. Replay | Chuỗi `STATE` khớp Linux: `idle → processing → reading → processing → coding → terminal → processing → waiting → processing → working → completed → idle`. Người dùng xác nhận pose đổi; việc nháy trắng chưa ghi riêng. |
+| 5. Fail-open | PASS: exit 0, stdout 0 byte, real 0,10 s. |
+| 6. CLI | Claude Code 2.1.326: exit 0, 6 sự kiện. Codex CLI 0.173.0: sau khi duyệt riêng 10 hook U2AC, exit 0, 6 sự kiện (có `session.ended`, khác phiên Codex TUI qua daemon trên Linux). |
+| 7.2 Codex Desktop | **FAIL: 0 sự kiện.** Hook project được nhận diện và bật; tác vụ hoàn tất; listener đối chứng bằng replay nhận 12 dòng. |
+| 7.3 Claude Desktop (tab Code) | PASS: 20 sự kiện, gồm đọc, sửa code và `subagent.ended`. 8 `tool.started` nhưng 6 `tool.completed`: app báo một số thao tác bị hook khác của người dùng chặn, giống nhiễu đã thấy trên Linux. |
+| 7.4 Từ chối quyền | `untested`: chưa gặp yêu cầu quyền thật. |
+
+Kiểm dữ liệu (controller): bốn file sự kiện có tổng 44 dòng, đều `host_id` = `local`, chỉ có các khóa của schema v1; không khớp mẫu đường dẫn, prompt hay `tool_input`.
+
+### Bản sửa ứng viên, chưa kiểm trên Mac
+
+- **Kéo thả (2.2).** Giả thuyết: overlay đặt `focus: false` nên cửa sổ không bao giờ được kích hoạt. Khi đó macOS dùng cú bấm đầu để kích hoạt cửa sổ thay vì chuyển cho WebView, nên không có `pointerdown`/`pointermove` để gọi `start_dragging`. Reload làm cửa sổ được kích hoạt. Sửa: bật `acceptFirstMouse` (tùy chọn Tauri cho đúng trường hợp này) và ghi `DRAG focused=… result=…` vào log. Đây là giả thuyết; cần mục 9.1 của checklist để xác nhận.
+- **Codex Desktop (7.2).** Giả thuyết: hook do Codex Desktop chạy không có `TMPDIR`, nên `u2ac-hook` dùng đường dẫn dự phòng `/tmp/u2ac-<uid>/` rồi im lặng bỏ qua. Bài học trên Linux (Codex TUI qua daemon) cũng là môi trường hook khác terminal. Sửa: macOS lấy thư mục tạm theo user bằng `confstr(_CS_DARWIN_USER_TEMP_DIR)`, không phụ thuộc biến môi trường. Có test macOS: xóa `TMPDIR` vẫn ra cùng đường dẫn. Mục 9.2 thêm hook chẩn đoán để biết hook có chạy và môi trường có `TMPDIR` hay không.
 
 `verified`: [Workflow](../../.github/workflows/spike-macos.yml) chuyển từ `macos-14` đã nghỉ sang `macos-latest` sau lượt đầu không chạy được; lượt thứ hai fail ở test tính năng ghi stdin cũ (tính năng đã bị xóa sau R1). Lượt thứ ba thành công trên runner macOS 26.7.2 arm64: test protocol + bridge đạt, build `.app` arm64 chưa ký (binary `u2ac-overlay`) và các binary bridge Mach-O arm64; artefact `u2ac-spike-macos-arm64` đã tải về và kiểm nội dung. Build trước R1 không chứng minh build CI của bản sửa R1 hoặc runtime overlay trên Mac. `unknown`: cấu hình spike dùng `macOSPrivateApi`, không có bằng chứng ký/notarize hay phân phối App Store.
 
@@ -77,4 +88,4 @@ Mọi kết quả runtime dưới đây `unknown` — **chờ người dùng ch�
 - `verified`: Log CI cục bộ tại `/tmp/u2ac-p0/ci-watch.log` và `ci-watch2.log`; bằng chứng thời gian hook dùng `latency.txt` từ ledger. Bản sửa R1 không ghi stdin thô; không đưa ảnh thử vào Git.
 - `verified`: Overlay panic ở setup với thư mục socket không phải 0700. `proposed`: báo lỗi rõ ràng thay vì panic, bổ sung stale timeout cho Codex daemon và sửa phép thử khôi phục phụ thuộc timing/tọa độ; xem [backlog và rủi ro](../../TASKS.md).
 
-- Còn mở: duyệt G0, chạy CI Mac với bản sửa R1 và kiểm runtime/Retina/menu bar trên Mac thật, thử hook Desktop, Wayland, quan sát pose ngắt trên màn hình và các hạng mục P1 (stale, tương quan đầy đủ, tray/stacking, lỗi socket dễ hiểu).
+- Còn mở: kiểm lại 2.2 kéo thả và Codex Desktop trên Mac (mục 9 checklist), từ chối quyền, mục 3 trên Mac, độ ổn định `linux-check`, duyệt G0, Wayland, quan sát pose ngắt trên màn hình và các hạng mục P1 (stale, tương quan đầy đủ, tray/stacking, lỗi socket dễ hiểu).

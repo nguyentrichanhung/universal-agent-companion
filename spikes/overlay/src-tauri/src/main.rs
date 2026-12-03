@@ -81,7 +81,14 @@ fn report_click(clicks: tauri::State<'_, AtomicU64>) {
 
 #[tauri::command]
 fn start_drag(window: WebviewWindow) -> Result<(), String> {
-    window.start_dragging().map_err(|err| err.to_string())
+    // Diagnostic for the Mac drag finding: shows whether the press reached Rust and what tao returned.
+    let result = window.start_dragging().map_err(|err| err.to_string());
+    eprintln!(
+        "DRAG focused={} result={:?}",
+        window.is_focused().unwrap_or(false),
+        result
+    );
+    result
 }
 
 #[derive(Default)]

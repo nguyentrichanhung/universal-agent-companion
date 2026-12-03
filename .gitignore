@@ -42,3 +42,6 @@ dist/
 # U2AC: private character-pack material (public origin)
 /character-pack/reference/
 /character-pack/reports/generation-log.json
+
+# User-supplied Mac evidence (screenshots may contain private content)
+ket-qua-g0/

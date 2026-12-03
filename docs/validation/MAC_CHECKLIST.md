@@ -136,3 +136,52 @@ Tuỳ chọn, để xem nhân vật phản ứng trực tiếp: dừng listener 
 ## 8. Gửi lại
 
 - File này đã điền, `overlay.log`, `mac-cli.jsonl`, `mac-desktop.jsonl` (nếu có), và (nếu muốn) ảnh đã cắt sát vùng overlay ở mục 2.1, 2.3, 4. Xem lại ảnh, không gửi desktop, thông báo hoặc nội dung riêng tư.
+
+## 9. Kiểm lại sau lượt Mac đầu tiên (2026-12-03)
+
+Bản build này sửa hai điểm từ lượt đầu, nhưng **chưa được kiểm trên Mac**:
+- Kéo thả chỉ chạy sau Reload. Giả thuyết: cửa sổ overlay không bao giờ nhận focus, nên macOS dùng cú bấm đầu để kích hoạt cửa sổ thay vì chuyển nó cho WebView. Bản build bật `acceptFirstMouse` và ghi dòng `DRAG ...` vào `overlay.log` mỗi lần bắt đầu kéo.
+- Codex Desktop không gửi sự kiện. Giả thuyết: hook của app chạy với môi trường không có `TMPDIR`, nên hook tìm socket ở đường dẫn khác rồi im lặng bỏ qua. Bản build lấy thư mục tạm theo user từ hệ điều hành (`confstr`), không còn phụ thuộc `TMPDIR`.
+
+### 9.1 Kéo thả ngay sau khi mở (không Reload)
+
+Thoát mọi overlay/listener cũ, rồi chạy lại khối lệnh của mục 1 với bản build mới. **Không bấm Reload, không click chuột phải.** Kéo nhân vật ngay lập tức.
+
+```bash
+grep DRAG ~/u2ac-spike/overlay.log
+```
+
+- Kéo được ngay lần đầu, không Reload: ______
+- Các dòng `DRAG` (dán vào đây): ______
+- Click-through bật/tắt qua menu bar sau đó vẫn đúng (2.3, 2.4): ______
+
+### 9.2 Codex Desktop, có ghi chẩn đoán
+
+Dùng lại project thử `$scratch` của mục 6 (đã trust). Bọc hook bằng một script chẩn đoán chỉ ghi giờ, `TMPDIR` và việc socket có tồn tại hay không. Script không ghi nội dung prompt hay payload.
+
+```bash
+cd "$scratch"
+cat > u2ac-diag.sh <<'SH'
+#!/bin/sh
+d=$(getconf DARWIN_USER_TEMP_DIR)
+printf '%s TMPDIR=%s sock=%s\n' "$(date +%T)" "${TMPDIR:-unset}" "$([ -S "${d}u2ac/ingress.sock" ] && echo yes || echo no)" >> "$HOME/u2ac-diag.txt"
+exec ~/u2ac-spike/bin/u2ac-hook "$@"
+SH
+chmod +x u2ac-diag.sh
+sed -i '' "s#[^\"]*/u2ac-hook --provider codex#$scratch/u2ac-diag.sh --provider codex#" .codex/hooks.json
+grep -c u2ac-diag.sh .codex/hooks.json
+unset U2AC_SOCKET
+~/u2ac-spike/bin/u2ac-listen "$results/mac-desktop-2.jsonl" &
+```
+
+Hook đã đổi, nên Codex Desktop sẽ yêu cầu duyệt lại: vào Settings > Hooks và duyệt **chỉ các hook của project này**. Gửi một prompt trong Codex Desktop ở project `$scratch`, chờ xong, rồi:
+
+```bash
+kill %1
+cat "$HOME/u2ac-diag.txt"
+grep -c '"provider":"codex"' "$results/mac-desktop-2.jsonl"
+```
+
+- `u2ac-diag.txt` có dòng nào không (có = hook đã chạy): ______ ; `TMPDIR=` ghi gì: ______
+- Số sự kiện `codex` thu được: ______
+- Gửi `u2ac-diag.txt` và `mac-desktop-2.jsonl`. Sau khi kiểm xong, xoá `$HOME/u2ac-diag.txt`.
