@@ -66,8 +66,14 @@ case "$*" in
         rm -f "$state" ;;
     'plugin marketplace remove u2ac-local')
         if [ "$mode" = marketplace-remove-fail ]; then exit 42; fi
+        if [ "$provider" = claude ] && [ ! -f "$market" ]; then
+            printf "Marketplace 'u2ac-local' not found\n" >&2
+            exit 1
+        fi
         rm -f "$market"
-        if [ "$provider" = claude ]; then
+        if [ "$mode" = marketplace-remove-bad-config ]; then
+            printf '%s\n' '[invalid' > "$CODEX_HOME/config.toml"
+        elif [ "$provider" = claude ]; then
             printf '{}\n' > "$claude_config/plugins/known_marketplaces.json"
         else
             printf '# codex changed this file\n' > "$CODEX_HOME/config.toml"

@@ -207,12 +207,22 @@ fn remove_owned(
     {
         return;
     }
-    if registration && marketplace_owned(provider, dest, report) == Ok(true) {
-        remove_step(
+    if registration
+        && marketplace_owned(provider, dest, report) == Ok(true)
+        && remove_step(
             provider,
             report,
             "gỡ nguồn plugin cục bộ",
             provider.remove_marketplace_args(),
+        )
+        && !matches!(provider.marketplace(dest), Ok(Marketplace::Absent))
+    {
+        fail(
+            report,
+            format!(
+                "{}: chưa xác nhận đã gỡ đăng ký u2ac-local.",
+                provider.label()
+            ),
         );
     }
 }
@@ -240,6 +250,15 @@ fn rollback(
             add_attempted,
         );
     }
+    report_config_changes(label, report, files, before);
+}
+
+fn report_config_changes(
+    label: &str,
+    report: &mut Report,
+    files: &[PathBuf],
+    before: &[fingerprint::Fingerprint],
+) {
     match fingerprint::try_take(files) {
         Ok(after) => {
             let changed = fingerprint::changed(before, &after);
@@ -258,7 +277,7 @@ fn rollback(
         }
         Err(_) => note(
             report,
-            format!("{label}: không thể so sánh tệp cấu hình sau khi gỡ."),
+            format!("{label}: không thể so sánh dấu vân tay tệp cấu hình."),
         ),
     }
 }
@@ -361,6 +380,7 @@ pub fn install(opts: Options) -> Report {
                             continue;
                         }
                         if !require_owned(provider, Path::new(&dest), &mut report) {
+                            report_config_changes(label, &mut report, &files, &before);
                             refresh.push((index, None));
                             continue;
                         }

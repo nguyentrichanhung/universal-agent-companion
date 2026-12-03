@@ -983,11 +983,72 @@ fn fx1_does_not_install_from_foreign_source_after_reported_add_success() {
             .env(mode, "add-foreign-success")
             .output()
             .unwrap();
-        assert!(expect(&out, 1).contains("giữ nguyên"));
+        let text = expect(&out, 1);
+        assert!(text.contains("giữ nguyên"));
+        assert!(
+            text.contains(&format!(
+                "tệp cấu hình đã thay đổi: {}",
+                f.registry(provider).display()
+            )),
+            "{text}"
+        );
+        assert!(!f
+            .argv()
+            .iter()
+            .any(|cmd| cmd.contains(" remove ") || cmd.contains(" uninstall ")));
         assert!(!f.home().join(format!("{provider}-version")).exists());
         assert_eq!(
             fs::read_to_string(f.home().join(format!("{provider}-marketplace"))).unwrap(),
             format!("{}/other market\n", f.home().display())
         );
     }
+}
+
+#[test]
+fn fx1_uninstall_keeps_source_if_claude_settings_still_declare_it() {
+    for registered in [true, false] {
+        let f = Fake::new(&["claude", "codex"]);
+        f.run(INSTALL, 0);
+        let marketplace = f.0.marketplace();
+        let settings = f.home().join(".claude/settings.json");
+        let config = serde_json::json!({"extraKnownMarketplaces": {"u2ac-local": {
+            "source": {"source": "directory", "path": marketplace}
+        }}})
+        .to_string();
+        fs::write(&settings, &config).unwrap();
+        if !registered {
+            fs::remove_file(f.registry("claude")).unwrap();
+            fs::remove_file(f.home().join("claude-marketplace")).unwrap();
+        }
+        let text = f.run(UNINSTALL, 1);
+        assert!(text.contains("Giữ lại thư mục nguồn plugin cục bộ"));
+        assert_eq!(fs::read_to_string(&settings).unwrap(), config);
+        assert!(marketplace.join("plugins/u2ac/bin/u2ac-hook").is_file());
+        assert!(!f.home().join("claude-marketplace").exists());
+        assert!(!f.home().join("codex-marketplace").exists());
+        assert!(!f.home().join("codex-version").exists());
+
+        // Once the declaration is gone a retry can clean up the shared source.
+        fs::write(&settings, "{}").unwrap();
+        f.run(UNINSTALL, 0);
+        assert!(!marketplace.exists());
+    }
+}
+
+#[test]
+fn fx1_uninstall_keeps_source_if_post_remove_config_is_unreadable() {
+    let f = Fake::new(&["codex"]);
+    f.run(INSTALL, 0);
+    let out = f
+        .cmd(UNINSTALL)
+        .env("FAKE_CODEX_MODE", "marketplace-remove-bad-config")
+        .output()
+        .unwrap();
+    assert!(expect(&out, 1).contains("Giữ lại thư mục nguồn plugin cục bộ"));
+    assert!(f
+        .0
+        .marketplace()
+        .join("plugins/u2ac/bin/u2ac-hook")
+        .is_file());
+    assert!(!f.home().join("codex-marketplace").exists());
 }
