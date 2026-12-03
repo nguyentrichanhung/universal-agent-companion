@@ -1,6 +1,6 @@
 use serde_json::{json, Value};
 use std::{fs, path::PathBuf};
-use u2ac_companion_core::{Connection, Core};
+use u2ac_companion_core::Core;
 use u2ac_event_protocol::event::{
     validate, AgentEvent, EventKind as E, Payload, Provider, ToolCategory as T,
 };
@@ -24,7 +24,9 @@ fn ev(n: u64, kind: E, tool: Option<u64>, category: Option<T>) -> AgentEvent {
         },
     }
 }
-fn scenarios() -> Vec<(&'static str, Vec<(u64, Option<AgentEvent>)>)> {
+type EventScenario = (&'static str, Vec<(u64, Option<AgentEvent>)>);
+
+fn scenarios() -> Vec<EventScenario> {
     let mut out = Vec::new();
     for (name, path) in [
         ("real-claude-headless", "claude/headless-linux.jsonl"),
@@ -151,15 +153,20 @@ fn scenarios() -> Vec<(&'static str, Vec<(u64, Option<AgentEvent>)>)> {
             (4000, Some(codex_end)),
         ],
     ));
-    out.push((
-        "disconnect",
-        vec![
-            (0, e(90, E::TurnStarted, None, None)),
-            (1000, None),
-            (2000, None),
-        ],
-    ));
     out
+}
+
+fn update_requested(value: Option<&std::ffi::OsStr>) -> bool {
+    value == Some(std::ffi::OsStr::new("1"))
+}
+
+#[test]
+fn update_requires_exactly_one() {
+    use std::ffi::OsStr;
+    for value in [None, Some("0"), Some(""), Some("01"), Some("true")] {
+        assert!(!update_requested(value.map(OsStr::new)));
+    }
+    assert!(update_requested(Some(OsStr::new("1"))));
 }
 
 #[test]
@@ -169,30 +176,48 @@ fn golden_files_match() {
     )
     .unwrap();
     let validator = jsonschema::validator_for(&schema).unwrap();
-    for (name, lines) in scenarios() {
+    let mut cases: Vec<_> = scenarios()
+        .into_iter()
+        .map(|(name, lines)| {
+            (
+                name,
+                lines
+                    .into_iter()
+                    .map(|(at, event)| (at, json!({"event": event})))
+                    .collect::<Vec<_>>(),
+            )
+        })
+        .collect();
+    cases.push((
+        "disconnect",
+        vec![
+            (0, json!({"event": ev(90, E::TurnStarted, None, None)})),
+            (1000, json!({"control": {"connection": "disconnected"}})),
+            (1500, json!({"event": null})),
+            (2000, json!({"control": {"connection": "listening"}})),
+        ],
+    ));
+    for (name, lines) in cases {
         let mut core = Core::new(0);
         let mut output = String::new();
-        for (at, event) in lines {
-            if name == "disconnect" && at == 1000 {
-                core.set_connection(Connection::Disconnected);
-            }
-            if name == "disconnect" && at == 2000 {
-                core.set_connection(Connection::Listening);
-            }
-            if let Some(ref ev) = event {
-                validate(ev).unwrap();
-                core.apply(ev, at);
+        for (at, input) in lines {
+            if let Some(control) = input.get("control") {
+                core.set_connection(serde_json::from_value(control["connection"].clone()).unwrap());
+            } else if !input["event"].is_null() {
+                let ev: AgentEvent = serde_json::from_value(input["event"].clone()).unwrap();
+                validate(&ev).unwrap();
+                core.apply(&ev, at);
             }
             let snapshot = serde_json::to_value(core.observe(at)).unwrap();
             assert!(validator.is_valid(&snapshot), "{name}: {snapshot}");
-            output.push_str(
-                &serde_json::to_string(&json!({"at_ms":at,"event":event,"expect":snapshot}))
-                    .unwrap(),
-            );
+            let mut row = input;
+            row["at_ms"] = json!(at);
+            row["expect"] = snapshot;
+            output.push_str(&serde_json::to_string(&row).unwrap());
             output.push('\n');
         }
         let path = root().join("fixtures/golden").join(format!("{name}.jsonl"));
-        if std::env::var_os("UPDATE_GOLDEN").is_some() {
+        if update_requested(std::env::var_os("UPDATE_GOLDEN").as_deref()) {
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(path, output).unwrap();
         } else {
@@ -207,10 +232,14 @@ fn golden_files_match() {
 }
 #[test]
 fn golden_has_no_identifiers() {
-    if std::env::var_os("UPDATE_GOLDEN").is_some() {
+    if update_requested(std::env::var_os("UPDATE_GOLDEN").as_deref()) {
         return;
     }
-    for (name, _) in scenarios() {
+    for name in scenarios()
+        .into_iter()
+        .map(|(name, _)| name)
+        .chain(["disconnect"])
+    {
         let path = root().join("fixtures/golden").join(format!("{name}.jsonl"));
         for line in fs::read_to_string(path).unwrap().lines() {
             let value: Value = serde_json::from_str(line).unwrap();
@@ -220,4 +249,31 @@ fn golden_has_no_identifiers() {
             }
         }
     }
+}
+
+#[test]
+fn golden_disconnect_has_explicit_controls_and_replays() {
+    if update_requested(std::env::var_os("UPDATE_GOLDEN").as_deref()) {
+        return;
+    }
+    let contents = fs::read_to_string(root().join("fixtures/golden/disconnect.jsonl")).unwrap();
+    let mut core = Core::new(0);
+    let mut controls = 0;
+    for line in contents.lines() {
+        let row: Value = serde_json::from_str(line).unwrap();
+        let at = row["at_ms"].as_u64().unwrap();
+        if let Some(control) = row.get("control") {
+            assert!(row.get("event").is_none());
+            core.set_connection(serde_json::from_value(control["connection"].clone()).unwrap());
+            controls += 1;
+        } else if !row["event"].is_null() {
+            let event = serde_json::from_value(row["event"].clone()).unwrap();
+            core.apply(&event, at);
+        }
+        assert_eq!(
+            serde_json::to_value(core.observe(at)).unwrap(),
+            row["expect"]
+        );
+    }
+    assert_eq!(controls, 2);
 }
