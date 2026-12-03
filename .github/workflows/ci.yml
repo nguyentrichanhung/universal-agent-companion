@@ -5,13 +5,54 @@ on:
   pull_request:
 
 jobs:
-  rust:
+  linux:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev
+      - run: npm ci
+      - run: npm run build -w apps/desktop
       - run: cargo fmt --check
       - run: cargo clippy --workspace -- -D warnings
       - run: cargo test --workspace
+      - run: npm test
+      - run: npm run typecheck
+      - run: npx tauri build --no-bundle
+        working-directory: apps/desktop
+
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+      - run: npm run build -w apps/desktop
+      - run: cargo fmt --check
+      - run: cargo clippy --workspace -- -D warnings
+      - run: cargo test --workspace
+      - run: npm test
+      - run: npm run typecheck
+      - run: npx tauri build --bundles app
+        working-directory: apps/desktop
+      - run: cargo build --release -p u2ac-hook-bridge
+      - name: Chuẩn bị artefact
+        run: |
+          mkdir -p artifact/bin
+          ditto -c -k --keepParent target/release/bundle/macos/U2AC.app artifact/U2AC.app.zip
+          cp target/release/u2ac-{hook,replay,listen} artifact/bin/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: u2ac-companion-macos-arm64
+          path: artifact/
+          if-no-files-found: error

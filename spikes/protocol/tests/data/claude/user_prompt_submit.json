@@ -1,7 +1,0 @@
-{
-  "session_id": "raw-session",
-  "hook_event_name": "UserPromptSubmit",
-  "cwd": "/home/SECRET_PATH",
-  "transcript_path": "/home/SECRET_PATH",
-  "prompt": "SECRET_PROMPT"
-}
