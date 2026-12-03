@@ -1,6 +1,6 @@
 # ADR-004 — Cài và gỡ hook
 
-**Trạng thái: ACCEPTED** — người dùng duyệt baseline tại G0, 2026-12-03. Các ý `proposed` trong thân ADR là phạm vi P1 trở đi.
+**Trạng thái: ACCEPTED, một phần được thay thế bởi [ADR-006](ADR-006-plugin-user-scope.md)** — người dùng duyệt baseline tại G0, 2026-12-03. Các ý `proposed` trong thân ADR là phạm vi P1 trở đi.
 
 ## Bối cảnh
 

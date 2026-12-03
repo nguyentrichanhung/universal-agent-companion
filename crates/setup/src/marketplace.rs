@@ -51,7 +51,7 @@ fn secure(meta: &fs::Metadata, private: bool) -> io::Result<()> {
     }
     Ok(())
 }
-fn open_parent(path: &Path) -> io::Result<File> {
+fn open_parent(path: &Path, create: bool) -> io::Result<File> {
     let absolute = if path.is_absolute() {
         path.to_path_buf()
     } else {
@@ -73,7 +73,7 @@ fn open_parent(path: &Path) -> io::Result<File> {
         };
         let next = match open_dir_at(dir.as_raw_fd(), &n) {
             Ok(d) => d,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            Err(e) if create && e.kind() == io::ErrorKind::NotFound => {
                 mkdir_at(dir.as_raw_fd(), &n)?;
                 open_dir_at(dir.as_raw_fd(), &n)?
             }
@@ -137,9 +137,12 @@ fn child_dir(parent: &File, s: &str) -> io::Result<File> {
     }
     open_dir_at(parent.as_raw_fd(), &n)
 }
-fn remove_tree_at(parent: &File, n: &CStr) -> io::Result<()> {
-    let dir = open_dir_at(parent.as_raw_fd(), n)?;
-    let fd = cvt(unsafe { libc::dup(dir.as_raw_fd()) })?;
+// Enumerate the opened directory rather than resolving its path again.
+pub(crate) fn for_each_entry(
+    dir: &File,
+    mut visit: impl FnMut(&CStr) -> io::Result<()>,
+) -> io::Result<()> {
+    let fd = cvt(unsafe { libc::fcntl(dir.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 0) })?;
     let stream = unsafe { libc::fdopendir(fd) };
     if stream.is_null() {
         unsafe {
@@ -170,28 +173,36 @@ fn remove_tree_at(parent: &File, n: &CStr) -> io::Result<()> {
             if n.to_bytes() == b"." || n.to_bytes() == b".." {
                 continue;
             }
-            let mut st = std::mem::MaybeUninit::<libc::stat>::uninit();
-            cvt(unsafe {
-                libc::fstatat(
-                    dir.as_raw_fd(),
-                    n.as_ptr(),
-                    st.as_mut_ptr(),
-                    libc::AT_SYMLINK_NOFOLLOW,
-                )
-            })?;
-            let st = unsafe { st.assume_init() };
-            if st.st_mode & libc::S_IFMT == libc::S_IFDIR {
-                remove_tree_at(&dir, n)?;
-            } else {
-                cvt(unsafe { libc::unlinkat(dir.as_raw_fd(), n.as_ptr(), 0) })?;
-            }
+            visit(n)?;
         }
         Ok(())
     })();
     unsafe {
         libc::closedir(stream);
     }
-    result?;
+    result
+}
+
+fn remove_tree_at(parent: &File, n: &CStr) -> io::Result<()> {
+    let dir = open_dir_at(parent.as_raw_fd(), n)?;
+    for_each_entry(&dir, |n| {
+        let mut st = std::mem::MaybeUninit::<libc::stat>::uninit();
+        cvt(unsafe {
+            libc::fstatat(
+                dir.as_raw_fd(),
+                n.as_ptr(),
+                st.as_mut_ptr(),
+                libc::AT_SYMLINK_NOFOLLOW,
+            )
+        })?;
+        let st = unsafe { st.assume_init() };
+        if st.st_mode & libc::S_IFMT == libc::S_IFDIR {
+            remove_tree_at(&dir, n)?;
+        } else {
+            cvt(unsafe { libc::unlinkat(dir.as_raw_fd(), n.as_ptr(), 0) })?;
+        }
+        Ok(())
+    })?;
     cvt(unsafe { libc::unlinkat(parent.as_raw_fd(), n.as_ptr(), libc::AT_REMOVEDIR) })?;
     Ok(())
 }
@@ -231,7 +242,7 @@ pub fn build(template: &Path, hook_bin: &Path, dest: &Path, version: &str) -> io
         .file_name()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid destination"))?;
     let dest_name = name(base)?;
-    let parent = open_parent(dest.parent().unwrap_or(Path::new(".")))?;
+    let parent = open_parent(dest.parent().unwrap_or(Path::new(".")), true)?;
     let temp = loop {
         let n = name(OsStr::new(&format!(
             ".u2ac-build-{}-{}",
@@ -274,4 +285,19 @@ pub fn build(template: &Path, hook_bin: &Path, dest: &Path, version: &str) -> io
         let _ = remove_tree_at(&parent, &temp);
     }
     result
+}
+
+/// Remove a published marketplace without following symlinks or creating parents.
+pub(crate) fn remove(dest: &Path) -> io::Result<()> {
+    let base = dest.file_name().ok_or(io::ErrorKind::InvalidInput)?;
+    let result = (|| {
+        let parent = open_parent(dest.parent().unwrap_or(Path::new(".")), false)?;
+        let name = name(base)?;
+        secure(&open_dir_at(parent.as_raw_fd(), &name)?.metadata()?, true)?;
+        remove_tree_at(&parent, &name)
+    })();
+    match result {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        other => other,
+    }
 }
