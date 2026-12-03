@@ -19,6 +19,7 @@ case "$*" in
                 item=$(printf '{"pluginId":"u2ac@u2ac-local","version":"%s","installed":true,"enabled":true}' "$version")
             fi
         fi
+        if [ "$mode" = ambiguous ] && [ -f "$state" ]; then item=$FAKE_LIST_ENTRY; fi
         if [ "$provider" = claude ]; then printf '[%s]\n' "$item"
         else printf '{"installed":[%s],"available":[]}\n' "$item"; fi ;;
     'plugin marketplace add '*)

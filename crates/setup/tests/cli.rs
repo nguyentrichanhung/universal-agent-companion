@@ -655,3 +655,56 @@ fn relocated_binary_refuses_to_install_without_packaged_template() {
     assert!(!f.0.marketplace().exists());
     assert_eq!(f.argv(), ["claude --version", "claude plugin list --json"]);
 }
+
+#[test]
+fn install_preserves_mutations_when_refresh_has_ambiguous_plugin_ids() {
+    for (provider, mode, entry) in [
+        ("codex", "FAKE_CODEX_MODE", r#"{"version":"0.1.0"}"#),
+        ("codex", "FAKE_CODEX_MODE", r#"{"pluginId":42}"#),
+        ("claude", "FAKE_CLAUDE_MODE", r#"{"id":""}"#),
+        ("claude", "FAKE_CLAUDE_MODE", r#"{"id":"unqualified"}"#),
+    ] {
+        let f = Fake::new(&[provider]);
+        let out = f
+            .cmd(INSTALL)
+            .env(mode, "ambiguous")
+            .env("FAKE_LIST_ENTRY", entry)
+            .output()
+            .unwrap();
+        assert!(expect(&out, 1).contains("không xác minh được phiên bản plugin U2AC"));
+        assert!(f.home().join(format!("{provider}-version")).is_file());
+        assert!(f.home().join(format!("{provider}-marketplace")).is_file());
+        assert!(!f
+            .argv()
+            .iter()
+            .any(|cmd| cmd.contains(" remove ") || cmd.contains(" uninstall ")));
+    }
+}
+
+#[test]
+fn status_json_preserves_the_report_with_non_utf8_config_paths() {
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+    let f = Fake::new(&["claude", "codex"]);
+    let dir = f.project().join(".claude");
+    fs::create_dir(&dir).unwrap();
+    let duplicate = dir.join(OsStr::from_bytes(b"settings.duplicate-\xff.json"));
+    let unchecked = dir.join(OsStr::from_bytes(b"settings.broken-\xfe.json"));
+    fs::write(
+        &duplicate,
+        r#"{"hooks":{"Stop":[{"command":"/opt/u2ac-hook"}]}}"#,
+    )
+    .unwrap();
+    fs::write(&unchecked, "not JSON").unwrap();
+    let report: Value = serde_json::from_str(&f.run(&["status", "--json"], 0)).unwrap();
+    assert_eq!(report["companion"]["socket"], "absent");
+    assert_eq!(report["providers"]["claude"]["cli_version"], "9.8.7");
+    assert_eq!(report["providers"]["codex"]["cli_version"], "9.8.7");
+    assert_eq!(
+        report["providers"]["claude"]["duplicate_registrations"],
+        serde_json::json!([duplicate.to_string_lossy()])
+    );
+    assert_eq!(
+        report["providers"]["claude"]["unchecked_config_files"],
+        serde_json::json!([unchecked.to_string_lossy()])
+    );
+}

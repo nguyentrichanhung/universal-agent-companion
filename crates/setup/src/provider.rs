@@ -147,6 +147,14 @@ impl Provider {
             Self::Codex => (&json["installed"], "pluginId"),
         };
         let items = items.as_array().ok_or(CommandError::InvalidList)?;
+        // An unrecognizable entry might be U2AC. Do not turn it into a
+        // confirmed absence: install uses that result to decide on rollback.
+        if items
+            .iter()
+            .any(|item| !item[id].as_str().is_some_and(qualified_plugin_id))
+        {
+            return Err(CommandError::InvalidList);
+        }
         Ok(items
             .iter()
             .find(|item| {
@@ -176,6 +184,14 @@ impl Provider {
                 }
             }))
     }
+}
+
+fn qualified_plugin_id(id: &str) -> bool {
+    id.rsplit_once('@').is_some_and(|(name, marketplace)| {
+        !name.is_empty()
+            && !marketplace.is_empty()
+            && !id.chars().any(|c| c.is_whitespace() || c.is_control())
+    })
 }
 
 fn version_token(s: &str) -> bool {

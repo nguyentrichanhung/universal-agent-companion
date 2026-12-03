@@ -2,7 +2,7 @@ use crate::{
     fingerprint, marketplace, paths,
     provider::{self, Plugin, Probe, Provider, PLUGIN_ID},
 };
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, Serializer};
 use serde_json::Value;
 use socket2::{Domain, SockAddr, Socket, Type};
 use std::{
@@ -39,9 +39,20 @@ pub struct ProviderStatus {
     pub plugin: Option<PluginStatus>,
     pub error: Option<String>,
     pub approval: Option<ApprovalStatus>,
+    #[serde(serialize_with = "serialize_display_paths")]
     pub duplicate_registrations: Vec<PathBuf>,
+    #[serde(serialize_with = "serialize_display_paths")]
     pub unchecked_config_files: Vec<PathBuf>,
     pub activity: Option<Activity>,
+}
+
+// JSON paths are display strings, not filesystem identities. Non-UTF-8 bytes
+// use the Unicode replacement character; native paths are kept for I/O.
+fn serialize_display_paths<S: Serializer>(
+    paths: &[PathBuf],
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.collect_seq(paths.iter().map(|path| path.to_string_lossy()))
 }
 
 #[derive(Debug, Serialize)]
