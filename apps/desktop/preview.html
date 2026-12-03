@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="vi">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Xem trước nhân vật</title>
+    <script type="module" src="/src/preview.ts"></script>
+  </head>
+  <body class="preview">
+    <header>
+      <h1>Xem trước nhân vật</h1>
+      <p id="pack"></p>
+      <ul id="warnings" hidden></ul>
+      <div class="controls">
+        <button id="demo" type="button">Phát kịch bản mẫu</button>
+        <label><input type="checkbox" id="motion" disabled> Giảm chuyển động</label>
+      </div>
+      <p id="preview-status" role="status" hidden></p>
+    </header>
+    <main id="poses" aria-label="Trạng thái của nhân vật"></main>
+  </body>
+</html>

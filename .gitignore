@@ -40,8 +40,8 @@ dist/
 /MIGRATION_BRIEF.md
 
 # U2AC: private character-pack material (public origin)
-/character-pack/reference/
-/character-pack/reports/generation-log.json
+/character-pack/
+/.pi/
 
 # User-supplied Mac evidence (screenshots may contain private content)
 ket-qua-g0/

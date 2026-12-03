@@ -1,0 +1,54 @@
+import { expect, it, vi } from 'vitest';
+import type { UiSnapshot } from '@u2ac/character-engine';
+import view from '../../../fixtures/golden/pack-view.test-pack.json';
+import { invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
+
+vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
+vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn() }));
+
+it('retires the previous pose and shows the error badge when decoding fails', async () => {
+  const broken = 'broken.png';
+  class ImageStub {
+    src = '';
+    hidden = true;
+    getAttribute() { return this.src; }
+    async decode() { if (this.src === broken) throw new Error('decode failed'); }
+  }
+  const layers = [new ImageStub(), new ImageStub()];
+  const badge = { hidden: true, dataset: {}, setAttribute() {} };
+  const status = { hidden: true };
+  vi.stubGlobal('Image', ImageStub);
+  vi.stubGlobal('document', {
+    querySelectorAll: () => layers,
+    querySelector: (id: string) => id === '#badge' ? badge : id === '#overlay-status' ? status : {},
+    addEventListener() {},
+    documentElement: { classList: { toggle() {} } },
+  });
+  const previous: UiSnapshot = {
+    schema_version: '1.0', state: 'completed', seq: 1, active_sessions: 0, pending_approvals: 0,
+    connection: 'listening', source: 'live', transient_until_ms: null,
+  };
+  let update!: (event: { payload: UiSnapshot }) => void;
+  vi.mocked(listen).mockImplementation(async (name, handler) => {
+    if (name === 'u2ac://snapshot') update = handler as typeof update;
+    return () => {};
+  });
+  vi.mocked(invoke).mockImplementation(async (cmd) => {
+    if (cmd === 'get_prefs') return { reduced_motion: false };
+    if (cmd === 'get_snapshot') return previous;
+    return { ...view, states: { ...view.states, error: { ...view.states.error, from_state: 'error', asset_url: broken } } };
+  });
+  const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+  try {
+    await import('../src/overlay');
+    await vi.waitFor(() => expect(layers.some((layer) => !layer.hidden && layer.src === view.states.completed.asset_url)).toBe(true));
+    update({ payload: { ...previous, seq: 2, state: 'error' } });
+    await vi.waitFor(() => expect(badge).toMatchObject({ hidden: false, dataset: { kind: 'error' } }));
+    expect(layers.every((layer) => layer.hidden)).toBe(true);
+    expect(error).toHaveBeenCalled();
+  } finally {
+    error.mockRestore();
+    vi.unstubAllGlobals();
+  }
+});

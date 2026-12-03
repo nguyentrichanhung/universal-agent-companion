@@ -1,0 +1,200 @@
+use std::path::Path;
+use u2ac_character_pack::manifest::{asset_for, check_assets, load_manifest};
+use u2ac_event_protocol::presentation::PresentationState;
+
+const EXAMPLE: &str = include_str!("../../../schemas/examples/rose-chibi.manifest.v1.json");
+const SCHEMA: &str = include_str!("../../../schemas/character-pack.v1.schema.json");
+
+#[test]
+fn rose_chibi_example_is_valid() {
+    assert_eq!(load_manifest(EXAMPLE).unwrap().states.len(), 18);
+}
+
+#[test]
+fn every_presentation_state_maps_to_its_pose() {
+    use PresentationState::*;
+    let m = load_manifest(EXAMPLE).unwrap();
+    for (state, pose, animation) in [
+        (Idle, "idle-cute", "breathe-soft"),
+        (Greet, "greet", "breathe-soft"),
+        (Processing, "thinking", "sway-soft"),
+        (Planning, "work-idea", "sway-soft"),
+        (Working, "running", "breathe-soft"),
+        (Coding, "work-meeting", "breathe-soft"),
+        (Reading, "curious", "breathe-soft"),
+        (Searching, "work-idea", "breathe-soft"),
+        (Terminal, "work-slack-phone", "breathe-soft"),
+        (Testing, "work-review", "breathe-soft"),
+        (Waiting, "waiting", "breathe-soft"),
+        (Completed, "success", "hop-soft"),
+        (Error, "failure", "react-soft"),
+        (Interrupted, "meme-doubt", "react-soft"),
+        (Sleeping, "sleep", "breathe-soft"),
+        (MultiAgent, "work-boss", "breathe-soft"),
+        (Unknown, "abstract", "breathe-soft"),
+        (Disconnected, "afk", "breathe-soft"),
+    ] {
+        let entry = asset_for(&m, state);
+        assert_eq!(
+            entry.asset,
+            format!("assets/generated/dsh-whale-state-{pose}.webp")
+        );
+        assert_eq!(entry.animation, animation);
+        assert_eq!(
+            entry.duration_ms,
+            if matches!(state, Completed | Interrupted) {
+                Some(2000)
+            } else {
+                None
+            }
+        );
+    }
+}
+
+#[test]
+fn missing_state_falls_back_to_idle() {
+    let mut m = load_manifest(EXAMPLE).unwrap();
+    m.states.remove("planning");
+    assert_eq!(
+        asset_for(&m, PresentationState::Planning).asset,
+        m.states["idle"].asset
+    );
+}
+
+#[test]
+fn rejects_unsafe_assets() {
+    for asset in [
+        "../x.webp",
+        "/etc/x.png",
+        "https://a/b.webp",
+        "x.svg",
+        "x.html",
+        "a/../x.webp",
+        "a\\x.webp",
+    ] {
+        let mut json: serde_json::Value = serde_json::from_str(EXAMPLE).unwrap();
+        json["states"]["idle"]["asset"] = asset.into();
+        assert!(load_manifest(&json.to_string()).is_err(), "{asset}");
+        let schema = serde_json::from_str(SCHEMA).unwrap();
+        assert!(
+            !jsonschema::is_valid(&schema, &json),
+            "schema accepted {asset}"
+        );
+    }
+}
+
+#[test]
+fn rejects_missing_fallback() {
+    let mut json: serde_json::Value = serde_json::from_str(EXAMPLE).unwrap();
+    json["fallback_state"] = "nope".into();
+    assert!(load_manifest(&json.to_string()).is_err());
+}
+
+#[test]
+fn rose_chibi_assets_exist_when_pack_present() {
+    if let Ok(dir) = std::env::var("U2AC_PACK_DIR") {
+        let errors = check_assets(&load_manifest(EXAMPLE).unwrap(), Path::new(&dir));
+        assert!(errors.is_empty(), "{errors:?}");
+    } else {
+        eprintln!("skipped: U2AC_PACK_DIR not set");
+    }
+}
+
+#[test]
+fn example_validates_against_schema() {
+    let schema = serde_json::from_str(SCHEMA).unwrap();
+    let example = serde_json::from_str(EXAMPLE).unwrap();
+    assert!(jsonschema::is_valid(&schema, &example));
+}
+
+#[test]
+fn rejects_invalid_animation_and_version() {
+    for (field, value) in [("schema_version", "2.0"), ("animation", "dance")] {
+        let mut json: serde_json::Value = serde_json::from_str(EXAMPLE).unwrap();
+        if field == "animation" {
+            json["states"]["idle"][field] = value.into();
+        } else {
+            json[field] = value.into();
+        }
+        assert!(load_manifest(&json.to_string()).is_err());
+        assert!(!jsonschema::is_valid(
+            &serde_json::from_str(SCHEMA).unwrap(),
+            &json
+        ));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn check_assets_rejects_missing_oversized_and_symlink_components() {
+    use std::os::unix::fs::symlink;
+    let dir = std::env::temp_dir().join(format!("u2ac-pack-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(dir.join("real")).unwrap();
+    std::fs::write(dir.join("real/large.webp"), vec![0; 4 * 1024 * 1024 + 1]).unwrap();
+    symlink("real", dir.join("link")).unwrap();
+    symlink("real/large.webp", dir.join("file.webp")).unwrap();
+    let mut m = load_manifest(EXAMPLE).unwrap();
+    m.states.retain(|k, _| k == "idle");
+    for asset in [
+        "missing.webp",
+        "real/large.webp",
+        "link/large.webp",
+        "file.webp",
+    ] {
+        m.states.get_mut("idle").unwrap().asset = asset.into();
+        assert!(!check_assets(&m, &dir).is_empty(), "{asset}");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn requires_idle_and_positive_square_canvas() {
+    let valid: serde_json::Value = serde_json::from_str(EXAMPLE).unwrap();
+    let schema = serde_json::from_str(SCHEMA).unwrap();
+    for (width, height, schema_rejects) in [
+        (serde_json::json!(0), serde_json::json!(0), true),
+        (serde_json::json!(-1), serde_json::json!(512), true),
+        (serde_json::json!(1.5), serde_json::json!(512), true),
+        (serde_json::json!(512), serde_json::json!(256), false),
+    ] {
+        let mut json = valid.clone();
+        json["canvas"] = serde_json::json!({"width": width, "height": height});
+        assert!(load_manifest(&json.to_string()).is_err());
+        if schema_rejects {
+            assert!(!jsonschema::is_valid(&schema, &json));
+        }
+    }
+    let mut missing_idle = valid.clone();
+    missing_idle["states"]
+        .as_object_mut()
+        .unwrap()
+        .remove("idle");
+    let mut wrong_fallback = valid;
+    wrong_fallback["fallback_state"] = "completed".into();
+    for json in [missing_idle, wrong_fallback] {
+        assert!(load_manifest(&json.to_string()).is_err());
+        assert!(!jsonschema::is_valid(&schema, &json));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn check_assets_accepts_ancestor_alias_but_rejects_pack_root_symlink() {
+    use std::os::unix::fs::symlink;
+    let dir = std::env::temp_dir().join(format!("u2ac-assets-{}", uuid::Uuid::new_v4()));
+    let pack = dir.join("pack");
+    let manifest =
+        load_manifest(include_str!("../../../characters/test-pack/manifest.json")).unwrap();
+    for item in manifest.states.values() {
+        let file = pack.join(&item.asset);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, b"image").unwrap();
+    }
+    symlink(&dir, dir.join("ancestor")).unwrap();
+    symlink(&pack, dir.join("root-link")).unwrap();
+    let ancestor = check_assets(&manifest, &dir.join("ancestor/pack"));
+    let root = check_assets(&manifest, &dir.join("root-link/."));
+    std::fs::remove_dir_all(dir).unwrap();
+    assert!(ancestor.is_empty(), "{ancestor:?}");
+    assert!(!root.is_empty());
+}
