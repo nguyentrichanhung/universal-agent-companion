@@ -70,7 +70,18 @@ pub fn bind(path: &Path) -> io::Result<UnixListener> {
     Ok(listener)
 }
 
-pub fn read_lines(mut reader: impl BufRead, mut handle: impl FnMut(&[u8])) -> io::Result<()> {
+pub fn read_lines(reader: impl BufRead, mut handle: impl FnMut(&[u8])) -> io::Result<()> {
+    try_read_lines(reader, |_, line| {
+        handle(line);
+        Ok(())
+    })
+}
+
+/// Reads bounded lines and stops immediately if the handler fails.
+pub fn try_read_lines<R: BufRead>(
+    mut reader: R,
+    mut handle: impl FnMut(&mut R, &[u8]) -> io::Result<()>,
+) -> io::Result<()> {
     let mut line = Vec::new();
     let mut oversized = false;
     loop {
@@ -87,7 +98,7 @@ pub fn read_lines(mut reader: impl BufRead, mut handle: impl FnMut(&[u8])) -> io
         reader.consume(len + usize::from(newline.is_some()));
         if newline.is_some() {
             if !oversized {
-                handle(&line);
+                handle(&mut reader, &line)?;
             }
             line.clear();
             oversized = false;
