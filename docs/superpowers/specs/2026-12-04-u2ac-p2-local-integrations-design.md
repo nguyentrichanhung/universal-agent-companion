@@ -107,7 +107,7 @@ G0: Codex Desktop lần đầu không gửi sự kiện nào dù hook đã bật
 
 ### 6.6 Sửa lỗi chuyển từ P1
 
-- **Mất "hoàn thành" khi phiên kết thúc cùng nhịp** (`sessions.rs`: `SessionEnded` xoá phiên ngay): khi phiên kết thúc mà lượt cuối vừa kết thúc bình thường/lỗi/ngắt và trạng thái tạm thời còn hạn, giữ trạng thái tạm thời đó tới hết hạn rồi mới bỏ phiên. Thêm fixture vàng `session-ends-after-completion` (Rust + TS).
+- **Mất "hoàn thành" khi phiên kết thúc cùng nhịp** (`sessions.rs`: `SessionEnded` xoá phiên ngay): khi phiên kết thúc mà `completed_at`, `failed_at` hoặc `interrupted_at` còn trong hạn trạng thái tạm thời (tương ứng 2 000 / 4 000 / 2 000 ms), giữ trạng thái đó tới hết hạn rồi mới bỏ phiên. Quy tắc này cũng giữ lỗi từ `tool.failed` vì sự kiện đó đặt `failed_at`, kể cả khi lượt chưa kết thúc; phiên đã kết thúc không còn được tính là phiên hoạt động. Sự kiện sau đó cho cùng khoá bắt đầu phiên mới. Thêm fixture vàng `session-ends-after-completion` (Rust + TS).
 - **Đảo thứ tự giữa các kết nối**: ingress gán số thứ tự tăng dần lúc `accept()` (một luồng accept) và báo khi mỗi kết nối kết thúc. Runtime chỉ áp dụng một sự kiện khi mọi kết nối được accept trước nó đã giao xong hoặc đã đóng, chờ tối đa 250 ms; quá hạn thì áp dụng luôn (kết nối chậm/treo không được chặn sự kiện khác quá một nhịp). Đây là đảm bảo xuyên nhịp, không chỉ trong một nhịp (controller quyết). `u2ac-replay --delay-ms 0` với fixture Claude phải giữ đúng thứ tự (test).
 
 ## 7. Kiểm thử và bằng chứng
