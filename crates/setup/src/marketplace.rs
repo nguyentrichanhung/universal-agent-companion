@@ -4,7 +4,7 @@ use std::{
     io::{self, Write},
     os::{
         fd::{AsRawFd, FromRawFd},
-        unix::ffi::OsStrExt,
+        unix::{ffi::OsStrExt, fs::MetadataExt},
     },
     path::{Component, Path},
     sync::atomic::{AtomicU64, Ordering},
@@ -35,7 +35,6 @@ fn mkdir_at(parent: libc::c_int, n: &CStr) -> io::Result<()> {
     cvt(unsafe { libc::mkdirat(parent, n.as_ptr(), 0o700) }).map(|_| ())
 }
 fn secure(meta: &fs::Metadata, private: bool) -> io::Result<()> {
-    use std::os::unix::fs::MetadataExt;
     let uid = unsafe { libc::geteuid() };
     let mode = meta.mode();
     let owned = meta.uid() == uid;
@@ -57,6 +56,9 @@ fn open_parent(path: &Path, create: bool) -> io::Result<File> {
     } else {
         std::env::current_dir()?.join(path)
     };
+    let app_depth = crate::paths::data_dir()
+        .filter(|base| absolute.starts_with(base))
+        .map(|base| base.components().count());
     let parts: Vec<_> = absolute.components().collect();
     let mut dir = File::open("/")?;
     secure(&dir.metadata()?, false)?;
@@ -79,13 +81,22 @@ fn open_parent(path: &Path, create: bool) -> io::Result<File> {
             }
             Err(e) => return Err(e),
         };
-        // App-managed existing parents and the immediate publication parent are private.
-        let inside_data = crate::paths::data_dir().is_some_and(|base| {
-            absolute
-                .ancestors()
-                .any(|a| a == base && a.components().count() <= i + 1)
-        });
-        secure(&next.metadata()?, inside_data || i == parts.len() - 1)?;
+        let meta = next.metadata()?;
+        let depth = i + 1;
+        if app_depth == Some(depth) {
+            // P1 shares this directory. It need not be private, but it must be ours.
+            if meta.uid() != unsafe { libc::geteuid() } || meta.mode() & 0o022 != 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "unsafe app data directory",
+                ));
+            }
+        } else {
+            secure(
+                &meta,
+                app_depth.is_some_and(|d| depth > d) || depth == parts.len(),
+            )?;
+        }
         dir = next;
     }
     Ok(dir)

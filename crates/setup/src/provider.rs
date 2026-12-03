@@ -71,6 +71,66 @@ impl Provider {
         args(&["plugin", "marketplace", "remove", MARKETPLACE])
     }
 
+    pub(crate) fn marketplace(self, dest: &Path) -> io::Result<Marketplace> {
+        let invalid = io::ErrorKind::InvalidData;
+        match self {
+            Self::Claude => {
+                let config = paths::claude_config_dir().ok_or(invalid)?;
+                // The marketplace list only covers the registry, not settings declarations.
+                let mut found = Marketplace::Absent;
+                for (file, container) in [
+                    ("plugins/known_marketplaces.json", None),
+                    ("settings.json", Some("extraKnownMarketplaces")),
+                ] {
+                    let Some(data) = paths::read_config(&config.join(file))? else {
+                        continue;
+                    };
+                    let value: Value = serde_json::from_slice(&data)?;
+                    let mut entries = value.as_object().ok_or(invalid)?;
+                    if let Some(key) = container {
+                        let Some(value) = entries.get(key) else {
+                            continue;
+                        };
+                        entries = value.as_object().ok_or(invalid)?;
+                    }
+                    if let Some(entry) = entries.get(MARKETPLACE) {
+                        let source = &entry["source"];
+                        if source["source"].as_str().ok_or(invalid)? != "directory"
+                            || Path::new(source["path"].as_str().ok_or(invalid)?) != dest
+                        {
+                            return Ok(Marketplace::Foreign);
+                        }
+                        found = Marketplace::Owned;
+                    }
+                }
+                Ok(found)
+            }
+            Self::Codex => {
+                // The text listing can fail when the registered directory is missing.
+                let home = paths::codex_home().ok_or(invalid)?;
+                let config = paths::read_codex_config(&home.join("config.toml"))?;
+                let Some(registrations) = config.get("marketplaces") else {
+                    return Ok(Marketplace::Absent);
+                };
+                let Some(entry) = registrations.as_table().ok_or(invalid)?.get(MARKETPLACE) else {
+                    return Ok(Marketplace::Absent);
+                };
+                let source = entry
+                    .get("source")
+                    .and_then(toml::Value::as_str)
+                    .ok_or(invalid)?;
+                let local = entry
+                    .get("source_type")
+                    .is_none_or(|kind| kind.as_str() == Some("local"));
+                Ok(if local && Path::new(source) == dest {
+                    Marketplace::Owned
+                } else {
+                    Marketplace::Foreign
+                })
+            }
+        }
+    }
+
     pub(crate) fn config_files(self) -> Vec<PathBuf> {
         match self {
             Self::Claude => paths::claude_settings()
@@ -184,6 +244,12 @@ impl Provider {
                 }
             }))
     }
+}
+
+pub(crate) enum Marketplace {
+    Absent,
+    Owned,
+    Foreign,
 }
 
 fn qualified_plugin_id(id: &str) -> bool {

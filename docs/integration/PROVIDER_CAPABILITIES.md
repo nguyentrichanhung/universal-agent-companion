@@ -108,7 +108,7 @@ Kiểm ngày 04/12/2026 trên Linux, Claude Code 2.1.334, Codex CLI 0.172.0, tro
 
 ### Bảng lệnh
 
-Tất cả lệnh chạy được không cần đăng nhập và không cần mạng với marketplace cục bộ (`verified`, temp HOME). Mỗi lệnh exit 0 khi thành công.
+Các lệnh đã kiểm chứng (`verified`, temp HOME) chạy được không cần đăng nhập và không cần mạng với marketplace cục bộ; lệnh cập nhật của Claude Code chưa được kiểm chứng. Mỗi lệnh đã kiểm chứng exit 0 khi thành công.
 
 | Bước | Claude Code | Codex |
 |---|---|---|

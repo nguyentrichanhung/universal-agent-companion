@@ -73,6 +73,33 @@ impl Fake {
             .collect()
     }
 
+    fn registry(&self, provider: &str) -> std::path::PathBuf {
+        self.home().join(if provider == "claude" {
+            ".claude/plugins/known_marketplaces.json"
+        } else {
+            ".codex/config.toml"
+        })
+    }
+
+    fn register(&self, provider: &str, source: &Path) {
+        let registry = self.registry(provider);
+        fs::create_dir_all(registry.parent().unwrap()).unwrap();
+        let config = if provider == "claude" {
+            serde_json::json!({"u2ac-local": {
+                "source": {"source": "directory", "path": source}, "installLocation": source
+            }})
+            .to_string()
+        } else {
+            format!("[marketplaces.u2ac-local]\nsource_type = \"local\"\nsource = {source:?}\n")
+        };
+        fs::write(registry, config).unwrap();
+        fs::write(
+            self.home().join(format!("{provider}-marketplace")),
+            format!("{}\n", source.display()),
+        )
+        .unwrap();
+    }
+
     fn clear_argv(&self) {
         fs::write(self.home().join("argv"), "").unwrap();
     }
@@ -145,20 +172,18 @@ fn install_is_idempotent() {
 fn install_upgrades_older_version() {
     let f = Fake::new(&["claude", "codex"]);
     for name in ["claude", "codex"] {
+        f.register(name, &f.0.marketplace());
         fs::write(f.home().join(format!("{name}-version")), "0.0.1\n").unwrap();
     }
     f.run(INSTALL, 0);
-    let p = f.0.marketplace();
     assert_eq!(
         f.argv(),
         READ_ONLY
             .iter()
             .copied()
             .chain([
-                &format!("claude plugin marketplace add {}", p.display()),
                 "claude plugin marketplace update u2ac-local",
                 "claude plugin update u2ac@u2ac-local",
-                &format!("codex plugin marketplace add {}", p.display()),
                 "codex plugin add u2ac@u2ac-local",
                 "claude plugin list --json",
                 "codex plugin list --json",
@@ -557,6 +582,7 @@ fn install_rolls_back_an_unchanged_plugin_list_after_success() {
     for installed in [None, Some("0.0.1\n")] {
         let f = Fake::new(&["claude", "codex"]);
         if let Some(version) = installed {
+            f.register("codex", &f.0.marketplace());
             fs::write(f.home().join("codex-version"), version).unwrap();
         }
         let out = f
@@ -566,12 +592,18 @@ fn install_rolls_back_an_unchanged_plugin_list_after_success() {
             .unwrap();
         assert!(expect(&out, 1).contains("không thấy plugin U2AC ở phiên bản"));
         assert!(f.home().join("claude-version").is_file());
-        assert!(!f.home().join("codex-marketplace").exists());
-        assert!(f.argv().windows(2).any(|cmds| cmds
-            == [
-                "codex plugin remove u2ac@u2ac-local",
-                "codex plugin marketplace remove u2ac-local"
-            ]));
+        assert_eq!(
+            f.home().join("codex-marketplace").exists(),
+            installed.is_some()
+        );
+        assert_eq!(
+            f.argv().windows(2).any(|cmds| cmds
+                == [
+                    "codex plugin remove u2ac@u2ac-local",
+                    "codex plugin marketplace remove u2ac-local"
+                ]),
+            installed.is_none()
+        );
     }
 }
 
@@ -713,4 +745,249 @@ fn status_json_preserves_the_report_with_non_utf8_config_paths() {
         report["providers"]["claude"]["unchecked_config_files"],
         serde_json::json!([unchecked.to_string_lossy()])
     );
+}
+
+#[test]
+fn fx1_foreign_marketplace_survives_uninstall_and_install_collision() {
+    for (provider, _) in PROVIDER_MODES {
+        let f = Fake::new(&[provider]);
+        let registration = f.home().join(format!("{provider}-marketplace"));
+        let unrelated = format!("{}/other market\n", f.home().display());
+        f.register(provider, &f.home().join("other market"));
+        for action in [UNINSTALL, INSTALL] {
+            assert!(f.run(action, 1).contains("giữ nguyên"));
+            assert_eq!(fs::read_to_string(&registration).unwrap(), unrelated);
+            assert!(!f.0.marketplace().exists());
+            assert_no_mutations(&f);
+        }
+    }
+}
+
+const PROVIDER_MODES: [(&str, &str); 2] =
+    [("claude", "FAKE_CLAUDE_MODE"), ("codex", "FAKE_CODEX_MODE")];
+
+fn assert_no_mutations(f: &Fake) {
+    assert!(
+        f.argv()
+            .iter()
+            .all(|cmd| cmd.contains(" --version") || cmd.contains(" list")),
+        "{:?}",
+        f.argv()
+    );
+}
+
+#[test]
+fn fx1_unknown_marketplace_is_not_changed() {
+    for (provider, _) in PROVIDER_MODES {
+        let f = Fake::new(&[provider]);
+        f.run(INSTALL, 0);
+        f.clear_argv();
+        fs::write(f.registry(provider), "malformed config").unwrap();
+        for action in [UNINSTALL, INSTALL] {
+            let output = f.cmd(action).output().unwrap();
+            assert!(expect(&output, 1).contains("giữ nguyên"));
+            assert!(f.home().join(format!("{provider}-version")).is_file());
+            assert!(f.home().join(format!("{provider}-marketplace")).is_file());
+            assert!(f.0.marketplace().is_dir());
+            assert_no_mutations(&f);
+        }
+    }
+}
+
+#[test]
+fn fx1_rollback_preserves_foreign_marketplace_appearing_during_add() {
+    for (provider, mode) in PROVIDER_MODES {
+        let f = Fake::new(&[provider]);
+        let output = f.cmd(INSTALL).env(mode, "add-race").output().unwrap();
+        assert!(expect(&output, 1).contains("giữ nguyên"));
+        assert_eq!(
+            fs::read_to_string(f.home().join(format!("{provider}-marketplace"))).unwrap(),
+            format!("{}/other market\n", f.home().display())
+        );
+        assert!(!f
+            .argv()
+            .iter()
+            .any(|cmd| cmd.contains(" remove ") || cmd.contains(" uninstall ")));
+    }
+}
+
+#[test]
+fn fx1_accepts_shared_p1_root_without_removing_character_pack() {
+    let f = Fake::new(&["claude"]);
+    let marketplace = f.0.marketplace();
+    let integrations = marketplace.parent().unwrap();
+    let app = integrations.parent().unwrap();
+    let character = app.join("characters/p1-pack");
+    fs::create_dir_all(character.parent().unwrap()).unwrap();
+    fs::write(&character, "test character").unwrap();
+    fs::set_permissions(app.parent().unwrap(), fs::Permissions::from_mode(0o755)).unwrap();
+    fs::set_permissions(app, fs::Permissions::from_mode(0o775)).unwrap();
+    f.run(INSTALL, 1);
+    assert!(!marketplace.exists());
+    fs::set_permissions(app, fs::Permissions::from_mode(0o755)).unwrap();
+    f.run(INSTALL, 0);
+    for dir in [integrations, &marketplace] {
+        assert_eq!(
+            fs::metadata(dir).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+    }
+    f.run(UNINSTALL, 0);
+    assert!(!marketplace.exists());
+    assert_eq!(fs::read_to_string(character).unwrap(), "test character");
+}
+
+#[test]
+#[cfg(feature = "test-cli")]
+fn fx1_timeout_kills_worker_before_rollback() {
+    let f = Fake::new(&["codex"]);
+    let output = f
+        .cmd(INSTALL)
+        .env("FAKE_CODEX_MODE", "fork-worker")
+        .env("U2AC_SETUP_TIMEOUT_MS", "300")
+        .output()
+        .unwrap();
+    let text = expect(&output, 1);
+    thread::sleep(Duration::from_millis(1100));
+    assert!(text.contains("quá thời gian"));
+    assert!(!f.home().join("codex-marketplace").exists());
+    assert!(
+        !f.home().join("late-worker").exists(),
+        "worker wrote after rollback"
+    );
+}
+
+#[test]
+fn fx1_failed_uninstall_keeps_live_source_for_retry() {
+    for mode in ["uninstall-fail", "marketplace-remove-fail"] {
+        let f = Fake::new(&["claude", "codex"]);
+        f.run(INSTALL, 0);
+        let output = f
+            .cmd(UNINSTALL)
+            .env("FAKE_CLAUDE_MODE", mode)
+            .output()
+            .unwrap();
+        expect(&output, 1);
+        assert!(f
+            .0
+            .marketplace()
+            .join("plugins/u2ac/bin/u2ac-hook")
+            .is_file());
+        assert!(f.home().join("claude-marketplace").exists());
+        assert!(!f.home().join("codex-marketplace").exists());
+        assert!(!f.home().join("codex-version").exists());
+        if mode == "uninstall-fail" {
+            assert!(f.home().join("claude-version").exists());
+            assert!(!f
+                .argv()
+                .iter()
+                .any(|cmd| cmd == "claude plugin marketplace remove u2ac-local"));
+        }
+        f.run(UNINSTALL, 0);
+        assert!(!f.0.marketplace().exists());
+    }
+}
+
+fn make_fifo(path: &Path) {
+    use std::{ffi::CString, os::unix::ffi::OsStrExt};
+    let name = CString::new(path.as_os_str().as_bytes()).unwrap();
+    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+}
+
+fn bounded_output(cmd: &mut Command) -> std::process::Output {
+    let mut child = cmd
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while child.try_wait().unwrap().is_none() {
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            child.wait().unwrap();
+            panic!("setup blocked while fingerprinting");
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    child.wait_with_output().unwrap()
+}
+
+#[test]
+fn fx1_install_does_not_fingerprint_config_fifo() {
+    let f = Fake::new(&["claude"]);
+    let plugins = f.home().join(".claude/plugins");
+    fs::create_dir_all(&plugins).unwrap();
+    make_fifo(&plugins.join("installed_plugins.json"));
+    assert!(expect(&bounded_output(&mut f.cmd(INSTALL)), 1).contains("dấu vân tay"));
+    assert_no_mutations(&f);
+    assert!(!f.0.marketplace().exists());
+}
+
+#[test]
+fn fx1_status_marks_unsafe_hook_fingerprints_unchecked() {
+    for kind in ["fifo", "symlink", "oversize"] {
+        let f = Fake::new(&["claude"]);
+        f.run(INSTALL, 0);
+        let root = f.0.marketplace().join("plugins/u2ac");
+        let hook = root.join("bin/u2ac-hook");
+        fs::remove_file(&hook).unwrap();
+        match kind {
+            "fifo" => make_fifo(&hook),
+            "symlink" => symlink(f.home().join("bin/u2ac-hook"), &hook).unwrap(),
+            _ => fs::File::create(&hook)
+                .unwrap()
+                .set_len(16 * 1024 * 1024 + 1)
+                .unwrap(),
+        }
+        let output = bounded_output(
+            f.cmd(&["status", "--json"])
+                .env("FAKE_CLAUDE_PLUGIN_ROOT", root),
+        );
+        let json: Value = serde_json::from_str(&expect(&output, 0)).unwrap();
+        let plugin = &json["providers"]["claude"]["plugin"];
+        assert_eq!(plugin["version"], VERSION);
+        assert!(plugin["bundle_matches"].is_null(), "{kind}: {plugin}");
+    }
+}
+
+#[test]
+fn fx1_claude_settings_collision_is_not_hidden_by_the_local_registry() {
+    let f = Fake::new(&["claude"]);
+    let settings = f.home().join(".claude/settings.json");
+    fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    let config = serde_json::json!({"extraKnownMarketplaces": {"u2ac-local": {
+        "source": {"source": "directory", "path": f.home().join("other market")}
+    }}})
+    .to_string();
+    fs::write(&settings, &config).unwrap();
+    // A settings declaration can exist before Claude has materialized its registry;
+    // a stale registry can also disagree with settings.
+    for known in [false, true] {
+        if known {
+            f.register("claude", &f.0.marketplace());
+        }
+        for action in [INSTALL, UNINSTALL] {
+            assert!(f.run(action, 1).contains("giữ nguyên"));
+            assert_no_mutations(&f);
+            assert_eq!(fs::read_to_string(&settings).unwrap(), config);
+        }
+    }
+}
+
+#[test]
+fn fx1_does_not_install_from_foreign_source_after_reported_add_success() {
+    for (provider, mode) in PROVIDER_MODES {
+        let f = Fake::new(&[provider]);
+        let out = f
+            .cmd(INSTALL)
+            .env(mode, "add-foreign-success")
+            .output()
+            .unwrap();
+        assert!(expect(&out, 1).contains("giữ nguyên"));
+        assert!(!f.home().join(format!("{provider}-version")).exists());
+        assert_eq!(
+            fs::read_to_string(f.home().join(format!("{provider}-marketplace"))).unwrap(),
+            format!("{}/other market\n", f.home().display())
+        );
+    }
 }

@@ -1,11 +1,13 @@
 use sha2::{Digest, Sha256};
 #[cfg(unix)]
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::{
-    fs::File,
+    fs::OpenOptions,
     io::{self, Read},
     path::PathBuf,
 };
+
+const MAX_BYTES: u64 = 16 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Fingerprint {
@@ -22,7 +24,11 @@ pub fn try_take(paths: &[PathBuf]) -> io::Result<Vec<Fingerprint>> {
     paths
         .iter()
         .map(|path| {
-            let mut file = match File::open(path) {
+            let mut options = OpenOptions::new();
+            options.read(true);
+            #[cfg(unix)]
+            options.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
+            let file = match options.open(path) {
                 Ok(file) => file,
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {
                     return Ok(Fingerprint {
@@ -39,15 +45,20 @@ pub fn try_take(paths: &[PathBuf]) -> io::Result<Vec<Fingerprint>> {
                     format!("not a regular file: {}", path.display()),
                 ));
             }
-            let mut data = Vec::new();
-            file.read_to_end(&mut data)?;
+            if metadata.len() > MAX_BYTES {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            let mut hash = Sha256::new();
+            if io::copy(&mut file.take(MAX_BYTES + 1), &mut hash)? > MAX_BYTES {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
             #[cfg(unix)]
             let mode = metadata.permissions().mode() & 0o7777;
             #[cfg(not(unix))]
             let mode = u32::from(metadata.permissions().readonly());
             Ok(Fingerprint {
                 path: path.clone(),
-                state: Some((format!("{:x}", Sha256::digest(data)), mode)),
+                state: Some((format!("{:x}", hash.finalize()), mode)),
             })
         })
         .collect()

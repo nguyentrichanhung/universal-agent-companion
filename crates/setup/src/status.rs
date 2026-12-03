@@ -1,5 +1,6 @@
 use crate::{
-    fingerprint, marketplace, paths,
+    fingerprint, marketplace,
+    paths::{self, open_config_dir, read_codex_config, read_config},
     provider::{self, Plugin, Probe, Provider, PLUGIN_ID},
 };
 use serde::{Deserialize, Serialize, Serializer};
@@ -7,17 +8,11 @@ use serde_json::Value;
 use socket2::{Domain, SockAddr, Socket, Type};
 use std::{
     collections::BTreeMap,
-    ffi::CString,
-    fmt,
-    fs::{self, File, OpenOptions},
+    fmt, fs,
     io::{self, BufRead, BufReader, Read, Write},
     os::{
-        fd::{AsRawFd, FromRawFd, OwnedFd},
-        unix::{
-            ffi::OsStrExt,
-            fs::{MetadataExt, OpenOptionsExt},
-            net::UnixStream,
-        },
+        fd::OwnedFd,
+        unix::{ffi::OsStrExt, fs::MetadataExt, net::UnixStream},
     },
     path::{Path, PathBuf},
     time::{Duration, Instant},
@@ -194,67 +189,6 @@ fn plugin_status(plugin: Plugin) -> PluginStatus {
         enabled: plugin.enabled,
         bundle_matches: matches,
     }
-}
-
-const MAX_CONFIG_BYTES: u64 = 1024 * 1024;
-
-fn open_config_dir(dir: &Path) -> io::Result<File> {
-    let dir = if dir.as_os_str().is_empty() {
-        Path::new(".")
-    } else {
-        dir
-    };
-    OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(dir)
-}
-
-/// Open relative to the provider's config directory, without following a symlink
-/// at either the directory or the candidate entry. O_NONBLOCK protects the open
-/// from hanging on a FIFO before the file-type check is possible.
-fn read_config(path: &Path) -> io::Result<Option<Vec<u8>>> {
-    let result = (|| {
-        let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
-            return Err(io::ErrorKind::InvalidInput.into());
-        };
-        let parent = open_config_dir(dir)?;
-        let name = CString::new(name.as_bytes())?;
-        let fd = unsafe {
-            libc::openat(
-                parent.as_raw_fd(),
-                name.as_ptr(),
-                libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC,
-            )
-        };
-        if fd < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        let file = unsafe { File::from_raw_fd(fd) };
-        let meta = file.metadata()?;
-        if !meta.is_file() || meta.len() > MAX_CONFIG_BYTES {
-            return Err(io::ErrorKind::InvalidData.into());
-        }
-        let mut data = Vec::new();
-        file.take(MAX_CONFIG_BYTES + 1).read_to_end(&mut data)?;
-        if data.len() as u64 > MAX_CONFIG_BYTES {
-            return Err(io::ErrorKind::InvalidData.into());
-        }
-        Ok(data)
-    })();
-    match result {
-        Ok(data) => Ok(Some(data)),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e),
-    }
-}
-
-fn read_codex_config(path: &Path) -> io::Result<toml::Table> {
-    let Some(data) = read_config(path)? else {
-        return Ok(toml::Table::new());
-    };
-    let text = std::str::from_utf8(&data).map_err(|_| io::ErrorKind::InvalidData)?;
-    text.parse().map_err(|_| io::ErrorKind::InvalidData.into())
 }
 
 fn approval_status(config: &toml::Table) -> ApprovalStatus {

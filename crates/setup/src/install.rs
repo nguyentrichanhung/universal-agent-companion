@@ -1,6 +1,6 @@
 use crate::{
     fingerprint, marketplace, paths,
-    provider::{self, CommandError, Provider, VERSION},
+    provider::{self, CommandError, Marketplace, Provider, VERSION},
     status::{self, StatusReport, CODEX_HINT},
 };
 use std::{
@@ -128,14 +128,7 @@ fn detected(report: &mut Report) -> Vec<provider::Probe> {
     probes
 }
 
-fn install_provider(
-    provider: Provider,
-    dest: &str,
-    upgrade: bool,
-) -> Result<(), (&'static str, CommandError)> {
-    provider
-        .call(provider.add_marketplace_args(dest))
-        .map_err(|e| ("thêm nguồn plugin cục bộ", e))?;
+fn install_provider(provider: Provider, upgrade: bool) -> Result<(), (&'static str, CommandError)> {
     if upgrade {
         if let Some(args) = provider.update_marketplace_args() {
             provider
@@ -153,30 +146,100 @@ fn install_provider(
     Ok(())
 }
 
-fn remove_provider(provider: Provider, report: &mut Report) {
-    for (step, args) in [
-        ("gỡ plugin", provider.uninstall_args()),
-        ("gỡ nguồn plugin cục bộ", provider.remove_marketplace_args()),
-    ] {
-        match provider.call(args) {
-            Ok(_) | Err(CommandError::NotRegistered) => (),
-            Err(e) => fail(
+// Ok(false) means confirmed absent. A conflict or unreadable configuration is not absence.
+fn marketplace_owned(provider: Provider, dest: &Path, report: &mut Report) -> Result<bool, ()> {
+    let reason = match provider.marketplace(dest) {
+        Ok(Marketplace::Owned) => return Ok(true),
+        Ok(Marketplace::Absent) => return Ok(false),
+        Ok(Marketplace::Foreign) => "trỏ đến nguồn khác",
+        Err(_) => "không xác minh được nguồn đã đăng ký",
+    };
+    fail(
+        report,
+        format!(
+            "{}: giữ nguyên đăng ký u2ac-local; {reason}.",
+            provider.label()
+        ),
+    );
+    Err(())
+}
+
+fn require_owned(provider: Provider, dest: &Path, report: &mut Report) -> bool {
+    match marketplace_owned(provider, dest, report) {
+        Ok(true) => true,
+        Ok(false) => {
+            fail(
+                report,
+                format!(
+                    "{}: giữ nguyên plugin U2AC vì không thấy nguồn đã đăng ký.",
+                    provider.label()
+                ),
+            );
+            false
+        }
+        Err(()) => false,
+    }
+}
+
+fn remove_step(provider: Provider, report: &mut Report, step: &str, args: Vec<String>) -> bool {
+    match provider.call(args) {
+        Ok(_) | Err(CommandError::NotRegistered) => true,
+        Err(e) => {
+            fail(
                 report,
                 format!("{}: lỗi khi {step}: {e}.", provider.label()),
-            ),
+            );
+            false
         }
+    }
+}
+
+fn remove_owned(
+    provider: Provider,
+    dest: &Path,
+    report: &mut Report,
+    plugin: bool,
+    registration: bool,
+) {
+    if plugin
+        && (!require_owned(provider, dest, report)
+            || !remove_step(provider, report, "gỡ plugin", provider.uninstall_args()))
+    {
+        return;
+    }
+    if registration && marketplace_owned(provider, dest, report) == Ok(true) {
+        remove_step(
+            provider,
+            report,
+            "gỡ nguồn plugin cục bộ",
+            provider.remove_marketplace_args(),
+        );
     }
 }
 
 fn rollback(
     provider: Provider,
+    dest: &str,
     report: &mut Report,
     files: &[PathBuf],
     before: &[fingerprint::Fingerprint],
+    plugin_attempted: bool,
+    add_attempted: bool,
 ) {
     let label = provider.label();
-    note(report, format!("{label}: thử gỡ phần U2AC của CLI này."));
-    remove_provider(provider, report);
+    if plugin_attempted || add_attempted {
+        note(
+            report,
+            format!("{label}: thử gỡ phần U2AC mới của CLI này."),
+        );
+        remove_owned(
+            provider,
+            Path::new(dest),
+            report,
+            plugin_attempted,
+            add_attempted,
+        );
+    }
     match fingerprint::try_take(files) {
         Ok(after) => {
             let changed = fingerprint::changed(before, &after);
@@ -214,6 +277,14 @@ pub fn install(opts: Options) -> Report {
         return report;
     }
 
+    let Some(dest) = paths::marketplace_dir().and_then(|p| p.into_os_string().into_string().ok())
+    else {
+        fail(
+            &mut report,
+            "Không xác định được thư mục dữ liệu U2AC có đường dẫn UTF-8.",
+        );
+        return report;
+    };
     let mut pending = Vec::new();
     for (index, probe) in probes.iter_mut().enumerate() {
         probe.refresh_plugin();
@@ -221,7 +292,17 @@ pub fn install(opts: Options) -> Report {
             continue;
         };
         let label = probe.provider.label();
+        let Ok(owned) = marketplace_owned(probe.provider, Path::new(&dest), &mut report) else {
+            continue;
+        };
         let upgrade = match result {
+            Ok(Some(_)) if !owned => {
+                fail(
+                    &mut report,
+                    format!("{label}: giữ nguyên plugin U2AC vì không thấy nguồn đã đăng ký."),
+                );
+                continue;
+            }
             Ok(Some(plugin)) if plugin.version.as_deref() == Some(VERSION) => {
                 note(
                     &mut report,
@@ -231,7 +312,6 @@ pub fn install(opts: Options) -> Report {
             }
             Ok(plugin) => plugin.is_some(),
             Err(e) => {
-                // No writes yet. Don't remove a possibly working install when list fails.
                 fail(
                     &mut report,
                     format!("{label}: lỗi khi kiểm tra plugin: {e}; không thay đổi."),
@@ -241,7 +321,7 @@ pub fn install(opts: Options) -> Report {
         };
         let files = probe.provider.config_files();
         match fingerprint::try_take(&files) {
-            Ok(before) => pending.push((index, upgrade, files, before)),
+            Ok(before) => pending.push((index, upgrade, owned, files, before)),
             Err(_) => fail(
                 &mut report,
                 format!("{label}: không thể ghi nhận dấu vân tay tệp cấu hình; không thay đổi."),
@@ -250,17 +330,55 @@ pub fn install(opts: Options) -> Report {
     }
 
     if !pending.is_empty() {
-        match build_marketplace() {
-            Ok(dest) => {
+        match build_marketplace(&dest) {
+            Ok(()) => {
                 let mut refresh = Vec::new();
-                for (index, upgrade, files, before) in pending {
+                for (index, upgrade, owned, files, before) in pending {
                     let provider = probes[index].provider;
                     let label = provider.label();
-                    let verify = match install_provider(provider, &dest, upgrade) {
-                        Ok(()) => Some((files, before)),
+                    let Ok(current) = marketplace_owned(provider, Path::new(&dest), &mut report)
+                    else {
+                        continue;
+                    };
+                    if current != owned {
+                        fail(
+                            &mut report,
+                            format!(
+                                "{label}: đăng ký u2ac-local đã thay đổi; giữ nguyên, hãy thử lại."
+                            ),
+                        );
+                        continue;
+                    }
+                    let added = !owned;
+                    if added {
+                        if let Err(e) = provider.call(provider.add_marketplace_args(&dest)) {
+                            fail(
+                                &mut report,
+                                format!("{label}: lỗi khi thêm nguồn plugin cục bộ: {e}."),
+                            );
+                            rollback(provider, &dest, &mut report, &files, &before, false, true);
+                            refresh.push((index, None));
+                            continue;
+                        }
+                        if !require_owned(provider, Path::new(&dest), &mut report) {
+                            refresh.push((index, None));
+                            continue;
+                        }
+                    }
+                    // A failed upgrade must not uninstall a pre-existing plugin.
+                    let verify = match install_provider(provider, upgrade) {
+                        Ok(()) => Some((files, before, !upgrade, added)),
                         Err((step, e)) => {
                             fail(&mut report, format!("{label}: lỗi khi {step}: {e}."));
-                            rollback(provider, &mut report, &files, &before);
+                            rollback(
+                                provider,
+                                &dest,
+                                &mut report,
+                                &files,
+                                &before,
+                                !upgrade,
+                                added,
+                            );
                             None
                         }
                     };
@@ -269,7 +387,7 @@ pub fn install(opts: Options) -> Report {
                 for (index, verify) in refresh {
                     let probe = &mut probes[index];
                     probe.refresh_plugin();
-                    let Some((files, before)) = verify else {
+                    let Some((files, before, plugin_attempted, add_attempted)) = verify else {
                         continue;
                     };
                     let label = probe.provider.label();
@@ -287,7 +405,15 @@ pub fn install(opts: Options) -> Report {
                             version: Some(_), ..
                         }))) => {
                             fail(&mut report, format!("{label}: không thấy plugin U2AC ở phiên bản {VERSION} sau khi chạy lệnh cài đặt."));
-                            rollback(probe.provider, &mut report, &files, &before);
+                            rollback(
+                                probe.provider,
+                                &dest,
+                                &mut report,
+                                &files,
+                                &before,
+                                plugin_attempted,
+                                add_attempted,
+                            );
                             probe.refresh_plugin();
                         }
                         _ => {
@@ -304,20 +430,16 @@ pub fn install(opts: Options) -> Report {
     report
 }
 
-fn build_marketplace() -> Result<String, &'static str> {
+fn build_marketplace(dest: &str) -> Result<(), &'static str> {
     let template = provider::template()
         .ok_or("Không tìm thấy mẫu plugin trong ../share/u2ac/plugin hoặc integrations/plugin.")?;
     let hook = provider::bundled_hook()
         .ok()
         .filter(|p| p.is_file())
         .ok_or("Không tìm thấy u2ac-hook cạnh u2ac-setup.")?;
-    let dest = paths::marketplace_dir()
-        .and_then(|p| p.into_os_string().into_string().ok())
-        .ok_or("Không xác định được thư mục dữ liệu U2AC có đường dẫn UTF-8.")?;
-    marketplace::build(&template, &hook, Path::new(&dest), VERSION).map_err(|_| {
+    marketplace::build(&template, &hook, Path::new(dest), VERSION).map_err(|_| {
         "Không thể tạo nguồn plugin cục bộ; hãy kiểm tra quyền thư mục dữ liệu U2AC và bộ cài."
-    })?;
-    Ok(dest)
+    })
 }
 
 pub fn uninstall(opts: Options) -> Report {
@@ -325,13 +447,42 @@ pub fn uninstall(opts: Options) -> Report {
     if !report.success {
         return report;
     }
+    let Some(dest) = paths::marketplace_dir() else {
+        fail(&mut report, "Không xác định được thư mục dữ liệu U2AC.");
+        return report;
+    };
     for probe in detected(&mut report) {
-        if probe.cli.is_ok() {
-            remove_provider(probe.provider, &mut report);
+        let provider = probe.provider;
+        match marketplace_owned(provider, &dest, &mut report) {
+            Ok(true) if probe.cli.is_ok() => remove_owned(provider, &dest, &mut report, true, true),
+            Ok(true) => fail(
+                &mut report,
+                format!(
+                    "{}: giữ nguyên đăng ký u2ac-local vì không chạy được CLI.",
+                    provider.label()
+                ),
+            ),
+            Ok(false) if probe.cli.is_ok() && !matches!(provider.list(), Ok(None)) => {
+                fail(
+                    &mut report,
+                    format!(
+                        "{}: giữ nguyên plugin U2AC vì không xác minh được đăng ký.",
+                        provider.label()
+                    ),
+                );
+            }
+            _ => (),
         }
     }
-    match paths::marketplace_dir().as_deref().map(marketplace::remove) {
-        Some(Ok(())) => note(&mut report, "Đã dọn thư mục nguồn plugin cục bộ U2AC."),
+    if !report.success {
+        note(
+            &mut report,
+            "Giữ lại thư mục nguồn plugin cục bộ U2AC; hãy xử lý lỗi rồi thử gỡ lại.",
+        );
+        return report;
+    }
+    match marketplace::remove(&dest) {
+        Ok(()) => note(&mut report, "Đã dọn thư mục nguồn plugin cục bộ U2AC."),
         _ => fail(
             &mut report,
             "Không thể dọn thư mục nguồn plugin cục bộ U2AC; hãy kiểm tra quyền.",
