@@ -1,0 +1,21 @@
+{
+  "name": "u2ac-local",
+  "interface": {
+    "displayName": "U2AC (cục bộ)"
+  },
+  "plugins": [
+    {
+      "name": "u2ac",
+      "version": "@VERSION@",
+      "source": {
+        "source": "local",
+        "path": "./plugins/u2ac"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Productivity"
+    }
+  ]
+}

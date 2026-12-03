@@ -101,3 +101,35 @@ Cờ headless dưới đây ghi lại điều kiện thu cũ: fixture chứng mi
 | `fixtures/codex/interactive-linux.jsonl` | `codex` TUI qua daemon: từ chối, cho phép, Esc khi `sleep` | 13 |
 
 Cả hai đã kiểm: không chứa prompt, `tool_input`, đường dẫn `/home` hay `/tmp`, tên file của dự án thử.
+
+## Cài bằng plugin (P2)
+
+Kiểm ngày 04/12/2026 trên Linux, Claude Code 2.1.334, Codex CLI 0.172.0, trong `HOME`/`CODEX_HOME` tạm (không chạm cấu hình thật). Mẫu plugin: [`integrations/plugin/`](../../integrations/plugin/).
+
+### Bảng lệnh
+
+Tất cả lệnh chạy được không cần đăng nhập và không cần mạng với marketplace cục bộ (`verified`, temp HOME). Mỗi lệnh exit 0 khi thành công.
+
+| Bước | Claude Code | Codex |
+|---|---|---|
+| Phiên bản | `claude --version` | `codex --version` |
+| Thêm marketplace | `claude plugin marketplace add <dir>` | `codex plugin marketplace add <dir>` |
+| Cài plugin | `claude plugin install u2ac@u2ac-local` | `codex plugin add u2ac@u2ac-local` |
+| Liệt kê đã cài | `claude plugin list --json` (`id` = `u2ac@u2ac-local`, có `version`) | `codex plugin list --json` (`pluginId` = `u2ac@u2ac-local`) |
+| Cập nhật | `claude plugin marketplace update u2ac-local` rồi `claude plugin update u2ac@u2ac-local` (`untested`) | `codex plugin add u2ac@u2ac-local` cài đè (`verified` cùng phiên bản) |
+| Gỡ plugin | `claude plugin uninstall u2ac@u2ac-local` | `codex plugin remove u2ac@u2ac-local` |
+| Gỡ marketplace | `claude plugin marketplace remove u2ac-local` | `codex plugin marketplace remove u2ac-local` |
+
+Marketplace cần cả `.claude-plugin/marketplace.json` (Claude) và `.agents/plugins/marketplace.json` với `source: {"source":"local","path":"./plugins/u2ac"}` (Codex).
+
+### Hành vi quan sát được
+
+- Claude ghi `extraKnownMarketplaces` và `enabledPlugins` vào `~/.claude/settings.json`, cùng `~/.claude/plugins/{installed_plugins,known_marketplaces}.json`, và chép plugin vào `~/.claude/plugins/cache/u2ac-local/u2ac/<version>/`. Với marketplace cục bộ, Claude báo plugin "nạp tại chỗ" từ thư mục marketplace. Cài lại cùng phiên bản: Claude báo đã cài, không đổi gì.
+- Codex ghi `[marketplaces.u2ac-local]` và `[plugins."u2ac@u2ac-local"]` vào `config.toml`, chép plugin vào `$CODEX_HOME/plugins/cache/u2ac-local/u2ac/<version>/`. Cài lại cùng phiên bản: Codex chép lại (không tự bỏ qua), nên `u2ac-setup` phải tự kiểm `list` trước.
+- Gỡ: hai provider xoá mục U2AC khỏi cấu hình. Claude để lại thư mục cache có tệp `.orphaned_at` (Claude tự dọn sau) và ghi lại `settings.json` (định dạng có thể đổi, khoá rỗng còn lại). `~/.claude.json` là tệp trạng thái của Claude, đổi ở mọi lần chạy. Vì vậy so sánh trước/sau phải xét nội dung, không chỉ hash.
+- Biến gốc plugin: Codex 0.172.0 đặt `CLAUDE_PLUGIN_ROOT` (và `CLAUDE_PLUGIN_DATA`) khi chạy hook plugin (thấy trong mã chạy hook của Codex), giống Claude. Hai file hooks dùng chung dạng lệnh `"${CLAUDE_PLUGIN_ROOT}/bin/u2ac-hook" --provider <tên>` (`proposed`, chờ chạy thật).
+- Codex trong `CODEX_HOME` dưới `/tmp` in cảnh báo không tạo được PATH alias; không ảnh hưởng cài plugin.
+
+### Chưa kiểm (cần chạy thật, có chủ dự án)
+
+Hook trong plugin có thật sự gửi sự kiện khi chạy `claude -p`/`codex exec` không; Codex có đòi duyệt hook plugin qua `/hooks` không, và có đòi duyệt lại khi cập nhật plugin không (Codex lưu trust kèm hash nội dung plugin); cấu hình thật trước/sau cài-gỡ; macOS; Claude Desktop và Codex Desktop.

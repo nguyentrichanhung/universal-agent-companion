@@ -1,0 +1,10 @@
+{
+  "name": "u2ac",
+  "version": "@VERSION@",
+  "description": "U2AC: nhân vật 2D trên màn hình phản ứng theo phiên Claude Code / Codex. Hook chỉ gửi sự kiện đã chuẩn hoá tới companion trên máy này.",
+  "author": {
+    "name": "U2AC"
+  },
+  "license": "MIT",
+  "hooks": "./hooks/claude.json"
+}
