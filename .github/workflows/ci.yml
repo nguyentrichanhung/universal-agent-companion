@@ -45,12 +45,14 @@ jobs:
       - run: npm run typecheck
       - run: npx tauri build --bundles app
         working-directory: apps/desktop
-      - run: cargo build --release -p u2ac-hook-bridge -p u2ac-character-pack
+      - run: cargo build --release -p u2ac-hook-bridge -p u2ac-character-pack -p u2ac-setup
       - name: Chuẩn bị artefact
         run: |
-          mkdir -p artifact/bin
+          mkdir -p artifact/bin artifact/share/u2ac/plugin
           ditto -c -k --keepParent target/release/bundle/macos/U2AC.app artifact/U2AC.app.zip
           cp target/release/u2ac-{hook,replay,listen,pack} artifact/bin/
+          cp target/release/u2ac-setup artifact/bin/
+          cp -R integrations/plugin/. artifact/share/u2ac/plugin/
       - uses: actions/upload-artifact@v4
         with:
           name: u2ac-companion-macos-arm64
