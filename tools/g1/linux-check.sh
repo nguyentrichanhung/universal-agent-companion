@@ -69,6 +69,9 @@ def control(command, **params):
         s.settimeout(2)
         s.connect(os.environ['U2AC_SOCKET'])
         s.sendall((json.dumps({'control': command, **params})+'\n').encode())
+def overlay_window():
+    return xd('search', '--onlyvisible', '--pid', app.pid, '--name', '^U2AC$',
+              stderr=sp.DEVNULL).splitlines()[-1]
 def start(name, scale=1, *, need_window=True):
     global app, log
     sock = pathlib.Path(os.environ['U2AC_SOCKET'])
@@ -82,8 +85,7 @@ def start(name, scale=1, *, need_window=True):
             raise RuntimeError('overlay exited')
         try:
             if sock.exists():
-                w = xd('search', '--onlyvisible', '--pid', app.pid, '--name', '^U2AC$',
-                       stderr=sp.DEVNULL).splitlines()[-1] if need_window else None
+                w = overlay_window() if need_window else None
                 time.sleep(1)
                 return w
         except (sp.CalledProcessError, IndexError):
@@ -100,18 +102,26 @@ def stop():
 def geo(w):
     d = dict(line.strip().split(':', 1) for line in run('xwininfo', '-id', w).splitlines() if ':' in line)
     return tuple(int(d[k]) for k in ('Absolute upper-left X', 'Absolute upper-left Y', 'Width', 'Height'))
-def backdrop(rect):
+def setup_backdrop(rect, indices=()):
     gx, gy, gw, gh = rect
-    under.attributes('-zoomed', True)
-    under.deiconify()
-    under.update()
-    counter = xd('search', '--onlyvisible', '--name', f'^{title}$').splitlines()[-1]
-    xd('windowactivate', '--sync', counter)
-    time.sleep(.5)
-    ux, uy, uw, uh = geo(counter)
-    if not (ux <= gx and uy <= gy and ux + uw >= gx + gw and uy + uh >= gy + gh):
-        raise RuntimeError('cửa sổ nền kiểm tra không phủ hết overlay')
-    return int(counter)
+    reason = 'không mở được cửa sổ nền kiểm tra'
+    try:
+        under.attributes('-zoomed', True)
+        under.deiconify()
+        under.update()
+        counter = xd('search', '--onlyvisible', '--name', f'^{title}$').splitlines()[-1]
+        reason = 'không kích hoạt được cửa sổ nền kiểm tra'
+        xd('windowactivate', '--sync', counter, stderr=sp.DEVNULL)
+        reason = 'không đo được hình học cửa sổ nền kiểm tra'
+        time.sleep(.5)
+        ux, uy, uw, uh = geo(counter)
+        if ux <= gx and uy <= gy and ux + uw >= gx + gw and uy + uh >= gy + gh:
+            return int(counter)
+        reason = 'cửa sổ nền kiểm tra không phủ hết overlay'
+    except errors + (tk.TclError,):
+        pass
+    skip((item for item in indices if item not in results), reason)
+    return None
 def clicks():
     return sum(line.startswith('CLICK ') for line in log.read_text().splitlines()), under_clicks
 
@@ -125,8 +135,8 @@ def record(name, ok, detail):
 
 def skip(indices, reason, *, expected=False):
     global incomplete
-    incomplete |= not expected
     for item in indices:
+        incomplete |= not expected
         results[item] = None
         print(f'{items[item]}: SKIP — {reason}', flush=True)
 
@@ -195,7 +205,8 @@ def check_pack():
 
 def transparency():
     w = start('transparency'); rect = gx, gy, gw, gh = geo(w)
-    backdrop(rect)
+    if setup_backdrop(rect, (1,)) is None:
+        return
     corner = gx, gy, 8, 8
     shot('corner-visible', corner)
     xd('windowunmap', w); time.sleep(.5)
@@ -222,12 +233,18 @@ def demo():
     rose = check_pack()
     desk = None
     if under:
+        indices = (3, 4, 5, 6, 8, 11) if rose else (3, 4, 5, 6, 8, 10, 11)
+
         def prepare():
             nonlocal desk
-            w = xd('search', '--onlyvisible', '--pid', app.pid, '--name', '^U2AC$').splitlines()[-1]
+            # Missing overlay or unreadable overlay geometry is an app check failure.
+            w = overlay_window()
             rect = geo(w)
-            desk = (w, rect, backdrop(rect))
-        check((3, 4, 5, 6, 8, 10, 11) if not rose else (3, 4, 5, 6, 8, 11), prepare)
+            counter = setup_backdrop(rect, indices)
+            if counter is not None:
+                desk = (w, rect, counter)
+
+        check(indices, prepare)
     if rose:
         skip((10,), 'app đã chọn Rose Chibi, có pose chờ riêng', expected=True)
     elif 10 not in results and badge_missing:
@@ -300,9 +317,8 @@ def hidpi():
     w = start('hidpi', 2); rect = geo(w)
     hw, hh = rect[2:]
     record(7, hw == gw*2 and hh == gh*2, f'physical geometry={hw}x{hh}, expected={gw*2}x{gh*2}')
-    if under and shutil.which('import'):
+    if under and shutil.which('import') and setup_backdrop(rect) is not None:
         try:
-            backdrop(rect)
             shot('hidpi', rect)
         except errors as error:
             print(f'Không lấy được ảnh HiDPI: {error}', flush=True)
@@ -324,17 +340,20 @@ def replay():
 def display_available():
     if not os.environ.get('DISPLAY'):
         return False
-    probe = next((probe for probe in [('xwininfo', '-root'), (x, 'getdisplaygeometry'), ('xprop', '-root')]
-                  if shutil.which(probe[0])), None)
-    if probe:
-        try:
-            run(*probe, stderr=sp.DEVNULL)
-        except errors:
-            return False
-    return True
+    # Tk provides an independent X11 connection test if no CLI probe works.
+    probes = (('xwininfo', '-root'), (x, 'getdisplaygeometry'), ('xprop', '-root'),
+              (sys.executable, '-c', 'import tkinter as tk; root = tk.Tk(); root.withdraw(); root.destroy()'))
+    for probe in probes:
+        if shutil.which(probe[0]):
+            try:
+                run(*probe, stderr=sp.DEVNULL)
+                return True
+            except errors:
+                pass
+    return False
 
 if not display_available():
-    skip(items, 'không kết nối được màn hình X11')
+    skip(items, 'không xác nhận được kết nối màn hình X11')
     raise SystemExit(77)
 
 geometry_missing = missing_tools(x, 'xwininfo')
