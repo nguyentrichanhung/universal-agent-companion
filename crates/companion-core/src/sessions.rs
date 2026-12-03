@@ -47,23 +47,21 @@ impl SessionState {
     }
 
     fn presentation(&self, now_ms: u64) -> (u8, P, Option<u64>) {
-        if self.ended {
-            return self
-                .transient(now_ms)
-                .map_or((0, P::Idle, None), |(priority, state, until)| {
-                    (priority, state, Some(until))
-                });
-        }
-        let deadline = |at: Option<u64>, duration| {
-            at.map(|t| t.saturating_add(duration))
-                .filter(|&until| now_ms < until)
+        let transient = self.transient(now_ms);
+        let transient_presentation = || {
+            transient.map_or((0, P::Idle, None), |(priority, state, until)| {
+                (priority, state, Some(until))
+            })
         };
+        if self.ended {
+            return transient_presentation();
+        }
         if self.stale(now_ms) {
             (1, P::Unknown, None)
         } else if !self.approvals.is_empty() {
             (7, P::Waiting, None)
-        } else if let Some(until) = deadline(self.failed_at, ERROR_MS) {
-            (6, P::Error, Some(until))
+        } else if transient.is_some_and(|(_, state, _)| state == P::Error) {
+            transient_presentation()
         } else if let Some((_, category)) = self.tools.last() {
             let state = match category {
                 T::Read => P::Reading,
@@ -79,12 +77,8 @@ impl SessionState {
             (5, P::Working, None)
         } else if self.turn.is_some() {
             (4, P::Processing, None)
-        } else if let Some(until) = deadline(self.interrupted_at, INTERRUPTED_MS) {
-            (3, P::Interrupted, Some(until))
-        } else if let Some(until) = deadline(self.completed_at, COMPLETED_MS) {
-            (2, P::Completed, Some(until))
         } else {
-            (0, P::Idle, None)
+            transient_presentation()
         }
     }
 }

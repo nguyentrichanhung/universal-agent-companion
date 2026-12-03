@@ -611,3 +611,21 @@ fn ended_session_contributes_only_transient_and_later_event_is_fresh() {
     apply(&mut s, E::SessionStarted, "", None, "s", 5);
     assert_eq!(s.observe(5).state, P::Idle);
 }
+
+#[test]
+fn session_end_keeps_tool_failure_transient_without_turn_end() {
+    let mut s = Core::new(0);
+    apply(&mut s, E::TurnStarted, "", None, "s", 0);
+    apply(&mut s, E::ToolFailed, "a", None, "s", 100);
+    apply(&mut s, E::SessionEnded, "", None, "s", 110);
+    let snapshot = s.observe(120);
+    assert_eq!(
+        (
+            snapshot.state,
+            snapshot.transient_until_ms,
+            snapshot.active_sessions
+        ),
+        (P::Error, Some(4100), 0)
+    );
+    assert_eq!(s.observe(4100).state, P::Idle);
+}
