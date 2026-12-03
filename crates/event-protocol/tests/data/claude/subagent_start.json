@@ -1,0 +1,8 @@
+{
+  "session_id": "raw-session",
+  "hook_event_name": "SubagentStart",
+  "cwd": "/home/SECRET_PATH",
+  "transcript_path": "/home/SECRET_PATH",
+  "agent_id": "raw-agent",
+  "agent_type": "test"
+}

@@ -1,0 +1,10 @@
+[package]
+name = "u2ac-hook-bridge"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+u2ac-event-protocol = { path = "../event-protocol" }
+serde_json = "1"
+socket2 = "0.5"
+time = { version = "0.3", features = ["formatting"] }

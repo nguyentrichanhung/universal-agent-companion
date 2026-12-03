@@ -1,0 +1,311 @@
+use std::{
+    fs,
+    io::{Read, Write},
+    os::unix::{
+        fs::{symlink, DirBuilderExt, PermissionsExt},
+        net::{UnixListener, UnixStream},
+    },
+    path::PathBuf,
+    process::{Child, Command, Stdio},
+    sync::atomic::{AtomicUsize, Ordering},
+    time::{Duration, Instant},
+};
+use u2ac_event_protocol::event::AgentEvent;
+
+static NEXT: AtomicUsize = AtomicUsize::new(0);
+fn dir() -> PathBuf {
+    let path = PathBuf::from(format!(
+        "/tmp/u2ac-test-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    fs::DirBuilder::new().mode(0o700).create(&path).unwrap();
+    path
+}
+fn command(socket: &std::path::Path) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_u2ac-hook"));
+    command
+        .args(["--provider", "claude"])
+        .env("U2AC_SOCKET", socket)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    command
+}
+fn hook(socket: &std::path::Path, input: &[u8]) -> std::process::Output {
+    let mut command = command(socket);
+    let mut child = command.spawn().unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let input = input.to_vec();
+    let writer = std::thread::spawn(move || {
+        let _ = stdin.write_all(&input);
+    });
+    let output = child.wait_with_output().unwrap();
+    writer.join().unwrap();
+    assert!(output.status.success());
+    assert!(output.stdout.is_empty());
+    output
+}
+/// Like the real listener/overlay: socket 0600, otherwise the hook refuses to send.
+fn bind_private(path: &std::path::Path) -> UnixListener {
+    let listener = UnixListener::bind(path).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+    listener
+}
+const PAYLOAD: &[u8] = include_bytes!("../../event-protocol/tests/data/claude/pre_tool_use.json");
+#[test]
+fn absent_socket_fails_open() {
+    let d = dir();
+    let start = Instant::now();
+    hook(&d.join("none.sock"), PAYLOAD);
+    assert!(start.elapsed() < Duration::from_millis(150));
+    fs::remove_dir_all(d).unwrap();
+}
+#[test]
+fn stale_socket_fails_open() {
+    let d = dir();
+    let path = d.join("stale.sock");
+    drop(bind_private(&path));
+    let start = Instant::now();
+    hook(&path, PAYLOAD);
+    assert!(start.elapsed() < Duration::from_millis(150));
+    fs::remove_dir_all(d).unwrap();
+}
+#[test]
+fn oversized_and_malformed_input_fail_open() {
+    let d = dir();
+    let path = d.join("socket");
+    let listener = bind_private(&path);
+    listener.set_nonblocking(true).unwrap();
+    for input in [vec![b'x'; 2 * 1024 * 1024], b"not json".to_vec(), vec![]] {
+        hook(&path, &input);
+        assert!(listener.accept().is_err());
+    }
+    fs::remove_dir_all(d).unwrap();
+}
+#[test]
+fn delivers_normalized_event() {
+    let d = dir();
+    let path = d.join("socket");
+    let listener = bind_private(&path);
+    listener.set_nonblocking(true).unwrap();
+    hook(&path, PAYLOAD);
+    let (mut stream, _) = listener.accept().expect("hook must connect");
+    let mut line = String::new();
+    stream.read_to_string(&mut line).unwrap();
+    let event: AgentEvent = serde_json::from_str(&line).unwrap();
+    assert_eq!(event.provider, u2ac_event_protocol::event::Provider::Claude);
+    assert_eq!(line.lines().count(), 1);
+    assert!(!line.contains("SECRET_"));
+    fs::remove_dir_all(d).unwrap();
+}
+#[test]
+fn open_stdin_exits_successfully_without_sending() {
+    let d = dir();
+    let path = d.join("socket");
+    let listener = bind_private(&path);
+    listener.set_nonblocking(true).unwrap();
+    let start = Instant::now();
+    let mut child = command(&path).spawn().unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    stdin.write_all(PAYLOAD).unwrap();
+    while child.try_wait().unwrap().is_none() {
+        if start.elapsed() > Duration::from_secs(1) {
+            child.kill().unwrap();
+            child.wait().unwrap();
+            panic!("hook exceeded stdin deadline");
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success());
+    assert!(output.stdout.is_empty());
+    assert!(listener.accept().is_err());
+    drop(stdin);
+    fs::remove_dir_all(d).unwrap();
+}
+
+#[test]
+fn sender_and_listener_reject_existing_unsafe_directory() {
+    let d = dir();
+    let path = d.join("socket");
+    let listener = bind_private(&path);
+    listener.set_nonblocking(true).unwrap();
+    let alias = d.join("alias");
+    symlink(&d, &alias).unwrap();
+    for (index, unsafe_path) in [alias.join("socket"), path.clone()].iter().enumerate() {
+        if index == 1 {
+            fs::set_permissions(&d, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        hook(unsafe_path, PAYLOAD);
+        assert!(listener.accept().is_err());
+        let output = Command::new(env!("CARGO_BIN_EXE_u2ac-listen"))
+            .arg(d.join(format!("out-{index}.jsonl")))
+            .env("U2AC_SOCKET", unsafe_path)
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        assert!(String::from_utf8_lossy(&output.stderr).contains("PermissionDenied"));
+        assert!(path.exists());
+    }
+    fs::remove_dir_all(d).unwrap();
+}
+
+#[test]
+fn sender_rejects_symlink_at_socket_name() {
+    let d = dir();
+    let real = d.join("real.sock");
+    let listener = bind_private(&real);
+    listener.set_nonblocking(true).unwrap();
+    let alias = d.join("alias.sock");
+    symlink(&real, &alias).unwrap();
+    hook(&alias, PAYLOAD);
+    assert!(listener.accept().is_err());
+    hook(&real, PAYLOAD);
+    assert!(listener.accept().is_ok());
+    fs::remove_dir_all(d).unwrap();
+}
+
+#[test]
+fn sender_rejects_socket_open_to_others() {
+    let d = dir();
+    let path = d.join("socket");
+    let listener = bind_private(&path);
+    listener.set_nonblocking(true).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o666)).unwrap();
+    hook(&path, PAYLOAD);
+    assert!(listener.accept().is_err());
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    hook(&path, PAYLOAD);
+    assert!(listener.accept().is_ok());
+    fs::remove_dir_all(d).unwrap();
+}
+
+#[test]
+fn listener_drops_peer_that_never_ends_its_line() {
+    let d = dir();
+    let path = d.join("private/socket");
+    let out = d.join("out.jsonl");
+    let _listener = Capture(
+        Command::new(env!("CARGO_BIN_EXE_u2ac-listen"))
+            .arg(&out)
+            .env("U2AC_SOCKET", &path)
+            .spawn()
+            .unwrap(),
+    );
+    let start = Instant::now();
+    while !path.exists() && start.elapsed() < Duration::from_secs(3) {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    // Trickle bytes without a newline, keeping the connection open past the deadline.
+    let mut slow = UnixStream::connect(&path).unwrap();
+    let trickle = std::thread::spawn(move || {
+        for _ in 0..80 {
+            if slow.write_all(b" ").is_err() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    });
+    std::thread::sleep(Duration::from_millis(200));
+    hook(&path, PAYLOAD);
+    let start = Instant::now();
+    while fs::read_to_string(&out).unwrap_or_default().is_empty()
+        && start.elapsed() < Duration::from_secs(10)
+    {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let waited = start.elapsed();
+    assert_eq!(fs::read_to_string(&out).unwrap().lines().count(), 1);
+    assert!(waited < Duration::from_secs(7), "waited {waited:?}");
+    trickle.join().unwrap();
+    fs::remove_dir_all(d).unwrap();
+}
+
+struct Capture(Child);
+impl Drop for Capture {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+#[test]
+fn listener_and_replay_filter_control_lines() {
+    let d = dir();
+    let path = d.join("private/socket");
+    let out = d.join("out.jsonl");
+    let listener = Capture(
+        Command::new(env!("CARGO_BIN_EXE_u2ac-listen"))
+            .arg(&out)
+            .env("U2AC_SOCKET", &path)
+            .spawn()
+            .unwrap(),
+    );
+    let start = Instant::now();
+    while !path.exists() && start.elapsed() < Duration::from_secs(3) {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(path.exists());
+    assert_eq!(
+        fs::metadata(path.parent().unwrap())
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o700
+    );
+    assert_eq!(
+        fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    assert_eq!(
+        fs::metadata(&out).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    {
+        let mut stream = UnixStream::connect(&path).unwrap();
+        stream.write_all(b"\xff\n").unwrap();
+    }
+    hook(&path, PAYLOAD);
+    let start = Instant::now();
+    while !fs::read_to_string(&out).unwrap_or_default().ends_with('\n')
+        && start.elapsed() < Duration::from_secs(3)
+    {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let event = fs::read_to_string(&out).unwrap();
+    assert!(serde_json::from_str::<AgentEvent>(&event).is_ok());
+    {
+        let mut stream = UnixStream::connect(&path).unwrap();
+        let mut invalid: serde_json::Value = serde_json::from_str(&event).unwrap();
+        invalid["host_id"] = "SECRET_CONTEXT!".into();
+        writeln!(stream, "{invalid}").unwrap();
+        // Oversized but otherwise valid input must not be parsed or recorded.
+        writeln!(stream, "{}{}", " ".repeat(65537), event.trim()).unwrap();
+        writeln!(stream, "  {}  ", event.trim()).unwrap();
+    }
+    let input = d.join("replay.jsonl");
+    fs::write(&input, format!("{{\"control\":\"ignored\"}}\n{event}")).unwrap();
+    assert!(Command::new(env!("CARGO_BIN_EXE_u2ac-replay"))
+        .arg(&input)
+        .args(["--delay-ms", "0"])
+        .env("U2AC_SOCKET", &path)
+        .status()
+        .unwrap()
+        .success());
+    let start = Instant::now();
+    while fs::read(&out)
+        .unwrap()
+        .iter()
+        .filter(|&&b| b == b'\n')
+        .count()
+        < 3
+        && start.elapsed() < Duration::from_secs(3)
+    {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    drop(listener);
+    assert_eq!(fs::read_to_string(&out).unwrap(), event.repeat(3));
+    fs::remove_dir_all(d).unwrap();
+}

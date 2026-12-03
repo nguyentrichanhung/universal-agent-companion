@@ -1,0 +1,6 @@
+{
+  "session_id": "raw-session",
+  "hook_event_name": "SessionEnd",
+  "cwd": "/home/SECRET_PATH",
+  "transcript_path": "/home/SECRET_PATH"
+}
