@@ -19,7 +19,8 @@ impl Temp {
                 .as_nanos()
         ));
         fs::create_dir(&p).unwrap();
-        Self(p)
+        fs::set_permissions(&p, fs::Permissions::from_mode(0o700)).unwrap();
+        Self(fs::canonicalize(p).unwrap())
     }
     fn path(&self) -> &Path {
         &self.0
@@ -82,6 +83,7 @@ fn build_replaces_existing_atomically() {
     let temp = Temp::new();
     let (template, hook, dest) = temp.template();
     fs::create_dir(&dest).unwrap();
+    fs::set_permissions(&dest, fs::Permissions::from_mode(0o700)).unwrap();
     fs::write(dest.join("extra"), "old").unwrap();
     marketplace::build(&template, &hook, &dest, "2").unwrap();
     assert!(!dest.join("extra").exists());
@@ -129,11 +131,29 @@ fn fingerprint_detects_content_and_mode_change_and_missing_file() {
 }
 #[test]
 fn run_times_out_and_kills() {
+    let temp = Temp::new();
+    let pidfile = temp.path().join("pid");
     let start = Instant::now();
-    let out = run::run("sleep", &["5"], Duration::from_millis(200)).unwrap();
+    let out = run::run(
+        "sh",
+        &[
+            "-c",
+            "echo $$ > \"$1\"; exec sleep 5",
+            "sh",
+            pidfile.to_str().unwrap(),
+        ],
+        Duration::from_millis(200),
+    )
+    .unwrap();
     assert!(out.timed_out);
     assert!(start.elapsed() < Duration::from_secs(1));
     assert!(out.code.is_none());
+    let pid: libc::pid_t = fs::read_to_string(pidfile).unwrap().trim().parse().unwrap();
+    assert_eq!(unsafe { libc::kill(pid, 0) }, -1);
+    assert_eq!(
+        std::io::Error::last_os_error().raw_os_error(),
+        Some(libc::ESRCH)
+    );
 }
 #[test]
 fn run_captures_exit_code_and_output() {
@@ -147,4 +167,82 @@ fn run_captures_exit_code_and_output() {
     assert_eq!(out.stdout, "hello");
     assert_eq!(out.stderr, "error");
     assert!(!out.timed_out);
+}
+
+#[test]
+fn build_refuses_shared_writable_parent() {
+    let temp = Temp::new();
+    let (template, hook, _) = temp.template();
+    let parent = temp.path().join("unsafe");
+    fs::create_dir(&parent).unwrap();
+    fs::set_permissions(&parent, fs::Permissions::from_mode(0o777)).unwrap();
+    fs::write(parent.join("keep"), "untouched").unwrap();
+    assert!(marketplace::build(&template, &hook, &parent.join("marketplace"), "1").is_err());
+    assert_eq!(
+        fs::read_to_string(parent.join("keep")).unwrap(),
+        "untouched"
+    );
+    assert_eq!(fs::read_dir(parent).unwrap().count(), 1);
+}
+#[test]
+fn upgrade_keeps_manifest_continuously_readable() {
+    use std::sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    };
+    let temp = Temp::new();
+    let (template, hook, dest) = temp.template();
+    marketplace::build(&template, &hook, &dest, "old").unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let done = stop.clone();
+    let manifest = dest.join("manifest.json");
+    let reader = std::thread::spawn(move || {
+        let mut reads = 0;
+        while !done.load(Ordering::Relaxed) {
+            let text = fs::read_to_string(&manifest).expect("manifest disappeared");
+            assert!(text == "old and old" || text == "new and new");
+            reads += 1;
+        }
+        reads
+    });
+    for _ in 0..100 {
+        marketplace::build(&template, &hook, &dest, "new").unwrap();
+    }
+    stop.store(true, Ordering::Relaxed);
+    assert!(reader.join().unwrap() > 0);
+}
+
+#[test]
+fn fingerprint_try_take_reports_non_file_and_missing() {
+    let temp = Temp::new();
+    let missing = temp.path().join("missing");
+    assert_eq!(fingerprint::try_take(&[missing]).unwrap()[0].state, None);
+    assert!(fingerprint::try_take(&[temp.path().to_path_buf()]).is_err());
+}
+
+#[test]
+fn failed_build_preserves_live_marketplace_and_removes_stage() {
+    let temp = Temp::new();
+    let (template, hook, dest) = temp.template();
+    marketplace::build(&template, &hook, &dest, "old").unwrap();
+    fs::remove_file(hook).unwrap();
+    assert!(marketplace::build(&template, &temp.path().join("missing"), &dest, "new").is_err());
+    assert_eq!(
+        fs::read_to_string(dest.join("manifest.json")).unwrap(),
+        "old and old"
+    );
+    assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 2);
+}
+
+#[test]
+fn build_refuses_shared_writable_ancestor() {
+    let temp = Temp::new();
+    let (template, hook, _) = temp.template();
+    let ancestor = temp.path().join("shared");
+    let parent = ancestor.join("private");
+    fs::create_dir_all(&parent).unwrap();
+    fs::set_permissions(&ancestor, fs::Permissions::from_mode(0o770)).unwrap();
+    fs::set_permissions(&parent, fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(marketplace::build(&template, &hook, &parent.join("marketplace"), "1").is_err());
+    assert_eq!(fs::read_dir(parent).unwrap().count(), 0);
 }
