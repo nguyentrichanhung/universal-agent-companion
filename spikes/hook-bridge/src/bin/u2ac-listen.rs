@@ -1,12 +1,39 @@
 use std::{
     fs::OpenOptions,
-    io::{self, BufReader, Write},
-    os::unix::fs::OpenOptionsExt,
+    io::{self, BufReader, Read, Write},
+    os::unix::{fs::OpenOptionsExt, net::UnixStream},
+    time::{Duration, Instant},
 };
 use u2ac_protocol::{
     event::{validate, AgentEvent},
     socket::{bind, read_lines, socket_path},
 };
+
+/// A capture peer gets this long in total; the listener is sequential, so a slow or
+/// never-ending peer must not hold it.
+const CONNECTION_DEADLINE: Duration = Duration::from_secs(5);
+
+struct Deadline {
+    stream: UnixStream,
+    until: Instant,
+}
+
+impl Read for Deadline {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let left = self.until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        match self.stream.set_read_timeout(Some(left)) {
+            Ok(()) => {}
+            // macOS: EINVAL once the peer has closed; reads then hit EOF and cannot block.
+            Err(err) if err.kind() == io::ErrorKind::InvalidInput => {}
+            // No limit could be set: do not enter a read that might block forever.
+            Err(err) => return Err(err),
+        }
+        self.stream.read(buf)
+    }
+}
 
 fn main() -> io::Result<()> {
     let mut args = std::env::args_os().skip(1);
@@ -28,10 +55,10 @@ fn main() -> io::Result<()> {
     for stream in listener.incoming() {
         let mut result = Ok(());
         // A peer that disconnects mid-line must not stop the capture listener.
-        let stream = stream?;
-        // A peer that never ends its line must not hold the sequential capture listener.
-        // macOS returns EINVAL here if the peer already closed; that peer cannot block us anyway.
-        let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(5)));
+        let stream = Deadline {
+            stream: stream?,
+            until: Instant::now() + CONNECTION_DEADLINE,
+        };
         let _ = read_lines(BufReader::new(stream), |line| {
             if result.is_ok() {
                 if let Ok(event) = serde_json::from_slice::<AgentEvent>(line) {

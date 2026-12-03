@@ -11,7 +11,7 @@ Codex / Claude Code → hook chính thức → u2ac-hook → Unix socket → u2a
 fixture thật hoặc tổng hợp → u2ac-replay → Unix socket → overlay/Rust reducer → Tauri IPC → WebView
 ```
 
-`verified`: Codex TUI trên máy kiểm khởi chạy hook từ daemon `codex app-server`; `U2AC_SOCKET` của terminal không truyền tới hook. `codex exec` không có giới hạn này trong lần thử. Trên Linux dùng `$XDG_RUNTIME_DIR/u2ac/ingress.sock` mặc định; `$TMPDIR/u2ac/ingress.sock` là đường dẫn trong checklist Mac (runtime `unknown`). Listener và overlay không cùng bind một đường dẫn. Spike dùng thư mục 0700/socket 0600; setup overlay hiện panic nếu thư mục socket không phải 0700. Capture thô tùy chọn canonicalize `/tmp` nên chỉ dùng trên Linux. Xem [socket](../../spikes/protocol/src/socket.rs), [ingress](../../spikes/overlay/src-tauri/src/ingress.rs) và [ma trận](../integration/PROVIDER_CAPABILITIES.md).
+`verified`: Codex TUI trên máy kiểm khởi chạy hook từ daemon `codex app-server`; `U2AC_SOCKET` của terminal không truyền tới hook. `codex exec` không có giới hạn này trong lần thử. Trên Linux dùng `$XDG_RUNTIME_DIR/u2ac/ingress.sock` mặc định; trên macOS là `<thư mục tạm của hệ điều hành>/u2ac/ingress.sock` (`confstr`, bình thường trùng `$TMPDIR`), đã chạy trên Mac thật. Listener và overlay không cùng bind một đường dẫn. Spike dùng thư mục 0700/socket 0600; setup overlay hiện panic nếu thư mục socket không phải 0700. Capture thô tùy chọn canonicalize `/tmp` nên chỉ dùng trên Linux. Xem [socket](../../spikes/protocol/src/socket.rs), [ingress](../../spikes/overlay/src-tauri/src/ingress.rs) và [ma trận](../integration/PROVIDER_CAPABILITIES.md).
 
 ## Luồng sản phẩm đề xuất
 

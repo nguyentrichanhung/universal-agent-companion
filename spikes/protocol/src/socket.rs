@@ -22,11 +22,13 @@ pub fn private_dir_ok(dir: &Path) -> bool {
     })
 }
 
-/// Sender-side check: private parent dir and the endpoint itself is our own socket, not a symlink.
+/// Sender-side check: private parent dir and the endpoint is our own 0600 socket, not a symlink.
 pub fn private_socket_ok(path: &Path) -> bool {
     private_dir_ok(parent_dir(path))
         && fs::symlink_metadata(path).is_ok_and(|meta| {
-            meta.file_type().is_socket() && meta.uid() == unsafe { libc::geteuid() }
+            meta.file_type().is_socket()
+                && meta.uid() == unsafe { libc::geteuid() }
+                && meta.mode() & 0o077 == 0
         })
 }
 

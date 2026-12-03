@@ -9,7 +9,7 @@ Trạng thái: bản nháp Phase 0, cập nhật theo bằng chứng thật. Ng�
 | Codex | https://developers.openai.com/codex/hooks | `codex-cli 0.172.0` |
 | Claude Code | https://code.claude.com/docs/en/hooks | Claude Code `2.1.333` |
 
-Nhãn: `verified` = có sự kiện thật trong fixture đã commit; `documented` = có trong tài liệu chính thức, chưa thu được; `unsupported` = tài liệu không có hook tương ứng; `untested` = có thể có nhưng chưa có môi trường kiểm.
+Nhãn: `verified` = có sự kiện thật trong fixture đã commit; `observed` = có sự kiện thật trong capture trên Mac của người dùng, đã kiểm sạch nhưng không commit (nằm ngoài Git); `documented` = có trong tài liệu chính thức, chưa thu được; `unsupported` = tài liệu không có hook tương ứng; `untested` = có thể có nhưng chưa có môi trường kiểm.
 
 ## Cài đặt và tin cậy hook
 
@@ -32,23 +32,23 @@ Cột: CLI-L = CLI trên Linux (máy này), CLI-M = CLI trên macOS, DT-M = Desk
 
 | EventKind | Hook Codex | Codex CLI-L | Codex CLI-M | Codex DT-M | Hook Claude | Claude CLI-L | Claude CLI-M | Claude DT-M |
 |---|---|---|---|---|---|---|---|---|
-| session.started | SessionStart | verified | verified | verified | SessionStart | verified | verified | verified |
-| session.ended | SessionEnd | verified | verified | untested | SessionEnd | verified | verified | untested |
-| turn.started | UserPromptSubmit | verified | verified | verified | UserPromptSubmit | verified | verified | verified |
-| turn.completed | Stop | verified | verified | verified | Stop | verified | verified | verified |
+| session.started | SessionStart | verified | observed | observed | SessionStart | verified | observed | observed |
+| session.ended | SessionEnd | verified | observed | untested | SessionEnd | verified | observed | untested |
+| turn.started | UserPromptSubmit | verified | observed | observed | UserPromptSubmit | verified | observed | observed |
+| turn.completed | Stop | verified | observed | observed | Stop | verified | observed | observed |
 | turn.failed | — | unsupported | — | — | StopFailure | documented | untested | untested |
 | turn.interrupted | Interrupt | verified | untested | untested | — | unsupported | — | — |
-| tool.started | PreToolUse | verified | verified | verified | PreToolUse | verified | verified | verified |
-| tool.completed | PostToolUse | verified | verified | verified | PostToolUse | verified | verified | verified |
+| tool.started | PreToolUse | verified | observed | observed | PreToolUse | verified | observed | observed |
+| tool.completed | PostToolUse | verified | observed | observed | PostToolUse | verified | observed | observed |
 | tool.failed | — (PostToolUse cũng chạy khi Bash exit ≠ 0) | unsupported | — | — | PostToolUseFailure | verified | untested | untested |
 | approval.requested | PermissionRequest | verified | untested | untested | PermissionRequest | verified | untested | untested |
 | approval.resolved | — | unsupported | — | — | — | unsupported | — | — |
 | subagent.started | SubagentStart | documented | untested | untested | SubagentStart | documented | untested | untested |
-| subagent.ended | SubagentStop | documented | untested | untested | SubagentStop | verified (fixture tương tác) | untested | verified |
+| subagent.ended | SubagentStop | documented | untested | untested | SubagentStop | verified (fixture tương tác) | untested | observed |
 
 `approval.requested` và `turn.interrupted` đã xác minh bằng phiên tương tác thật (`docs/validation/INTERACTIVE_CAPTURE.md`).
 
-Cột macOS lấy từ lượt kiểm của người dùng ngày 2026-12-03 (macOS 15.7.7, Apple M1; Claude Code 2.1.326, Codex CLI 0.173.0). Mỗi CLI chạy một tác vụ đọc file, thu 6 sự kiện; các hàng còn `untested` không xuất hiện trong tác vụ đó. Claude Desktop (tab Code) thu 20 sự kiện; không thấy `session.ended` vì phiên chưa đóng khi dừng listener. Codex Desktop (môi trường Local, engine nhúng 0.171.0-alpha.13.2): lượt đầu 0 sự kiện dù hook đã bật; sau khi duyệt lại hook, nhận 24 sự kiện. Nguyên nhân lượt đầu chưa xác định (xem [báo cáo kiểm chứng](../validation/TECHNICAL_VALIDATION.md), mục macOS).
+Cột macOS lấy từ lượt kiểm của người dùng ngày 2026-12-03 (macOS 15.7.7, Apple M1; Claude Code 2.1.326, Codex CLI 0.173.0). Mỗi CLI chạy một tác vụ đọc file, thu 6 sự kiện; các hàng còn `untested` không xuất hiện trong tác vụ đó. Claude Desktop (tab Code) thu 20 sự kiện; không thấy `session.ended` vì phiên chưa đóng khi dừng listener. Codex Desktop (môi trường Local, engine nhúng 0.171.0-alpha.13.2): lượt đầu 0 sự kiện dù hook đã bật; ở lượt thử lại sau khi duyệt lại hook, nhận 24 sự kiện. Một lượt thử lại thành công không chứng minh độ tin cậy ngay từ lần cài đầu. Nguyên nhân lượt đầu chưa xác định (xem [báo cáo kiểm chứng](../validation/TECHNICAL_VALIDATION.md), mục macOS).
 
 ## Hành vi quan sát được trong phiên tương tác
 

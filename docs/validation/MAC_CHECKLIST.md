@@ -26,7 +26,7 @@ export U2AC_PACK_DIR=~/u2ac-spike/character-pack
 
 Nếu tên binary bên trong `Contents/MacOS/` khác, dùng tên có trong thư mục đó.
 
-**Socket:** mọi bước trong checklist dùng socket mặc định `$TMPDIR/u2ac/ingress.sock`, không đặt `U2AC_SOCKET`. Lý do: trên Linux đã thấy hook của Codex TUI chạy từ daemon nền nên không thấy biến môi trường của terminal; Desktop có thể chạy hook từ môi trường khác Terminal; đây là giả thuyết cần kiểm ở mục 7. Overlay và `u2ac-listen` không chạy cùng lúc vì cùng dùng một socket.
+**Socket:** mọi bước trong checklist dùng socket mặc định `$(getconf DARWIN_USER_TEMP_DIR)u2ac/ingress.sock` (thư mục tạm theo user do hệ điều hành cấp, bình thường trùng `$TMPDIR`), không đặt `U2AC_SOCKET`. Thứ tự chọn trong code: `U2AC_SOCKET` → thư mục tạm của hệ điều hành → `$TMPDIR` → `/tmp/u2ac-$UID`. Lý do: trên Linux đã thấy hook của Codex TUI chạy từ daemon nền nên không thấy biến môi trường của terminal; Desktop có thể chạy hook từ môi trường khác Terminal; đây là giả thuyết cần kiểm ở mục 7. Overlay và `u2ac-listen` không chạy cùng lúc vì cùng dùng một socket.
 
 ## 2. Yêu cầu cứng (một mục FAIL là dừng G0)
 
@@ -70,10 +70,12 @@ cd ~/u2ac-spike
 check=$(mktemp -d "${TMPDIR%/}/u2ac-fail-open.XXXXXXXX")
 export U2AC_SOCKET="$check/missing.sock"
 time bin/u2ac-hook --provider claude < capture/pre_tool_use.json > "$check/stdout"
-hook_rc=$?   # not "status": read-only in zsh, the default macOS shell
+hook_rc=$?
 printf 'exit=%s, stdout bytes=' "$hook_rc"; wc -c < "$check/stdout"
 unset U2AC_SOCKET
 ```
+
+Biến tên `hook_rc`, không dùng `status` (biến chỉ đọc trong zsh). Không thêm chú thích `#` trên cùng dòng: zsh tương tác mặc định không coi `#` là chú thích.
 
 - Kỳ vọng `exit=0`, stdout 0 byte, `real` < 0,2 s: ______
 
@@ -110,7 +112,7 @@ wait "$listener" 2>/dev/null || true
 wc -l "$results/mac-cli.jsonl"
 ```
 
-Nếu Codex exit 0 mà không có sự kiện Codex nào trong file, nghĩa là hook chưa được trust: ghi lại đúng như vậy, đừng coi là PASS. Phiên bản: `claude --version` ______, `codex --version` ______.
+Nếu Codex exit 0 mà không có sự kiện Codex nào trong file, ghi đúng là **không thu được sự kiện**, không coi là PASS. Chưa trust hook là một nguyên nhân có thể, không phải kết luận. Phiên bản: `claude --version` ______, `codex --version` ______.
 
 - Số dòng sự kiện thu được của mỗi provider: ______ (gửi file `mac-cli.jsonl`; file chỉ chứa sự kiện đã làm sạch)
 
@@ -157,10 +159,13 @@ grep DRAG ~/u2ac-spike/overlay.log
 
 ### 9.2 Codex Desktop, có ghi chẩn đoán
 
-Dùng lại project thử `$scratch` của mục 6 (đã trust). Bọc hook bằng một script chẩn đoán chỉ ghi giờ, `TMPDIR` và việc socket có tồn tại hay không. Script không ghi nội dung prompt hay payload.
+**Trước tiên thoát overlay của 9.1** (menu bar → `Thoát`, hoặc `pkill -f "U2AC Spike.app/Contents/MacOS/u2ac-overlay"`). Overlay và listener dùng cùng một socket; nếu overlay còn chạy, listener không bind được và file kết quả rỗng giống một lượt "0 sự kiện" giả.
+
+Dùng lại project thử `$scratch` của mục 6 (đã trust). Bọc hook bằng một script chẩn đoán chỉ ghi giờ, `TMPDIR` và việc socket có tồn tại hay không; không ghi prompt hay payload.
 
 ```bash
 cd "$scratch"
+cp .codex/hooks.json .codex/hooks.json.bak
 cat > u2ac-diag.sh <<'SH'
 #!/bin/sh
 d=$(getconf DARWIN_USER_TEMP_DIR)
@@ -172,16 +177,22 @@ sed -i '' "s#[^\"]*/u2ac-hook --provider codex#$scratch/u2ac-diag.sh --provider 
 grep -c u2ac-diag.sh .codex/hooks.json
 unset U2AC_SOCKET
 ~/u2ac-spike/bin/u2ac-listen "$results/mac-desktop-2.jsonl" &
+listener=$!
+sleep 1
+kill -0 "$listener" && echo "listener running" || echo "LISTENER FAILED - stop here"
 ```
 
-Hook đã đổi, nên Codex Desktop sẽ yêu cầu duyệt lại: vào Settings > Hooks và duyệt **chỉ các hook của project này**. Gửi một prompt trong Codex Desktop ở project `$scratch`, chờ xong, rồi:
+Hook đã đổi, nên Codex Desktop sẽ yêu cầu duyệt lại: vào Settings > Hooks và duyệt **chỉ các hook của project này**. Gửi một prompt trong Codex Desktop ở project `$scratch` (môi trường **Local**), chờ xong, rồi:
 
 ```bash
-kill %1
+kill "$listener"; wait "$listener" 2>/dev/null
 cat "$HOME/u2ac-diag.txt"
 grep -c '"provider":"codex"' "$results/mac-desktop-2.jsonl"
+# Dọn: trả hook về như cũ, bỏ wrapper và log chẩn đoán
+mv .codex/hooks.json.bak .codex/hooks.json
+rm -f u2ac-diag.sh "$HOME/u2ac-diag.txt"
 ```
 
 - `u2ac-diag.txt` có dòng nào không (có = hook đã chạy): ______ ; `TMPDIR=` ghi gì: ______
 - Số sự kiện `codex` thu được: ______
-- Gửi `u2ac-diag.txt` và `mac-desktop-2.jsonl`. Sau khi kiểm xong, xoá `$HOME/u2ac-diag.txt`.
+- Gửi `mac-desktop-2.jsonl` và nội dung `u2ac-diag.txt` (in ra trước khi dọn).

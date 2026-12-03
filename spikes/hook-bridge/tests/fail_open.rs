@@ -46,6 +46,12 @@ fn hook(socket: &std::path::Path, input: &[u8]) -> std::process::Output {
     assert!(output.stdout.is_empty());
     output
 }
+/// Like the real listener/overlay: socket 0600, otherwise the hook refuses to send.
+fn bind_private(path: &std::path::Path) -> UnixListener {
+    let listener = UnixListener::bind(path).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+    listener
+}
 const PAYLOAD: &[u8] = include_bytes!("../../protocol/tests/data/claude/pre_tool_use.json");
 #[test]
 fn absent_socket_fails_open() {
@@ -59,7 +65,7 @@ fn absent_socket_fails_open() {
 fn stale_socket_fails_open() {
     let d = dir();
     let path = d.join("stale.sock");
-    drop(UnixListener::bind(&path).unwrap());
+    drop(bind_private(&path));
     let start = Instant::now();
     hook(&path, PAYLOAD);
     assert!(start.elapsed() < Duration::from_millis(150));
@@ -69,7 +75,7 @@ fn stale_socket_fails_open() {
 fn oversized_and_malformed_input_fail_open() {
     let d = dir();
     let path = d.join("socket");
-    let listener = UnixListener::bind(&path).unwrap();
+    let listener = bind_private(&path);
     listener.set_nonblocking(true).unwrap();
     for input in [vec![b'x'; 2 * 1024 * 1024], b"not json".to_vec(), vec![]] {
         hook(&path, &input);
@@ -81,7 +87,7 @@ fn oversized_and_malformed_input_fail_open() {
 fn delivers_normalized_event() {
     let d = dir();
     let path = d.join("socket");
-    let listener = UnixListener::bind(&path).unwrap();
+    let listener = bind_private(&path);
     listener.set_nonblocking(true).unwrap();
     hook(&path, PAYLOAD);
     let (mut stream, _) = listener.accept().expect("hook must connect");
@@ -97,7 +103,7 @@ fn delivers_normalized_event() {
 fn open_stdin_exits_successfully_without_sending() {
     let d = dir();
     let path = d.join("socket");
-    let listener = UnixListener::bind(&path).unwrap();
+    let listener = bind_private(&path);
     listener.set_nonblocking(true).unwrap();
     let start = Instant::now();
     let mut child = command(&path).spawn().unwrap();
@@ -123,7 +129,7 @@ fn open_stdin_exits_successfully_without_sending() {
 fn sender_and_listener_reject_existing_unsafe_directory() {
     let d = dir();
     let path = d.join("socket");
-    let listener = UnixListener::bind(&path).unwrap();
+    let listener = bind_private(&path);
     listener.set_nonblocking(true).unwrap();
     let alias = d.join("alias");
     symlink(&d, &alias).unwrap();
@@ -149,7 +155,7 @@ fn sender_and_listener_reject_existing_unsafe_directory() {
 fn sender_rejects_symlink_at_socket_name() {
     let d = dir();
     let real = d.join("real.sock");
-    let listener = UnixListener::bind(&real).unwrap();
+    let listener = bind_private(&real);
     listener.set_nonblocking(true).unwrap();
     let alias = d.join("alias.sock");
     symlink(&real, &alias).unwrap();
@@ -157,6 +163,62 @@ fn sender_rejects_symlink_at_socket_name() {
     assert!(listener.accept().is_err());
     hook(&real, PAYLOAD);
     assert!(listener.accept().is_ok());
+    fs::remove_dir_all(d).unwrap();
+}
+
+#[test]
+fn sender_rejects_socket_open_to_others() {
+    let d = dir();
+    let path = d.join("socket");
+    let listener = bind_private(&path);
+    listener.set_nonblocking(true).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o666)).unwrap();
+    hook(&path, PAYLOAD);
+    assert!(listener.accept().is_err());
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    hook(&path, PAYLOAD);
+    assert!(listener.accept().is_ok());
+    fs::remove_dir_all(d).unwrap();
+}
+
+#[test]
+fn listener_drops_peer_that_never_ends_its_line() {
+    let d = dir();
+    let path = d.join("private/socket");
+    let out = d.join("out.jsonl");
+    let _listener = Capture(
+        Command::new(env!("CARGO_BIN_EXE_u2ac-listen"))
+            .arg(&out)
+            .env("U2AC_SOCKET", &path)
+            .spawn()
+            .unwrap(),
+    );
+    let start = Instant::now();
+    while !path.exists() && start.elapsed() < Duration::from_secs(3) {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    // Trickle bytes without a newline, keeping the connection open past the deadline.
+    let mut slow = UnixStream::connect(&path).unwrap();
+    let trickle = std::thread::spawn(move || {
+        for _ in 0..80 {
+            if slow.write_all(b" ").is_err() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    });
+    std::thread::sleep(Duration::from_millis(200));
+    hook(&path, PAYLOAD);
+    let start = Instant::now();
+    while fs::read_to_string(&out).unwrap_or_default().is_empty()
+        && start.elapsed() < Duration::from_secs(10)
+    {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let waited = start.elapsed();
+    assert_eq!(fs::read_to_string(&out).unwrap().lines().count(), 1);
+    assert!(waited < Duration::from_secs(7), "waited {waited:?}");
+    trickle.join().unwrap();
     fs::remove_dir_all(d).unwrap();
 }
 
