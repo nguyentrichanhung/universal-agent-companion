@@ -1,0 +1,15 @@
+{
+  "name": "u2ac-local",
+  "owner": {
+    "name": "U2AC"
+  },
+  "description": "Marketplace cục bộ của U2AC trên máy này.",
+  "plugins": [
+    {
+      "name": "u2ac",
+      "description": "U2AC: nhân vật 2D trên màn hình phản ứng theo phiên Claude Code / Codex. Hook chỉ gửi sự kiện đã chuẩn hoá tới companion trên máy này.",
+      "version": "@VERSION@",
+      "source": "./plugins/u2ac"
+    }
+  ]
+}

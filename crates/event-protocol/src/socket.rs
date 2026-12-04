@@ -70,7 +70,18 @@ pub fn bind(path: &Path) -> io::Result<UnixListener> {
     Ok(listener)
 }
 
-pub fn read_lines(mut reader: impl BufRead, mut handle: impl FnMut(&[u8])) -> io::Result<()> {
+pub fn read_lines(reader: impl BufRead, mut handle: impl FnMut(&[u8])) -> io::Result<()> {
+    try_read_lines(reader, |_, line| {
+        handle(line);
+        Ok(())
+    })
+}
+
+/// Reads bounded lines and stops immediately if the handler fails.
+pub fn try_read_lines<R: BufRead>(
+    mut reader: R,
+    mut handle: impl FnMut(&mut R, &[u8]) -> io::Result<()>,
+) -> io::Result<()> {
     let mut line = Vec::new();
     let mut oversized = false;
     loop {
@@ -87,7 +98,7 @@ pub fn read_lines(mut reader: impl BufRead, mut handle: impl FnMut(&[u8])) -> io
         reader.consume(len + usize::from(newline.is_some()));
         if newline.is_some() {
             if !oversized {
-                handle(&line);
+                handle(&mut reader, &line)?;
             }
             line.clear();
             oversized = false;
@@ -135,6 +146,59 @@ fn darwin_user_temp_dir() -> Option<PathBuf> {
     }
     buf.truncate(len - 1); // drop the trailing NUL
     Some(std::ffi::OsString::from_vec(buf).into())
+}
+
+/// Limits the total time a peer can spend sending a stream.
+pub struct DeadlineReader {
+    pub stream: UnixStream,
+    pub until: Instant,
+}
+
+impl Read for DeadlineReader {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let left = self.until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        match self.stream.set_read_timeout(Some(left)) {
+            Ok(()) => {}
+            // macOS may return EINVAL after the peer has closed.
+            Err(err) if err.kind() == io::ErrorKind::InvalidInput => {}
+            Err(err) => return Err(err),
+        }
+        self.stream.read(buf)
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub fn peer_uid(stream: &UnixStream) -> io::Result<u32> {
+    use std::os::fd::AsRawFd;
+    let mut credentials: libc::ucred = unsafe { std::mem::zeroed() };
+    let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+    let result = unsafe {
+        libc::getsockopt(
+            stream.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_PEERCRED,
+            (&mut credentials as *mut libc::ucred).cast(),
+            &mut len,
+        )
+    };
+    if result == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(credentials.uid)
+}
+
+#[cfg(target_os = "macos")]
+pub fn peer_uid(stream: &UnixStream) -> io::Result<u32> {
+    use std::os::fd::AsRawFd;
+    let mut uid = 0;
+    let mut gid = 0;
+    if unsafe { libc::getpeereid(stream.as_raw_fd(), &mut uid, &mut gid) } == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(uid)
 }
 
 #[cfg(test)]
@@ -220,57 +284,4 @@ mod tests {
             }
         }
     }
-}
-
-/// Limits the total time a peer can spend sending a stream.
-pub struct DeadlineReader {
-    pub stream: UnixStream,
-    pub until: Instant,
-}
-
-impl Read for DeadlineReader {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let left = self.until.saturating_duration_since(Instant::now());
-        if left.is_zero() {
-            return Err(io::ErrorKind::TimedOut.into());
-        }
-        match self.stream.set_read_timeout(Some(left)) {
-            Ok(()) => {}
-            // macOS may return EINVAL after the peer has closed.
-            Err(err) if err.kind() == io::ErrorKind::InvalidInput => {}
-            Err(err) => return Err(err),
-        }
-        self.stream.read(buf)
-    }
-}
-
-#[cfg(target_os = "linux")]
-pub fn peer_uid(stream: &UnixStream) -> io::Result<u32> {
-    use std::os::fd::AsRawFd;
-    let mut credentials: libc::ucred = unsafe { std::mem::zeroed() };
-    let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
-    let result = unsafe {
-        libc::getsockopt(
-            stream.as_raw_fd(),
-            libc::SOL_SOCKET,
-            libc::SO_PEERCRED,
-            (&mut credentials as *mut libc::ucred).cast(),
-            &mut len,
-        )
-    };
-    if result == -1 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(credentials.uid)
-}
-
-#[cfg(target_os = "macos")]
-pub fn peer_uid(stream: &UnixStream) -> io::Result<u32> {
-    use std::os::fd::AsRawFd;
-    let mut uid = 0;
-    let mut gid = 0;
-    if unsafe { libc::getpeereid(stream.as_raw_fd(), &mut uid, &mut gid) } == -1 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(uid)
 }

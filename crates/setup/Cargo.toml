@@ -1,0 +1,18 @@
+[package]
+name = "u2ac-setup"
+version = "0.1.0"
+edition = "2021"
+
+[features]
+# Integration tests opt in to shortening child-process deadlines. Never enable for distribution.
+test-cli = []
+
+[dependencies]
+dirs = "7"
+sha2 = "0.10"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+libc = "0.2"
+u2ac-event-protocol = { path = "../event-protocol" }
+socket2 = "0.5"
+toml = "1.2"

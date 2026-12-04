@@ -136,8 +136,9 @@ fn unattributed_approval_survives_tool_completion_or_failure() {
         apply(&mut s, kind, "", None, "s", 2);
         assert_eq!(s.observe(2).state, P::Waiting);
         apply(&mut s, E::SessionEnded, "", None, "other", 3);
-        apply(&mut s, E::TurnStarted, "", None, "s", 4);
-        assert_eq!(s.observe(4).state, P::Processing);
+        // The other session may retain a tool-failure transient until 4002.
+        apply(&mut s, E::TurnStarted, "", None, "s", 4004);
+        assert_eq!(s.observe(4004).state, P::Processing);
     }
 }
 
@@ -558,4 +559,123 @@ fn uncorrelated_tool_end_updates_liveness_without_closing_tool() {
     assert!(s.apply(&event(E::ToolCompleted, "", None, "s"), STALE_MS - 1));
     assert_eq!(s.observe(STALE_MS).state, P::Terminal);
     assert_eq!(s.observe(2 * STALE_MS - 1).state, P::Unknown);
+}
+
+fn assert_ended_transient(kind: E, state: P, duration: u64) {
+    let mut s = Core::new(0);
+    apply(&mut s, E::TurnStarted, "", None, "s", 0);
+    apply(&mut s, kind, "", None, "s", 100);
+    apply(&mut s, E::SessionEnded, "", None, "s", 110);
+    let snapshot = s.observe(120);
+    assert_eq!(
+        (
+            snapshot.state,
+            snapshot.transient_until_ms,
+            snapshot.active_sessions
+        ),
+        (state, Some(100 + duration), 0)
+    );
+    assert_eq!(s.observe(100 + duration).state, P::Idle);
+}
+#[test]
+fn session_end_keeps_completed_transient() {
+    assert_ended_transient(E::TurnCompleted, P::Completed, 2000);
+}
+#[test]
+fn session_end_keeps_error_transient() {
+    assert_ended_transient(E::TurnFailed, P::Error, 4000);
+}
+#[test]
+fn session_end_keeps_interrupted_transient() {
+    assert_ended_transient(E::TurnInterrupted, P::Interrupted, 2000);
+}
+#[test]
+fn session_end_without_turn_end_removes_immediately() {
+    let mut s = Core::new(0);
+    apply(&mut s, E::TurnStarted, "", None, "s", 0);
+    apply(&mut s, E::SessionEnded, "", None, "s", 10);
+    assert_eq!(s.observe(10).state, P::Idle);
+}
+#[test]
+fn ended_session_contributes_only_transient_and_later_event_is_fresh() {
+    let mut s = Core::new(0);
+    apply(&mut s, E::TurnFailed, "", None, "s", 1);
+    apply(&mut s, E::ApprovalRequested, "a", None, "s", 2);
+    apply(&mut s, E::SubagentStarted, "", None, "s", 3);
+    apply(&mut s, E::SessionEnded, "", None, "s", 4);
+    let snap = s.observe(4);
+    assert_eq!(
+        (snap.state, snap.active_sessions, snap.pending_approvals),
+        (P::Error, 0, 0)
+    );
+    apply(&mut s, E::SessionStarted, "", None, "s", 5);
+    assert_eq!(s.observe(5).state, P::Idle);
+}
+
+#[test]
+fn session_end_keeps_tool_failure_transient_without_turn_end() {
+    let mut s = Core::new(0);
+    apply(&mut s, E::TurnStarted, "", None, "s", 0);
+    apply(&mut s, E::ToolFailed, "a", None, "s", 100);
+    apply(&mut s, E::SessionEnded, "", None, "s", 110);
+    let snapshot = s.observe(120);
+    assert_eq!(
+        (
+            snapshot.state,
+            snapshot.transient_until_ms,
+            snapshot.active_sessions
+        ),
+        (P::Error, Some(4100), 0)
+    );
+    assert_eq!(s.observe(4100).state, P::Idle);
+}
+
+#[test]
+fn late_older_receipt_does_not_reorder_sessions() {
+    let mut s = Core::new(0);
+    apply(&mut s, E::ToolStarted, "a", Some(T::Read), "a", 100);
+    apply(&mut s, E::ToolStarted, "b", Some(T::Shell), "b", 50);
+    apply(&mut s, E::SessionStarted, "", None, "a", 10);
+    assert_eq!(s.observe(100).state, P::Reading);
+}
+
+#[test]
+fn late_older_receipt_does_not_start_sleep_early() {
+    let mut s = Core::new(0);
+    apply(&mut s, E::SessionStarted, "", None, "s", 100);
+    apply(&mut s, E::SessionStarted, "", None, "s", 10);
+    assert_eq!(s.observe(100 + SLEEP_MS - 1).state, P::Idle);
+    assert_eq!(s.observe(100 + SLEEP_MS).state, P::Sleeping);
+}
+
+#[test]
+fn duplicate_registrations_give_same_pose_after_each_pair() {
+    // Two registrations of the hook (G2: an old project hook next to the plugin) deliver
+    // every event twice: same session, new event_id, 5–50 ms apart.
+    let script = [
+        (E::SessionStarted, "", None),
+        (E::TurnStarted, "", None),
+        (E::ToolStarted, "a", Some(T::Shell)),
+        (E::ToolStarted, "b", Some(T::Read)),
+        (E::ToolCompleted, "b", None),
+        (E::ToolCompleted, "a", None),
+        (E::TurnCompleted, "", None),
+    ];
+    let mut once = Core::new(0);
+    let mut twice = Core::new(0);
+    for (i, (k, id, c)) in script.iter().enumerate() {
+        let t = 1000 * (i as u64 + 1);
+        apply(&mut once, *k, id, *c, "s", t);
+        apply(&mut twice, *k, id, *c, "s", t);
+        apply(&mut twice, *k, id, *c, "s", t + 30);
+        assert_eq!(
+            once.observe(t + 30).state,
+            twice.observe(t + 30).state,
+            "after {k:?}"
+        );
+    }
+    // The second completion restarts the Completed timer, so it ends 30 ms later.
+    assert_eq!(once.observe(9000).state, P::Idle);
+    assert_eq!(twice.observe(9000).state, P::Completed);
+    assert_eq!(twice.observe(9030).state, P::Idle);
 }

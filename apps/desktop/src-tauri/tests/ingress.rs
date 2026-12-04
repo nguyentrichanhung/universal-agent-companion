@@ -3,7 +3,7 @@ mod common;
 use common::TestDir;
 use std::{
     env, fs,
-    io::{self, Read, Write},
+    io::{self, BufRead, BufReader, Read, Write},
     net::Shutdown,
     os::unix::{fs::PermissionsExt, net::UnixStream},
     path::PathBuf,
@@ -16,7 +16,10 @@ use u2ac_desktop::{
     ingress::{socket_path, spawn, spawn_with_control, ControlMsg, EventInbox, IngressStatus},
     runtime::Runtime,
 };
-use u2ac_event_protocol::{event::AgentEvent, socket::MAX_LINE};
+use u2ac_event_protocol::{
+    event::{AgentEvent, Provider},
+    socket::MAX_LINE,
+};
 
 const WAIT: Duration = Duration::from_secs(12);
 const RETRY_LIMIT: Duration = Duration::from_secs(6);
@@ -347,4 +350,79 @@ fn ingress_drops_oldest_during_paused_consumer_burst() {
             assert_eq!(events.dropped(), 44);
         },
     );
+}
+
+#[test]
+fn replay_zero_delay_keeps_fixture_order() {
+    isolated("replay_zero_delay_keeps_fixture_order", false, || {
+        let fixture: Vec<_> = include_str!("../../../../fixtures/claude/headless-linux.jsonl")
+            .lines()
+            .collect();
+        let expected: Vec<_> = fixture
+            .iter()
+            .map(|line| serde_json::from_str::<AgentEvent>(line).unwrap().event)
+            .collect();
+        let (events, status) = launch(socket_path());
+        listening(&status);
+        for _ in 0..3 {
+            // Match u2ac-replay --delay-ms 0: one connection per line, no waits.
+            let path = socket_path();
+            for line in &fixture {
+                writeln!(UnixStream::connect(&path).unwrap(), "{line}").unwrap();
+            }
+            let actual: Vec<_> = receive(&events, expected.len())
+                .into_iter()
+                .map(|event| event.event)
+                .collect();
+            assert_eq!(actual, expected);
+        }
+    });
+}
+
+#[test]
+fn status_query_reports_provider_activity() {
+    isolated("status_query_reports_provider_activity", false, || {
+        let (events, status) = launch(socket_path());
+        listening(&status);
+        let mut codex = event();
+        codex.provider = Provider::Codex;
+        let mut sender = connect();
+        write_record(&mut sender, &codex).unwrap();
+        sender.shutdown(Shutdown::Write).unwrap();
+        let until = Instant::now() + WAIT;
+        // Confirm the first worker processed the event without draining the inbox.
+        while !is_closed(&mut sender) {
+            assert!(Instant::now() < until, "event worker did not finish");
+        }
+
+        let peer = connect();
+        peer.set_read_timeout(Some(WAIT)).unwrap();
+        let mut peer = BufReader::new(peer);
+        for count in 1..=2 {
+            peer.get_mut()
+                .write_all(b"{\"query\":\"status\"}\n")
+                .unwrap();
+            let mut reply = String::new();
+            assert!(peer.read_line(&mut reply).unwrap() > 0, "no status reply");
+            let reply: serde_json::Value = serde_json::from_str(&reply).unwrap();
+            let age = reply["providers"]["codex"]["last_event_ms_ago"]
+                .as_u64()
+                .unwrap();
+            assert_eq!(
+                reply,
+                serde_json::json!({"providers": {
+                    "claude": {"last_event_ms_ago": null, "events": 0},
+                    "codex": {"last_event_ms_ago": age, "events": count}
+                }})
+            ); // Exact shape also rules out any event or session IDs.
+            if count == 1 {
+                // Only the exact query is recognized, and the worker keeps reading.
+                peer.get_mut()
+                    .write_all(b" {\"query\":\"status\"}\n")
+                    .unwrap();
+                write_record(peer.get_mut(), &codex).unwrap();
+            }
+        }
+        assert_eq!(receive(&events, 2), [codex.clone(), codex]);
+    });
 }

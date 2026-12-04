@@ -7,6 +7,7 @@ use u2ac_event_protocol::{
 
 #[derive(Default)]
 struct SessionState {
+    ended: bool,
     // An open turn may have no ID (e.g. Claude).
     turn: Option<Option<String>>,
     tools: Vec<(String, T)>,
@@ -20,7 +21,7 @@ struct SessionState {
 
 impl SessionState {
     fn active(&self) -> bool {
-        self.turn.is_some() || !self.tools.is_empty() || !self.approvals.is_empty()
+        !self.ended && (self.turn.is_some() || !self.tools.is_empty() || !self.approvals.is_empty())
     }
 
     fn stale(&self, now_ms: u64) -> bool {
@@ -31,17 +32,36 @@ impl SessionState {
         self.stale(now_ms) && !self.active() && self.children == 0
     }
 
-    fn presentation(&self, now_ms: u64) -> (u8, P, Option<u64>) {
-        let deadline = |at: Option<u64>, duration| {
+    fn transient(&self, now_ms: u64) -> Option<(u8, P, u64)> {
+        [
+            (self.failed_at, ERROR_MS, 6, P::Error),
+            (self.interrupted_at, INTERRUPTED_MS, 3, P::Interrupted),
+            (self.completed_at, COMPLETED_MS, 2, P::Completed),
+        ]
+        .into_iter()
+        .find_map(|(at, duration, priority, state)| {
             at.map(|t| t.saturating_add(duration))
                 .filter(|&until| now_ms < until)
+                .map(|until| (priority, state, until))
+        })
+    }
+
+    fn presentation(&self, now_ms: u64) -> (u8, P, Option<u64>) {
+        let transient = self.transient(now_ms);
+        let transient_presentation = || {
+            transient.map_or((0, P::Idle, None), |(priority, state, until)| {
+                (priority, state, Some(until))
+            })
         };
+        if self.ended {
+            return transient_presentation();
+        }
         if self.stale(now_ms) {
             (1, P::Unknown, None)
         } else if !self.approvals.is_empty() {
             (7, P::Waiting, None)
-        } else if let Some(until) = deadline(self.failed_at, ERROR_MS) {
-            (6, P::Error, Some(until))
+        } else if transient.is_some_and(|(_, state, _)| state == P::Error) {
+            transient_presentation()
         } else if let Some((_, category)) = self.tools.last() {
             let state = match category {
                 T::Read => P::Reading,
@@ -57,12 +77,8 @@ impl SessionState {
             (5, P::Working, None)
         } else if self.turn.is_some() {
             (4, P::Processing, None)
-        } else if let Some(until) = deadline(self.interrupted_at, INTERRUPTED_MS) {
-            (3, P::Interrupted, Some(until))
-        } else if let Some(until) = deadline(self.completed_at, COMPLETED_MS) {
-            (2, P::Completed, Some(until))
         } else {
-            (0, P::Idle, None)
+            transient_presentation()
         }
     }
 }
@@ -74,17 +90,28 @@ pub(crate) struct Sessions {
 
 impl Sessions {
     pub(crate) fn apply(&mut self, ev: &AgentEvent, now_ms: u64) -> bool {
+        self.sessions
+            .retain(|_, s| !s.ended || s.transient(now_ms).is_some());
         let key = (ev.provider, ev.host_id.clone(), ev.session_id.clone());
         if self
             .sessions
             .get(&key)
-            .is_some_and(|s| s.stale_idle(now_ms))
+            .is_some_and(|s| s.ended || s.stale_idle(now_ms))
         {
             self.sessions.remove(&key);
         }
         let existing = self.sessions.get(&key);
         match ev.event {
-            E::SessionEnded => return self.sessions.remove(&key).is_some(),
+            E::SessionEnded => {
+                if let Some(s) = self.sessions.get_mut(&key) {
+                    if s.transient(now_ms).is_some() {
+                        s.ended = true;
+                        s.approvals.clear();
+                        return true;
+                    }
+                }
+                return self.sessions.remove(&key).is_some();
+            }
             E::TurnCompleted | E::TurnFailed | E::TurnInterrupted => {
                 if let Some(id) = &ev.turn_id {
                     let open_id = existing.and_then(|s| s.turn.as_ref()?.as_ref());
@@ -98,7 +125,7 @@ impl Sessions {
 
         // An uncorrelated tool or approval event still shows that the session is alive.
         let s = self.sessions.entry(key).or_default();
-        s.last_seen_ms = now_ms;
+        s.last_seen_ms = s.last_seen_ms.max(now_ms);
         match ev.event {
             E::TurnStarted => {
                 // Claude emits no event after a denied permission, so the next turn ends it.
@@ -163,7 +190,8 @@ impl Sessions {
     }
 
     pub(crate) fn presentation(&mut self, now_ms: u64) -> (P, Option<u64>, u32, u32) {
-        self.sessions.retain(|_, s| !s.stale_idle(now_ms));
+        self.sessions
+            .retain(|_, s| !(s.ended && s.transient(now_ms).is_none()) && !s.stale_idle(now_ms));
         let mut active: u32 = 0;
         let mut pending: u32 = 0;
         let (state, until) = self

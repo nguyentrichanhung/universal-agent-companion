@@ -12,10 +12,10 @@
 | P1.4 Renderer và preview độc lập | A3 | P1.1, IPC P1.2 | Render fixture không cần agent, đổi pose không nháy, fallback và reduced motion; TS không suy vòng đời; preview pack và placeholder có license. | `done` | docs/validation/G1_REPORT.md |
 | P1.5 Placeholder có quyền phân phối | A5 | P1.1, định dạng P1.4 | Giấy phép/notice rõ ràng, neo/tỉ lệ nhất quán, đủ pose cho luồng cơ bản, không dùng art chưa rõ quyền. | `done` | docs/validation/G1_REPORT.md |
 | G1 Contract và render | A6 | P1.2–P1.5 | Cargo và TS contract test cùng bộ fixture; dựng overlay/preview không cần chạy agent. | `approved` | docs/validation/G1_REPORT.md |
-| P2.1 Bridge và adapter hai CLI | A2 | G1 | Hook chính thức, mặc định socket, fail-open/no retry, chỉ allowlist, ma trận có phiên bản và gap; đo latency vắng/stale/live. | `proposed` | — |
-| P2.2 Installer/uninstaller an toàn | A2 | P2.1 | Trust chính thức; idempotent, preserve cấu hình/quyền, backup/rollback và gỡ đúng phần quản lý; test config hỏng, sửa đồng thời, từ chối quyền. | `proposed` | — |
-| P2.3 E2E và năng lực Desktop | A6 | P2.1–P2.2 | Cả hai CLI nối thẳng tới nhân vật khi chạy thật; test có tool, kết thúc, lỗi/ngắt nơi quan sát được và chạy khi companion tắt. Desktop kiểm riêng từng app hoặc ghi `untested` kèm giới hạn. | `proposed` | — |
-| G2 Tích hợp local | A0 | P2.3 | Nhận trace thật hai CLI và xác nhận không tác động luồng agent hoặc cấu hình không liên quan. | `proposed` | — |
+| P2.1 Bridge và adapter hai CLI | A2 | G1 | Hook chính thức, mặc định socket, fail-open/no retry, chỉ allowlist, ma trận có phiên bản và gap; đo latency vắng/stale/live. | `done` | docs/validation/G2_REPORT.md (Task 7) |
+| P2.2 Installer/uninstaller an toàn | A2 | P2.1 | Trust chính thức; idempotent, preserve cấu hình/quyền, backup/rollback và gỡ đúng phần quản lý; test config hỏng, sửa đồng thời, từ chối quyền. | `done` | docs/validation/G2_REPORT.md (Task 7) |
+| P2.3 E2E và năng lực Desktop | A6 | P2.1–P2.2 | Cả hai CLI nối thẳng tới nhân vật khi chạy thật; test có tool, kết thúc, lỗi/ngắt nơi quan sát được và chạy khi companion tắt. Desktop kiểm riêng từng app hoặc ghi `untested` kèm giới hạn. | `done` | docs/validation/G2_REPORT.md (Task 7) |
+| G2 Tích hợp local | A0 | P2.3 | Nhận trace thật hai CLI và xác nhận không tác động luồng agent hoặc cấu hình không liên quan. | `approved` | docs/validation/G2_REPORT.md |
 | P3.1 Duyệt art và quyền sử dụng | A5 | G2, chọn hướng art | Có quyền dùng/phân phối bằng văn bản hoặc chọn art khác; duyệt mẫu neo/tỉ lệ trước sản xuất. | `proposed` | — |
 | P3.2 Pose và animation | A5 | P3.1 | Bộ mục tiêu 21 pose theo Plan, nén phù hợp, alpha/neo/tỉ lệ đồng nhất, ánh xạ alias có tài liệu. | `proposed` | — |
 | P3.3 Import/switch và validator | A3 | G2, P3.1 | Import nguyên tử; reject traversal/symlink/format/kích thước/decode quá giới hạn; preview, fallback, cache có giới hạn, không flash, reduced motion. | `proposed` | — |

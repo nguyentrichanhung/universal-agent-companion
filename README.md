@@ -19,6 +19,10 @@ npx tauri build --no-bundle   # Linux
 
 Trên Linux chạy `target/release/u2ac-companion` từ gốc repo; trên macOS mở `target/release/bundle/macos/U2AC.app`. Ứng dụng dùng pack thử đi kèm. Khay có các mục ẩn/hiện, xuyên nhấp, xem trước, giảm chuyển động và thoát. Socket mặc định ở `$XDG_RUNTIME_DIR/u2ac/ingress.sock` trên Linux, hoặc thư mục tạm theo user của macOS; `U2AC_SOCKET` chỉ dùng khi kiểm thử.
 
+## Tích hợp hook
+
+Cài plugin cấp user bằng `u2ac-setup install`, kiểm tra bằng `u2ac-setup status` và gỡ bằng `u2ac-setup uninstall`. Cần duyệt hook Codex theo luồng chính thức. Xem [hướng dẫn cài đặt và xử lý sự cố](docs/integration/HOOK_INSTALLATION.md); G2 và việc nhận sự kiện thật qua plugin vẫn đang chờ kiểm chứng.
+
 ## Rose Chibi
 
 Ảnh Rose Chibi không nằm trong Git. Đặt thư mục ảnh riêng tại `character-pack/`, hoặc truyền đường dẫn tới thư mục ảnh:
@@ -32,4 +36,4 @@ Script kiểm tra pack, cài vào thư mục dữ liệu user và chọn pack tr
 
 ## Giới hạn hiện tại
 
-P1 chưa có installer hook, đổi pack qua giao diện, phục hồi phiên sau khởi động lại hay bản phân phối ký/notarize. Hook đã cài từ G0 vẫn fail-open; tích hợp thực tế và ma trận phiên bản thuộc P2. Wayland và một số tổ hợp màn hình chưa được kiểm; G1 và kiểm chứng macOS đang chờ báo cáo. Phần upstream nằm trong [`legacy/`](legacy/); kiến trúc hiện tại ở [`docs/architecture/ARCHITECTURE.md`](docs/architecture/ARCHITECTURE.md).
+Chưa có đổi pack qua giao diện, phục hồi phiên sau khởi động lại hay bản phân phối ký/notarize. Hook fail-open; tích hợp plugin thực tế và G2 đang chờ kiểm chứng. Wayland và một số tổ hợp màn hình chưa được kiểm; kiểm chứng macOS cho đường plugin đang chờ báo cáo. Phần upstream nằm trong [`legacy/`](legacy/); kiến trúc hiện tại ở [`docs/architecture/ARCHITECTURE.md`](docs/architecture/ARCHITECTURE.md).
