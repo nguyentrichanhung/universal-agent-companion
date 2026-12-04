@@ -532,7 +532,7 @@ mod tests {
             runtime.path().join(format!(".pack-views-+999999999-{id}")),
             runtime.path().join(format!(
                 ".pack-views-999999999-{}",
-                id.to_string().to_uppercase()
+                "abcdefab-cdef-4abc-8def-abcdefabcdef".to_uppercase()
             )),
         ];
         for dir in foreign.iter().chain([&dead, &live]) {
