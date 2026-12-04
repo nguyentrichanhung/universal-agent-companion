@@ -7,6 +7,7 @@ use std::{
 };
 pub const MAX_FILE_BYTES: u64 = 4 << 20;
 pub const MAX_TOTAL_BYTES: u64 = 64 << 20;
+pub const MAX_DECODE_BYTES: u64 = 64 << 20;
 pub const MAX_SIDE: usize = 2048;
 #[derive(Debug)]
 pub enum PackError {
@@ -215,5 +216,29 @@ fn validate_image(p: &Path, errors: &mut Vec<PackError>) {
             p.into(),
             "ảnh không hợp lệ hoặc kích thước không được phép".into(),
         ));
+        return;
+    }
+    let decoded = (|| {
+        let mut reader = image::ImageReader::open(p)
+            .ok()?
+            .with_guessed_format()
+            .ok()?;
+        let expected = match p.extension()?.to_str()?.to_ascii_lowercase().as_str() {
+            "png" => image::ImageFormat::Png,
+            "webp" => image::ImageFormat::WebP,
+            _ => return None,
+        };
+        if reader.format() != Some(expected) {
+            return None;
+        }
+        let mut limits = image::Limits::default();
+        limits.max_image_width = Some(MAX_SIDE as u32);
+        limits.max_image_height = Some(MAX_SIDE as u32);
+        limits.max_alloc = Some(MAX_DECODE_BYTES);
+        reader.limits(limits);
+        reader.decode().ok()
+    })();
+    if decoded.is_none() {
+        errors.push(PackError::File(p.into(), "ảnh không giải mã được".into()));
     }
 }
