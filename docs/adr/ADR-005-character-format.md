@@ -28,4 +28,4 @@
 
 ## Rủi ro
 
-`unknown`: Giấy phép art Rose Chibi ([audit upstream](../validation/UPSTREAM_AUDIT.md)); MIT của mã không bao phủ art chưa rõ quyền. `proposed`: Không phân phối art này đến khi rõ quyền; dùng placeholder có giấy phép cho P1. Sao chép vào vùng import tin cậy và kiểm nội dung trước khi kích hoạt để giảm rủi ro file bị đổi sau kiểm tra.
+Quyền art (P3.1, chủ dự án quyết 04/12/2026): Rose Chibi là gói riêng của chủ dự án, chỉ dùng trên máy của chủ dự án; không phát hành kèm app, không phân phối, ảnh không vào repo (chỉ manifest mẫu, không có ảnh). MIT của mã không bao phủ art này ([audit upstream](../validation/UPSTREAM_AUDIT.md)). App chỉ phát hành gói thử nghiệm CC0. Sao chép vào vùng import tin cậy và kiểm nội dung trước khi kích hoạt để giảm rủi ro file bị đổi sau kiểm tra.
