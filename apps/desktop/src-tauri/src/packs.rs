@@ -12,12 +12,24 @@ pub use u2ac_character_pack::pack_view;
 
 pub const ASSET_ERROR: &str = "Không mở được ảnh của gói nhân vật";
 
-pub struct PackSnapshots(PathBuf);
+/// Snapshot dirs this process published, oldest first.
+const KEEP_SNAPSHOTS: usize = 2;
+const SNAPSHOT_PREFIX: &str = ".pack-views-";
+
+pub struct PackSnapshots(
+    PathBuf,
+    std::sync::Mutex<std::collections::VecDeque<PathBuf>>,
+);
 
 impl PackSnapshots {
     pub fn new(data_dir: &Path) -> io::Result<Self> {
         fs::create_dir_all(data_dir)?;
-        let dir = data_dir.join(format!(".pack-views-{}", uuid::Uuid::new_v4()));
+        reclaim_dead_sessions(data_dir);
+        let dir = data_dir.join(format!(
+            "{SNAPSHOT_PREFIX}{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
         let mut builder = fs::DirBuilder::new();
         #[cfg(unix)]
         {
@@ -25,7 +37,7 @@ impl PackSnapshots {
             builder.mode(0o700);
         }
         builder.create(&dir)?;
-        Ok(Self(dir))
+        Ok(Self(dir, Default::default()))
     }
 
     pub fn prepare_view(
@@ -40,14 +52,49 @@ impl PackSnapshots {
             .and_then(|snapshot| prepare(&snapshot));
         if result.is_err() {
             let _ = fs::remove_dir_all(dir);
+            return result;
         }
-        // Keep published snapshots until exit: a WebView may still be reading an old URL.
+        // Success means the selection is saved. Keep the outgoing view's snapshot too:
+        // the WebView may still be decoding one of its images.
+        let mut published = self.1.lock().unwrap();
+        published.push_back(dir);
+        while published.len() > KEEP_SNAPSHOTS {
+            if let Some(old) = published.pop_front() {
+                let _ = fs::remove_dir_all(old);
+            }
+        }
         result
     }
 
     pub fn cleanup(&self) {
         let _ = fs::remove_dir_all(&self.0);
     }
+}
+
+/// Removes snapshot roots left by companions that are no longer running.
+fn reclaim_dead_sessions(data_dir: &Path) {
+    let Ok(entries) = fs::read_dir(data_dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(rest) = name.to_str().and_then(|n| n.strip_prefix(SNAPSHOT_PREFIX)) else {
+            continue;
+        };
+        let pid = rest
+            .split_once('-')
+            .and_then(|(pid, _)| pid.parse::<i32>().ok());
+        if !pid.is_some_and(process_alive) {
+            let _ = fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
+fn process_alive(pid: i32) -> bool {
+    // EPERM still means the process exists.
+    pid > 0
+        && (unsafe { libc::kill(pid, 0) } == 0
+            || io::Error::last_os_error().raw_os_error() == Some(libc::EPERM))
 }
 
 /// Returns the warnings alone if no candidate validates, including the bundled pack.
@@ -404,9 +451,46 @@ mod tests {
         };
         assert_eq!(fs::read(asset_path(&first)).unwrap(), original);
         assert_eq!(fs::read(asset_path(&second)).unwrap(), replacement);
+        let third = load();
+        assert!(
+            !asset_path(&first).exists(),
+            "only the current and outgoing snapshots are kept"
+        );
+        assert!(asset_path(&second).exists() && asset_path(&third).exists());
         snapshots.cleanup();
-        assert!(!asset_path(&first).exists());
         assert!(!asset_path(&second).exists());
         assert!(characters.join("demo-pack/poses/idle.png").is_file());
+    }
+
+    #[test]
+    fn repeated_switches_keep_bounded_snapshots_and_failures_keep_active() {
+        let source = import_source();
+        let runtime = TestDir::new();
+        let snapshots = PackSnapshots::new(runtime.path()).unwrap();
+        let pack = validate_dir(source.path()).unwrap();
+        for _ in 0..20 {
+            snapshots
+                .prepare_view(&pack, |snapshot| Ok(file_view(snapshot)))
+                .unwrap();
+        }
+        let failed = snapshots.prepare_view(&pack, |_| Err(ASSET_ERROR));
+        assert!(failed.is_err());
+        assert_eq!(fs::read_dir(&snapshots.0).unwrap().count(), KEEP_SNAPSHOTS);
+    }
+
+    #[test]
+    fn startup_reclaims_snapshots_of_dead_sessions_only() {
+        let runtime = TestDir::new();
+        let dead = runtime.path().join(".pack-views-999999999-old");
+        let legacy = runtime.path().join(".pack-views-no-pid");
+        let live = runtime
+            .path()
+            .join(format!(".pack-views-{}-mine", std::process::id()));
+        for dir in [&dead, &legacy, &live] {
+            fs::create_dir_all(dir.join("x")).unwrap();
+        }
+        let snapshots = PackSnapshots::new(runtime.path()).unwrap();
+        assert!(!dead.exists() && !legacy.exists());
+        assert!(live.exists() && snapshots.0.exists());
     }
 }
