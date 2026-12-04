@@ -231,6 +231,15 @@ fn reinstall_same_id_replaces() {
 }
 
 #[cfg(unix)]
+fn tree_has_inode(dir: &Path, ino: u64) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    fs::read_dir(dir).unwrap().flatten().any(|entry| {
+        let meta = fs::symlink_metadata(entry.path()).unwrap();
+        meta.ino() == ino || meta.is_dir() && tree_has_inode(&entry.path(), ino)
+    })
+}
+
+#[cfg(unix)]
 #[test]
 fn replacing_read_only_old_pack_cleans_up_and_allows_another_install() {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -244,11 +253,14 @@ fn replacing_read_only_old_pack_cleans_up_and_allows_another_install() {
     let old_pack = validate_dir(&target);
     write_pack(&f.source, "demo-pack", "2.0.0");
     let replacement = install_pack(&f.source, &f.characters);
-    let old_tree_removed = old_poses.metadata().unwrap().nlink() == 0;
+    // APFS keeps nlink > 0 for an unlinked dir that is still open, so look for the inode
+    // instead; the open handle keeps it from being reused.
+    let old_ino = old_poses.metadata().unwrap().ino();
+    let old_tree_removed = !tree_has_inode(&f.characters, old_ino);
     write_pack(&f.source, "other-pack", "1.0.0");
     let other = install_pack(&f.source, &f.characters);
     // Let the fixture clean up even when the regression strands the old tree.
-    if old_poses.metadata().unwrap().nlink() != 0 {
+    if !old_tree_removed {
         old_poses
             .set_permissions(fs::Permissions::from_mode(0o700))
             .unwrap();
