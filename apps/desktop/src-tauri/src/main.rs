@@ -143,7 +143,6 @@ impl CharacterTray {
     }
 
     fn end_action(&self) {
-        let _ = self.import.set_enabled(true);
         let _ = self.menu.set_enabled(true);
         self.busy.store(false, Ordering::Relaxed);
     }
@@ -478,13 +477,17 @@ fn pack_menu_event(app: &AppHandle, id: &str) {
         tray.restore_checks(shell.pack.lock().unwrap().selected_id(), None);
         return;
     }
-    let _ = tray.import.set_enabled(false);
+    // `busy` rejects overlapping actions. The import row is never disabled on its own:
+    // GNOME's tray menu does not pick up re-enabling a row the rebuild did not recreate.
     let _ = tray.menu.set_enabled(false);
     if id == IMPORT_PACK {
         let handle = app.clone();
-        app.dialog().file().pick_folder(move |selected| {
-            run_pack_action(handle, PackAction::Import(selected));
-        });
+        app.dialog()
+            .file()
+            .set_title("Chọn thư mục gói nhân vật")
+            .pick_folder(move |selected| {
+                run_pack_action(handle, PackAction::Import(selected));
+            });
     } else if let Some(id) = id.strip_prefix(PACK_ITEM_PREFIX) {
         run_pack_action(app.clone(), PackAction::Select(id.to_owned()));
     }
