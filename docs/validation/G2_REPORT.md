@@ -2,7 +2,7 @@
 
 Ngày: 04/12/2026. Nhánh: `u2ac/p2`. Tiêu chí G2 (TASKS.md): nhận trace thật của hai CLI qua đường cài đặt của sản phẩm, và xác nhận không tác động tới luồng agent hay cấu hình không liên quan.
 
-**Trạng thái:** đề xuất G2, chờ chủ dự án duyệt.
+**Duyệt:** chủ dự án duyệt G2 ngày 04/12/2026. Các mục chưa kiểm (`untested`) chuyển sang các giai đoạn sau.
 
 Nhãn bằng chứng: **verified** = controller tự chạy lại và đọc kết quả; **reported** = do subagent báo, controller chưa chạy lại; **observed** = thấy khi chạy nhưng chưa kiểm có hệ thống; **untested** = chưa kiểm.
 
