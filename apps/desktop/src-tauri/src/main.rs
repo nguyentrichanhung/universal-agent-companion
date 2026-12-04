@@ -469,6 +469,36 @@ fn pack_menu_event(app: &AppHandle, id: &str) {
     }
 }
 
+fn execute_pack_action(
+    action: PackAction,
+    characters: Option<&Path>,
+    bundled: &Path,
+    snapshots_available: bool,
+    mut prepare: impl FnMut(&ValidPack) -> Result<PackView, &'static str>,
+) -> Option<Result<PackView, Vec<String>>> {
+    if matches!(&action, PackAction::Import(None)) {
+        return None;
+    }
+    if !snapshots_available {
+        return Some(Err(vec![ASSET_ERROR.into()]));
+    }
+    match action {
+        PackAction::Import(selected) => {
+            packs::install_selected_folder(selected, characters, prepare)
+        }
+        PackAction::Select(id) => {
+            let candidate = if id == BUNDLED_ID {
+                packs::revalidate(bundled)
+            } else {
+                characters
+                    .ok_or_else(|| vec![PACK_DIR_ERROR.into()])
+                    .and_then(|dir| packs::switch_target(dir, &id))
+            };
+            Some(candidate.and_then(|pack| prepare(&pack).map_err(|reason| vec![reason.into()])))
+        }
+    }
+}
+
 fn run_pack_action(app: AppHandle, action: PackAction) {
     thread::spawn(move || {
         let shell = app.state::<Shell>();
@@ -476,7 +506,7 @@ fn run_pack_action(app: AppHandle, action: PackAction) {
         let characters = tray.characters.as_deref();
         let imported = matches!(&action, PackAction::Import(_));
         let mut invalid_view = None;
-        let mut prepare = |pack: &ValidPack| {
+        let prepare = |pack: &ValidPack| {
             let window = app
                 .get_webview_window("main")
                 .ok_or("Không có cửa sổ nhân vật")?;
@@ -493,28 +523,29 @@ fn run_pack_action(app: AppHandle, action: PackAction) {
                 Ok(view)
             })
         };
-        let Some(result) = (match action {
-            PackAction::Import(selected) => {
-                packs::install_selected_folder(selected, characters, prepare)
-            }
-            PackAction::Select(id) => {
-                let candidate = if id == BUNDLED_ID {
-                    packs::revalidate(&tray.bundled)
-                } else {
-                    characters
-                        .ok_or_else(|| vec![PACK_DIR_ERROR.into()])
-                        .and_then(|dir| packs::switch_target(dir, &id))
-                };
-                Some(
-                    candidate.and_then(|pack| prepare(&pack).map_err(|reason| vec![reason.into()])),
-                )
-            }
-        }) else {
+        let Some(result) = execute_pack_action(
+            action,
+            characters,
+            &tray.bundled,
+            shell.pack_snapshots.is_some(),
+            prepare,
+        ) else {
             let handle = app.clone();
             let _ =
                 app.run_on_main_thread(move || handle.state::<Shell>().character_tray.end_action());
             return;
         };
+        if shell.pack_snapshots.is_none() {
+            let handle = app.clone();
+            let _ = app.run_on_main_thread(move || {
+                let tray = &handle.state::<Shell>().character_tray;
+                *tray.notice.lock().unwrap() =
+                    Some(packs::publish_switch(imported, result, |_| {}));
+                tray.end_action();
+                refresh_status(&handle);
+            });
+            return;
+        }
         let mut entries = packs::menu_entries(characters, &tray.bundled);
         if !imported {
             entries.retain(|entry| Some(&entry.id) != invalid_view.as_ref());
@@ -882,6 +913,62 @@ mod tests {
         ] {
             assert_eq!(super::view_source(snapshots, selected, bundled), expected);
         }
+    }
+
+    #[test]
+    fn unavailable_snapshots_reject_actions_before_touching_store_but_allow_cancel() {
+        use super::{execute_pack_action, PackAction, ASSET_ERROR};
+        let dir = TestDir::new();
+        let store = dir.path().join("characters");
+        let bundled =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../characters/test-pack");
+        let fixture = u2ac_character_pack::validate_dir(&bundled).unwrap();
+        let source = dir.path().join("source");
+        for asset in &fixture.files {
+            let target = source.join(asset.strip_prefix(&fixture.dir).unwrap());
+            fs::create_dir_all(target.parent().unwrap()).unwrap();
+            fs::copy(asset, target).unwrap();
+        }
+        let mut manifest = fixture.manifest;
+        manifest.id = "demo-pack".into();
+        fs::write(
+            source.join("manifest.json"),
+            serde_json::to_vec(&manifest).unwrap(),
+        )
+        .unwrap();
+        u2ac_character_pack::validate_dir(&source).unwrap();
+        let prepare = |_: &super::ValidPack| panic!("must not prepare without snapshots");
+        assert!(execute_pack_action(
+            PackAction::Import(None),
+            Some(&store),
+            &bundled,
+            false,
+            prepare
+        )
+        .is_none());
+        let imported = execute_pack_action(
+            PackAction::Import(Some(source.into())),
+            Some(&store),
+            &bundled,
+            false,
+            prepare,
+        )
+        .unwrap();
+        assert_eq!(imported.unwrap_err(), vec![ASSET_ERROR]);
+        assert!(
+            !store.exists(),
+            "import must not create the store or its lock"
+        );
+        let selected = execute_pack_action(
+            PackAction::Select("missing".into()),
+            Some(&store),
+            &bundled,
+            false,
+            prepare,
+        )
+        .unwrap();
+        assert_eq!(selected.unwrap_err(), vec![ASSET_ERROR]);
+        assert!(!store.exists());
     }
 
     #[test]
