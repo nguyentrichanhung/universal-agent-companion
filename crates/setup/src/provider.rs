@@ -270,15 +270,18 @@ fn version_token(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b".+-".contains(&b))
 }
 
+// A cold `codex plugin list --json` took 105 s (Linux) and 114 s (macOS) on real configs.
+const TIMEOUT: Duration = Duration::from_secs(300);
+
 fn timeout() -> Duration {
     #[cfg(feature = "test-cli")]
     if let Some(ms) = env::var("U2AC_SETUP_TIMEOUT_MS")
         .ok()
         .and_then(|v| v.parse::<u64>().ok())
     {
-        return Duration::from_millis(ms.min(60_000));
+        return Duration::from_millis(ms).min(TIMEOUT);
     }
-    Duration::from_secs(60)
+    TIMEOUT
 }
 
 pub(crate) fn bundled_hook() -> io::Result<PathBuf> {

@@ -19,7 +19,7 @@
 - Automated tests never touch the real user config: every test that runs `u2ac-setup` or a provider CLI sets `HOME` (and `CODEX_HOME`, `XDG_DATA_HOME`, `XDG_CONFIG_HOME`) to a fresh `mktemp -d`/`tempdir`. Only the controller touches real config (Task 1 and Task 7), with the owner present.
 - Never copy credentials or the contents of `settings.json` / `config.toml`; only sha256 + mode fingerprints.
 - Never use `--dangerously-bypass-hook-trust`, never write `[hooks.state]` in `config.toml`, never change approval, sandbox or network settings.
-- Provider CLIs are run with fixed argv via `std::process::Command` (no shell), timeout 60 s each, killed on timeout.
+- Provider CLIs are run with fixed argv via `std::process::Command` (no shell), timeout 300 s each (raised from 60 s at G2: a cold `codex plugin list --json` took 105–114 s), killed on timeout.
 - Code and identifiers English; every message a user sees (prompts, plan, status, errors, docs) Vietnamese; output never shows event/session IDs or hashes (fingerprint hashes stay internal).
 - Unchanged from P1: event schema v1; default socket and its 0700/0600 + owner checks; hook fail-open, connect+write budget 100 ms, no retry, no stdout, exit 0; ingress max 16 connections, 5 s deadline, 64 KiB lines.
 - Names: marketplace `u2ac-local`, plugin `u2ac`, plugin version = `CARGO_PKG_VERSION` of `u2ac-setup`. Marketplace dir: `dirs::data_dir()/io.u2ac.companion/integrations/marketplace` (dir 0700, `bin/u2ac-hook` 0755).
@@ -29,7 +29,7 @@
 
 ## Review Focus
 
-1. **A provider CLI hangs or exits non-zero halfway through `install`** (network stall, locked file). Expect: killed after 60 s, U2AC parts already installed for that provider are removed with the provider's uninstall command, the other provider is unaffected, exit ≠ 0, a Vietnamese reason, and a list of config files whose fingerprint changed. Test: Task 5 `install_rolls_back_provider_on_failure`, `provider_timeout_is_killed`.
+1. **A provider CLI hangs or exits non-zero halfway through `install`** (network stall, locked file). Expect: killed after 300 s, U2AC parts already installed for that provider are removed with the provider's uninstall command, the other provider is unaffected, exit ≠ 0, a Vietnamese reason, and a list of config files whose fingerprint changed. Test: Task 5 `install_rolls_back_provider_on_failure`, `provider_timeout_is_killed`.
 2. **`install` run twice, or after an older plugin version.** Expect: second run changes nothing; version change updates through the provider command, never a duplicate registration. Test: Task 5 `install_is_idempotent`, `install_upgrades_older_version`.
 3. **Only one CLI installed, or neither.** Expect: the missing one is reported and skipped; neither → exit ≠ 0 with a hint, nothing written. Test: Task 5 `install_skips_missing_cli`, `install_without_any_cli_writes_nothing`.
 4. **Companion not running, socket with wrong mode, or a peer that never answers when `status` queries.** Expect: `status` reports "companion không chạy" / "cổng sự kiện sai quyền" within 1 s, never hangs, never connects to a socket failing the owner/mode check. Test: Task 5 `status_without_companion`, `status_refuses_insecure_socket`.
