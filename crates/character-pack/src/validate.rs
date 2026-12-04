@@ -234,6 +234,8 @@ fn validate_image(p: &Path, errors: &mut Vec<PackError>) {
         let mut limits = image::Limits::default();
         limits.max_image_width = Some(MAX_SIDE as u32);
         limits.max_image_height = Some(MAX_SIDE as u32);
+        // max_alloc covers the output buffer; decoder working buffers (WebP frame buffers)
+        // are not charged, but the 2048 px side cap bounds them to a small multiple of 16 MiB.
         limits.max_alloc = Some(MAX_DECODE_BYTES);
         reader.limits(limits);
         reader.decode().ok()

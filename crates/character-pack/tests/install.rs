@@ -373,7 +373,8 @@ fn install_cli_reports_success_and_failure_without_paths() {
     f.assert_original();
 }
 
-#[cfg(unix)]
+// APFS rejects non-UTF-8 names, so this case runs where the filesystem allows them.
+#[cfg(target_os = "linux")]
 #[test]
 fn install_cli_accepts_non_utf8_paths() {
     use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
