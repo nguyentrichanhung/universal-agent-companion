@@ -58,7 +58,10 @@ async function setupSwitch(reducedMotion: boolean, holdDecode = false) {
   const newAsset = 'new-idle.png';
   let release!: () => void;
   const pending = new Promise<void>((resolve) => { release = resolve; });
+  let releaseDisplay!: () => void;
+  const pendingDisplay = new Promise<void>((resolve) => { releaseDisplay = resolve; });
   let decodingNew = false;
+  let decodingDisplay = false;
   let idlePreloads = 0;
   class ImageStub {
     src = '';
@@ -67,7 +70,10 @@ async function setupSwitch(reducedMotion: boolean, holdDecode = false) {
     getAttribute() { return this.src; }
     async decode() {
       if (!layers.includes(this) && this.src === view.states.idle.asset_url) idlePreloads++;
-      if (holdDecode && this.src === newAsset) { decodingNew = true; await pending; }
+      if (holdDecode && this.src === newAsset) {
+        if (layers.includes(this)) { decodingDisplay = true; await pendingDisplay; }
+        else { decodingNew = true; await pending; }
+      }
     }
   }
   const layers = [new ImageStub(), new ImageStub()];
@@ -94,16 +100,19 @@ async function setupSwitch(reducedMotion: boolean, holdDecode = false) {
   });
   await import('../src/overlay');
   await vi.waitFor(() => expect(layers.some((layer) => !layer.hidden && layer.src === view.states.idle.asset_url)).toBe(true));
-  return { layers, switchToNew: (sameIdle = false) => switchPack?.({ payload: { ...view, states: { ...view.states, idle: { ...view.states.idle, asset_url: sameIdle ? view.states.idle.asset_url : newAsset } } } }), release, newAsset, isDecoding: () => decodingNew, idlePreloads: () => idlePreloads };
+  return { layers, switchToNew: (sameIdle = false) => switchPack?.({ payload: { ...view, states: { ...view.states, idle: { ...view.states.idle, asset_url: sameIdle ? view.states.idle.asset_url : newAsset } } } }), release, releaseDisplay, isDisplayDecoding: () => decodingDisplay, newAsset, isDecoding: () => decodingNew, idlePreloads: () => idlePreloads };
 }
 
 it("keeps the old pose visible until the new pack's pose decodes", async () => {
   try {
-    const { layers, switchToNew, release, newAsset, isDecoding } = await setupSwitch(false, true);
+    const { layers, switchToNew, release, releaseDisplay, newAsset, isDecoding, isDisplayDecoding } = await setupSwitch(false, true);
     switchToNew();
     await vi.waitFor(() => expect(isDecoding()).toBe(true));
     expect(layers.filter((layer) => !layer.hidden).map((layer) => layer.src)).toEqual([view.states.idle.asset_url]);
     release();
+    await vi.waitFor(() => expect(isDisplayDecoding()).toBe(true));
+    expect(layers.filter((layer) => !layer.hidden).map((layer) => layer.src)).toEqual([view.states.idle.asset_url]);
+    releaseDisplay();
     await vi.waitFor(() => expect(layers.filter((layer) => !layer.hidden).map((layer) => layer.src)).toEqual([newAsset]));
   } finally { vi.unstubAllGlobals(); }
 });

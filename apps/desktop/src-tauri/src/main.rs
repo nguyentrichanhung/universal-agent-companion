@@ -322,6 +322,40 @@ fn preview_position(main: &WebviewWindow) -> Option<PhysicalPosition<i32>> {
     Some(PhysicalPosition::new(x, y))
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum ViewSource {
+    Snapshot,
+    BundledDirect,
+    Missing,
+}
+
+fn view_source(snapshots: bool, selected: bool, bundled: bool) -> ViewSource {
+    match (snapshots, selected, bundled) {
+        (true, true, _) => ViewSource::Snapshot,
+        (false, _, true) => ViewSource::BundledDirect,
+        _ => ViewSource::Missing,
+    }
+}
+
+fn recover_with_retry(dir: &Path, timeout: Duration) -> Option<&'static str> {
+    let start = Instant::now();
+    loop {
+        match recover(dir) {
+            Ok(()) => return None,
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                let remaining = timeout.saturating_sub(start.elapsed());
+                if remaining.is_zero() {
+                    return Some(
+                        "Một lần nhập gói khác đang chạy; gói nhân vật có thể chưa cập nhật",
+                    );
+                }
+                thread::sleep(remaining.min(Duration::from_millis(100)));
+            }
+            Err(_) => return Some("Không khôi phục được gói nhân vật"),
+        }
+    }
+}
+
 fn load_pack(
     window: &WebviewWindow,
     prefs: &Prefs,
@@ -331,28 +365,37 @@ fn load_pack(
     mut warnings: Vec<String>,
 ) -> PackOutput {
     let env_dir = env::var_os("U2AC_PACK_DIR").map(PathBuf::from);
-    let (pack, pack_warnings) = match packs::select_pack(
-        env_dir.as_deref(),
-        data_dir.unwrap_or(Path::new("")),
-        prefs.active_pack.as_deref().filter(|_| data_dir.is_some()),
-        bundled,
-    ) {
+    let selected = if snapshots.is_some() {
+        packs::select_pack(
+            env_dir.as_deref(),
+            data_dir.unwrap_or(Path::new("")),
+            prefs.active_pack.as_deref().filter(|_| data_dir.is_some()),
+            bundled,
+        )
+    } else {
+        warnings.push(ASSET_ERROR.into());
+        packs::select_pack(None, Path::new(""), None, bundled)
+    };
+    let (pack, pack_warnings) = match selected {
         Ok(selected) => selected,
         Err(pack_warnings) => {
             warnings.extend(pack_warnings);
             return PackOutput::Missing { warnings };
         }
     };
-    // select_pack tries the override first and always warns if it rejects it.
-    let override_selected = env_dir.is_some() && pack_warnings.is_empty();
+    let override_selected = snapshots.is_some() && env_dir.is_some() && pack_warnings.is_empty();
     warnings.extend(pack_warnings);
-    let view = snapshots.ok_or(ASSET_ERROR).and_then(|snapshots| {
-        snapshots.prepare_view(&pack, |snapshot| register_snapshot_view(window, snapshot))
-    });
+    let is_bundled = bundled.canonicalize().is_ok_and(|path| path == pack.dir);
+    let view = match view_source(snapshots.is_some(), true, is_bundled) {
+        ViewSource::Snapshot => snapshots
+            .unwrap()
+            .prepare_view(&pack, |snapshot| register_snapshot_view(window, snapshot)),
+        ViewSource::BundledDirect => register_snapshot_view(window, &pack),
+        ViewSource::Missing => Err(ASSET_ERROR),
+    };
     match view {
         Ok(mut view) => {
             view.warnings = warnings;
-            let is_bundled = bundled.canonicalize().is_ok_and(|path| path == pack.dir);
             if env::var("U2AC_TEST_CONTROL").as_deref() == Ok("1") {
                 let source = if override_selected {
                     "override"
@@ -426,6 +469,36 @@ fn pack_menu_event(app: &AppHandle, id: &str) {
     }
 }
 
+fn execute_pack_action(
+    action: PackAction,
+    characters: Option<&Path>,
+    bundled: &Path,
+    snapshots_available: bool,
+    mut prepare: impl FnMut(&ValidPack) -> Result<PackView, &'static str>,
+) -> Option<Result<PackView, Vec<String>>> {
+    if matches!(&action, PackAction::Import(None)) {
+        return None;
+    }
+    if !snapshots_available {
+        return Some(Err(vec![ASSET_ERROR.into()]));
+    }
+    match action {
+        PackAction::Import(selected) => {
+            packs::install_selected_folder(selected, characters, prepare)
+        }
+        PackAction::Select(id) => {
+            let candidate = if id == BUNDLED_ID {
+                packs::revalidate(bundled)
+            } else {
+                characters
+                    .ok_or_else(|| vec![PACK_DIR_ERROR.into()])
+                    .and_then(|dir| packs::switch_target(dir, &id))
+            };
+            Some(candidate.and_then(|pack| prepare(&pack).map_err(|reason| vec![reason.into()])))
+        }
+    }
+}
+
 fn run_pack_action(app: AppHandle, action: PackAction) {
     thread::spawn(move || {
         let shell = app.state::<Shell>();
@@ -433,7 +506,7 @@ fn run_pack_action(app: AppHandle, action: PackAction) {
         let characters = tray.characters.as_deref();
         let imported = matches!(&action, PackAction::Import(_));
         let mut invalid_view = None;
-        let mut prepare = |pack: &ValidPack| {
+        let prepare = |pack: &ValidPack| {
             let window = app
                 .get_webview_window("main")
                 .ok_or("Không có cửa sổ nhân vật")?;
@@ -450,28 +523,29 @@ fn run_pack_action(app: AppHandle, action: PackAction) {
                 Ok(view)
             })
         };
-        let Some(result) = (match action {
-            PackAction::Import(selected) => {
-                packs::install_selected_folder(selected, characters, prepare)
-            }
-            PackAction::Select(id) => {
-                let candidate = if id == BUNDLED_ID {
-                    packs::revalidate(&tray.bundled)
-                } else {
-                    characters
-                        .ok_or_else(|| vec![PACK_DIR_ERROR.into()])
-                        .and_then(|dir| packs::switch_target(dir, &id))
-                };
-                Some(
-                    candidate.and_then(|pack| prepare(&pack).map_err(|reason| vec![reason.into()])),
-                )
-            }
-        }) else {
+        let Some(result) = execute_pack_action(
+            action,
+            characters,
+            &tray.bundled,
+            shell.pack_snapshots.is_some(),
+            prepare,
+        ) else {
             let handle = app.clone();
             let _ =
                 app.run_on_main_thread(move || handle.state::<Shell>().character_tray.end_action());
             return;
         };
+        if shell.pack_snapshots.is_none() {
+            let handle = app.clone();
+            let _ = app.run_on_main_thread(move || {
+                let tray = &handle.state::<Shell>().character_tray;
+                *tray.notice.lock().unwrap() =
+                    Some(packs::publish_switch(imported, result, |_| {}));
+                tray.end_action();
+                refresh_status(&handle);
+            });
+            return;
+        }
         let mut entries = packs::menu_entries(characters, &tray.bundled);
         if !imported {
             entries.retain(|entry| Some(&entry.id) != invalid_view.as_ref());
@@ -551,26 +625,26 @@ fn log_snapshot(snapshot: &UiSnapshot) {
 }
 
 fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
+    let data_dir = app.path().app_data_dir().ok();
+    let characters = data_dir.as_ref().map(|dir| dir.join("characters"));
+    let recovery_warning = characters
+        .as_deref()
+        .and_then(|dir| recover_with_retry(dir, Duration::from_secs(10)));
     let path = app
         .path()
         .app_config_dir()
         .ok()
         .map(|path| path.join("prefs.json"));
     let (settings, mut warnings) = Settings::load(path);
+    if let Some(warning) = recovery_warning {
+        warnings.push(warning.into());
+    }
     let prefs = &settings.prefs;
-    let data_dir = app.path().app_data_dir().ok();
-    let characters = data_dir.as_ref().map(|dir| dir.join("characters"));
     let bundled = app
         .path()
         .resource_dir()
         .map(|path| path.join("resources").join(BUNDLED_ID))
         .unwrap_or_default();
-    if characters
-        .as_deref()
-        .is_some_and(|dir| recover(dir).is_err())
-    {
-        warnings.push("Không khôi phục được gói nhân vật".into());
-    }
     let main = app
         .get_webview_window("main")
         .ok_or_else(|| io::Error::other("Không có cửa sổ nhân vật"))?;
@@ -800,6 +874,102 @@ mod common;
 mod tests {
     use super::{common::TestDir, Settings};
     use std::fs;
+
+    #[test]
+    fn recovery_waits_for_import_and_warns_on_timeout() {
+        let dir = TestDir::new();
+        let lock_path = dir.path().join(".import.lock");
+        let lock = fs::File::create(lock_path).unwrap();
+        lock.try_lock().unwrap();
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            drop(lock);
+        });
+        assert_eq!(
+            super::recover_with_retry(dir.path(), std::time::Duration::from_secs(2)),
+            None
+        );
+        release.join().unwrap();
+        let lock = fs::File::open(dir.path().join(".import.lock")).unwrap();
+        lock.try_lock().unwrap();
+        assert_eq!(
+            super::recover_with_retry(dir.path(), std::time::Duration::from_millis(200)),
+            Some("Một lần nhập gói khác đang chạy; gói nhân vật có thể chưa cập nhật")
+        );
+    }
+
+    #[test]
+    fn view_source_requires_snapshot_or_valid_bundled_pack() {
+        use super::ViewSource::*;
+        for (snapshots, selected, bundled, expected) in [
+            (true, true, true, Snapshot),
+            (true, true, false, Snapshot),
+            (true, false, true, Missing),
+            (true, false, false, Missing),
+            (false, true, true, BundledDirect),
+            (false, false, true, BundledDirect),
+            (false, true, false, Missing),
+            (false, false, false, Missing),
+        ] {
+            assert_eq!(super::view_source(snapshots, selected, bundled), expected);
+        }
+    }
+
+    #[test]
+    fn unavailable_snapshots_reject_actions_before_touching_store_but_allow_cancel() {
+        use super::{execute_pack_action, PackAction, ASSET_ERROR};
+        let dir = TestDir::new();
+        let store = dir.path().join("characters");
+        let bundled =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../characters/test-pack");
+        let fixture = u2ac_character_pack::validate_dir(&bundled).unwrap();
+        let source = dir.path().join("source");
+        for asset in &fixture.files {
+            let target = source.join(asset.strip_prefix(&fixture.dir).unwrap());
+            fs::create_dir_all(target.parent().unwrap()).unwrap();
+            fs::copy(asset, target).unwrap();
+        }
+        let mut manifest = fixture.manifest;
+        manifest.id = "demo-pack".into();
+        fs::write(
+            source.join("manifest.json"),
+            serde_json::to_vec(&manifest).unwrap(),
+        )
+        .unwrap();
+        u2ac_character_pack::validate_dir(&source).unwrap();
+        let prepare = |_: &super::ValidPack| panic!("must not prepare without snapshots");
+        assert!(execute_pack_action(
+            PackAction::Import(None),
+            Some(&store),
+            &bundled,
+            false,
+            prepare
+        )
+        .is_none());
+        let imported = execute_pack_action(
+            PackAction::Import(Some(source.into())),
+            Some(&store),
+            &bundled,
+            false,
+            prepare,
+        )
+        .unwrap();
+        assert_eq!(imported.unwrap_err(), vec![ASSET_ERROR]);
+        assert!(
+            !store.exists(),
+            "import must not create the store or its lock"
+        );
+        let selected = execute_pack_action(
+            PackAction::Select("missing".into()),
+            Some(&store),
+            &bundled,
+            false,
+            prepare,
+        )
+        .unwrap();
+        assert_eq!(selected.unwrap_err(), vec![ASSET_ERROR]);
+        assert!(!store.exists());
+    }
 
     #[test]
     fn failed_load_cannot_overwrite_a_recovered_prefs_file() {
