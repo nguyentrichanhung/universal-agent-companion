@@ -14,3 +14,13 @@ export async function watchPrefs(apply: (prefs: Prefs) => void): Promise<void> {
   const initial = await invoke<Prefs>('get_prefs');
   if (!received) apply(initial);
 }
+
+export async function watchPack(apply: (pack: PackOutput) => void): Promise<void> {
+  let received = false;
+  await listen<PackOutput>('u2ac://pack', ({ payload }) => {
+    received = true;
+    apply(payload);
+  });
+  const initial = await invoke<PackOutput>('get_pack_view');
+  if (!received) apply(initial);
+}

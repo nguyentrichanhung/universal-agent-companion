@@ -52,3 +52,62 @@ it('retires the previous pose and shows the error badge when decoding fails', as
     vi.unstubAllGlobals();
   }
 });
+
+async function setupSwitch(reducedMotion: boolean, holdDecode = false) {
+  vi.resetModules();
+  const newAsset = 'new-idle.png';
+  let release!: () => void;
+  const pending = new Promise<void>((resolve) => { release = resolve; });
+  let decodingNew = false;
+  class ImageStub {
+    src = '';
+    hidden = true;
+    className = '';
+    getAttribute() { return this.src; }
+    async decode() { if (holdDecode && this.src === newAsset) { decodingNew = true; await pending; } }
+  }
+  const layers = [new ImageStub(), new ImageStub()];
+  vi.stubGlobal('Image', ImageStub);
+  vi.stubGlobal('document', {
+    querySelectorAll: () => layers,
+    querySelector: (id: string) => id === '#badge' ? { hidden: true, dataset: {}, setAttribute() {} } : {},
+    addEventListener() {},
+    documentElement: { classList: { toggle() {} } },
+  });
+  const snapshot: UiSnapshot = {
+    schema_version: '1.0', state: 'idle', seq: 1, active_sessions: 0, pending_approvals: 0,
+    connection: 'listening', source: 'live', transient_until_ms: null,
+  };
+  let switchPack!: (event: { payload: unknown }) => void;
+  vi.mocked(listen).mockImplementation(async (name, handler) => {
+    if (name === 'u2ac://pack') switchPack = handler as typeof switchPack;
+    return () => {};
+  });
+  vi.mocked(invoke).mockImplementation(async (cmd) => {
+    if (cmd === 'get_prefs') return { reduced_motion: reducedMotion };
+    if (cmd === 'get_snapshot') return snapshot;
+    return view;
+  });
+  await import('../src/overlay');
+  await vi.waitFor(() => expect(layers.some((layer) => !layer.hidden && layer.src === view.states.idle.asset_url)).toBe(true));
+  return { layers, switchToNew: () => switchPack?.({ payload: { ...view, states: { ...view.states, idle: { ...view.states.idle, asset_url: newAsset } } } }), release, newAsset, isDecoding: () => decodingNew };
+}
+
+it("keeps the old pose visible until the new pack's pose decodes", async () => {
+  try {
+    const { layers, switchToNew, release, newAsset, isDecoding } = await setupSwitch(false, true);
+    switchToNew();
+    await vi.waitFor(() => expect(isDecoding()).toBe(true));
+    expect(layers.filter((layer) => !layer.hidden).map((layer) => layer.src)).toEqual([view.states.idle.asset_url]);
+    release();
+    await vi.waitFor(() => expect(layers.filter((layer) => !layer.hidden).map((layer) => layer.src)).toEqual([newAsset]));
+  } finally { vi.unstubAllGlobals(); }
+});
+
+it('applies reduced motion to the new pack', async () => {
+  try {
+    const { layers, switchToNew, newAsset } = await setupSwitch(true);
+    switchToNew();
+    await vi.waitFor(() => expect(layers.some((layer) => !layer.hidden && layer.src === newAsset && layer.className === 'anim-none')).toBe(true));
+  } finally { vi.unstubAllGlobals(); }
+});
