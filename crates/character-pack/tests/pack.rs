@@ -7,7 +7,11 @@ const SCHEMA: &str = include_str!("../../../schemas/character-pack.v1.schema.jso
 
 #[test]
 fn rose_chibi_example_is_valid() {
-    assert_eq!(load_manifest(EXAMPLE).unwrap().states.len(), 18);
+    let manifest = load_manifest(EXAMPLE).unwrap();
+    assert_eq!(manifest.states.len(), 18);
+    let poses: std::collections::BTreeSet<_> =
+        manifest.states.values().map(|state| &state.asset).collect();
+    assert_eq!(poses.len(), 18, "P3 remap gives every state its own pose");
 }
 
 #[test]

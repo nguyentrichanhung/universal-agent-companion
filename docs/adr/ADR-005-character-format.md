@@ -24,7 +24,7 @@
 
 ## Bằng chứng
 
-`verified`: [Schema](../../schemas/character-pack.v1.schema.json), [manifest mẫu](../../schemas/examples/rose-chibi.manifest.v1.json), [loader](../../spikes/protocol/src/pack.rs) và [test](../../spikes/protocol/tests/pack.rs): 18 state, 17 pose; loader kiểm path tương đối, symlink trên các phần đường dẫn, file tồn tại và tối đa 4 MiB/file. Không kiểm pixel/decode/tổng pack ở spike.
+`verified`: [Schema](../../schemas/character-pack.v1.schema.json), [manifest mẫu](../../schemas/examples/rose-chibi.manifest.v1.json), [loader](../../spikes/protocol/src/pack.rs) và [test](../../spikes/protocol/tests/pack.rs): 18 state, 17 pose (số liệu lúc spike; manifest mẫu hiện tại sau khi đổi pose P3 có 18 pose riêng, xem test `rose_chibi_example_is_valid` trong `crates/character-pack/tests/pack.rs`); loader kiểm path tương đối, symlink trên các phần đường dẫn, file tồn tại và tối đa 4 MiB/file. Không kiểm pixel/decode/tổng pack ở spike.
 
 ## Rủi ro
 
