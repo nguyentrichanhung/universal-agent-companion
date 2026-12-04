@@ -130,10 +130,13 @@ impl CharacterTray {
         };
         for item in items {
             if let Some(check) = item.as_check_menuitem() {
-                let row = check.id().as_ref();
-                let _ = check.set_checked(pack_row_checked(row, selected));
-                if pack_row_checked(row, invalid) {
-                    let _ = self.menu.remove(&item);
+                match pack_row_state(check.id().as_ref(), selected, invalid) {
+                    Some(checked) => {
+                        let _ = check.set_checked(checked);
+                    }
+                    None => {
+                        let _ = self.menu.remove(&item);
+                    }
                 }
             }
         }
@@ -487,73 +490,84 @@ fn pack_menu_event(app: &AppHandle, id: &str) {
     }
 }
 
+struct PackActionOutcome {
+    result: Result<PackView, Vec<String>>,
+    entries: Option<Vec<PackEntry>>,
+    invalid_target: Option<String>,
+}
+
 fn execute_pack_action(
     action: PackAction,
     characters: Option<&Path>,
     bundled: &Path,
-    snapshots_available: bool,
-    mut prepare: impl FnMut(&ValidPack) -> Result<PackView, &'static str>,
-    invalid_target: &mut Option<String>,
-) -> Option<Result<PackView, Vec<String>>> {
+    snapshots: Option<&PackSnapshots>,
+    register: impl FnOnce(&ValidPack) -> Result<PackView, &'static str>,
+    save: impl FnOnce(&PackView) -> Result<(), &'static str>,
+) -> Option<PackActionOutcome> {
     if matches!(&action, PackAction::Import(None)) {
         return None;
     }
-    if !snapshots_available {
-        return Some(Err(vec![ASSET_ERROR.into()]));
-    }
-    match action {
-        PackAction::Import(selected) => {
-            packs::install_selected_folder(selected, characters, prepare)
+    let mut invalid_target = None;
+    let result = if let Some(snapshots) = snapshots {
+        let prepare = |pack: &ValidPack| {
+            snapshots.prepare_view(pack, |snapshot| {
+                let view = register(snapshot)?;
+                save(&view)?;
+                Ok(view)
+            })
+        };
+        match action {
+            PackAction::Import(selected) => {
+                packs::install_selected_folder(selected, characters, prepare)?
+            }
+            PackAction::Select(id) => {
+                let candidate = if id == BUNDLED_ID {
+                    Some(packs::revalidate(bundled))
+                } else {
+                    characters.map(|dir| packs::switch_target(dir, &id))
+                };
+                let candidate = match candidate {
+                    // Only source validation can invalidate a tray row, not view preparation.
+                    Some(result) => result.inspect_err(|_| invalid_target = Some(id)),
+                    None => Err(vec![PACK_DIR_ERROR.into()]),
+                };
+                candidate.and_then(|pack| prepare(&pack).map_err(|reason| vec![reason.into()]))
+            }
         }
-        PackAction::Select(id) => {
-            let candidate = if id == BUNDLED_ID {
-                packs::revalidate(bundled)
-            } else {
-                characters
-                    .ok_or_else(|| vec![PACK_DIR_ERROR.into()])
-                    .and_then(|dir| packs::switch_target(dir, &id))
-            };
-            Some(
-                candidate
-                    .inspect_err(|_| *invalid_target = Some(id))
-                    .and_then(|pack| prepare(&pack).map_err(|reason| vec![reason.into()])),
-            )
-        }
-    }
+    } else {
+        Err(vec![ASSET_ERROR.into()])
+    };
+    Some(PackActionOutcome {
+        entries: result
+            .is_ok()
+            .then(|| packs::menu_entries(characters, bundled)),
+        result,
+        invalid_target,
+    })
 }
 
 fn run_pack_action(app: AppHandle, action: PackAction) {
     thread::spawn(move || {
         let shell = app.state::<Shell>();
         let tray = &shell.character_tray;
-        let characters = tray.characters.as_deref();
         let imported = matches!(&action, PackAction::Import(_));
-        let mut invalid_view = None;
-        let prepare = |pack: &ValidPack| {
-            let window = app
-                .get_webview_window("main")
-                .ok_or("Không có cửa sổ nhân vật")?;
-            let snapshots = shell.pack_snapshots.as_ref().ok_or(ASSET_ERROR)?;
-            snapshots.prepare_view(pack, |snapshot| {
-                let view = register_snapshot_view(&window, snapshot).inspect_err(|_| {
-                    invalid_view = Some(pack.manifest.id.clone());
-                })?;
+        let Some(outcome) = execute_pack_action(
+            action,
+            tray.characters.as_deref(),
+            &tray.bundled,
+            shell.pack_snapshots.as_ref(),
+            |snapshot| {
+                let window = app
+                    .get_webview_window("main")
+                    .ok_or("Không có cửa sổ nhân vật")?;
+                register_snapshot_view(&window, snapshot)
+            },
+            |view| {
                 let path = shell.settings.lock().unwrap().path.clone();
                 let active = (view.id != BUNDLED_ID).then_some(view.id.as_str());
                 const SAVE_ERROR: &str = "Không lưu được gói đã chọn";
-                prefs::save_active_pack(&path.ok_or(SAVE_ERROR)?, active)
-                    .map_err(|_| SAVE_ERROR)?;
-                Ok(view)
-            })
-        };
-        let mut invalid_target = None;
-        let Some(result) = execute_pack_action(
-            action,
-            characters,
-            &tray.bundled,
-            shell.pack_snapshots.is_some(),
-            prepare,
-            &mut invalid_target,
+                prefs::save_active_pack(&path.ok_or(SAVE_ERROR)?, active).map_err(|_| SAVE_ERROR)
+            },
         ) else {
             let handle = app.clone();
             let _ = app.run_on_main_thread(move || {
@@ -564,18 +578,14 @@ fn run_pack_action(app: AppHandle, action: PackAction) {
             });
             return;
         };
-        let entries = result
-            .is_ok()
-            .then(|| packs::menu_entries(characters, &tray.bundled));
-        let invalid = invalid_target.or(invalid_view.filter(|_| !imported));
         let handle = app.clone();
         let _ = app.run_on_main_thread(move || {
             finish_pack_action(
                 &handle,
                 imported,
-                result,
-                entries.as_deref(),
-                invalid.as_deref(),
+                outcome.result,
+                outcome.entries.as_deref(),
+                outcome.invalid_target.as_deref(),
             );
         });
     });
@@ -619,6 +629,13 @@ fn finish_pack_action(
 fn pack_row_checked(row: &str, selected: Option<&str>) -> bool {
     row.strip_prefix(PACK_ITEM_PREFIX)
         .is_some_and(|id| Some(id) == selected)
+}
+
+fn pack_row_state(row: &str, selected: Option<&str>, invalid: Option<&str>) -> Option<bool> {
+    if pack_row_checked(row, invalid) {
+        return None;
+    }
+    Some(pack_row_checked(row, selected))
 }
 
 fn tray_label(text: &str) -> String {
@@ -974,43 +991,113 @@ mod tests {
         )
         .unwrap();
         u2ac_character_pack::validate_dir(&source).unwrap();
-        let prepare = |_: &super::ValidPack| panic!("must not prepare without snapshots");
-        let mut invalid_target = None;
-        assert!(execute_pack_action(
-            PackAction::Import(None),
-            Some(&store),
-            &bundled,
-            false,
-            prepare,
-            &mut invalid_target,
-        )
-        .is_none());
-        let imported = execute_pack_action(
+        let register = |_: &super::ValidPack| panic!("must not register without snapshots");
+        let save = |_: &super::PackView| panic!("must not save without snapshots");
+        let execute =
+            |action| execute_pack_action(action, Some(&store), &bundled, None, register, save);
+        assert!(execute(PackAction::Import(None)).is_none());
+        for action in [
             PackAction::Import(Some(source.into())),
-            Some(&store),
-            &bundled,
-            false,
-            prepare,
-            &mut invalid_target,
-        )
-        .unwrap();
-        assert_eq!(imported.unwrap_err(), vec![ASSET_ERROR]);
-        assert!(
-            !store.exists(),
-            "import must not create the store or its lock"
-        );
-        let selected = execute_pack_action(
             PackAction::Select("missing".into()),
-            Some(&store),
+        ] {
+            let outcome = execute(action).unwrap();
+            assert_eq!(outcome.result.unwrap_err(), vec![ASSET_ERROR]);
+            assert!(
+                !store.exists(),
+                "a refusal must not create the store or its lock"
+            );
+            assert!(outcome.entries.is_none());
+            assert_eq!(outcome.invalid_target, None);
+        }
+    }
+
+    #[test]
+    fn failed_registration_keeps_the_reselected_row_checked_without_rescan() {
+        use super::{
+            execute_pack_action, pack_row_state, packs, PackAction, PackOutput, PackSnapshots,
+            ASSET_ERROR,
+        };
+
+        let dir = TestDir::new();
+        let bundled =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../characters/test-pack");
+        let pack = packs::revalidate(&bundled).unwrap();
+        let snapshots = PackSnapshots::new(dir.path()).unwrap();
+        let current = PackOutput::Loaded {
+            view: snapshots
+                .prepare_view(&pack, |snapshot| {
+                    Ok(packs::pack_view(snapshot, |_| String::new()))
+                })
+                .unwrap(),
+            selectable: true,
+        };
+
+        let mut registration_attempted = false;
+        let outcome = execute_pack_action(
+            PackAction::Select("test-pack".into()),
+            Some(&dir.path().join("characters")),
             &bundled,
-            false,
-            prepare,
-            &mut invalid_target,
+            Some(&snapshots),
+            |snapshot| {
+                registration_attempted = true;
+                assert_eq!(snapshot.manifest.id, "test-pack");
+                assert!(snapshot
+                    .files
+                    .iter()
+                    .all(|file| file.starts_with(dir.path()) && file.is_file()));
+                Err(ASSET_ERROR)
+            },
+            |_| panic!("cannot save when registration fails"),
         )
         .unwrap();
-        assert_eq!(selected.unwrap_err(), vec![ASSET_ERROR]);
-        assert!(!store.exists());
-        assert_eq!(invalid_target, None);
+
+        assert!(
+            registration_attempted,
+            "the valid source must reach registration"
+        );
+        assert_eq!(outcome.result.unwrap_err(), vec![ASSET_ERROR]);
+        assert!(
+            outcome.entries.is_none(),
+            "a refusal must not rebuild the menu"
+        );
+        assert_eq!(
+            pack_row_state(
+                "pack:test-pack",
+                current.selected_id(),
+                outcome.invalid_target.as_deref()
+            ),
+            Some(true),
+            "keep and check the row of the still-running pack",
+        );
+    }
+
+    #[test]
+    fn invalid_source_removes_its_row_without_rescan() {
+        use super::{execute_pack_action, pack_row_state, PackAction, PackSnapshots};
+        let dir = TestDir::new();
+        let store = dir.path().join("characters");
+        fs::create_dir_all(store.join("removed-pack")).unwrap();
+        let snapshots = PackSnapshots::new(dir.path()).unwrap();
+        let outcome = execute_pack_action(
+            PackAction::Select("removed-pack".into()),
+            Some(&store),
+            &dir.path().join("bundled"),
+            Some(&snapshots),
+            |_| panic!("cannot register an invalid source"),
+            |_| panic!("cannot save an invalid source"),
+        )
+        .unwrap();
+        assert!(outcome.result.is_err());
+        assert!(outcome.entries.is_none());
+        let invalid = outcome.invalid_target.as_deref();
+        assert_eq!(
+            pack_row_state("pack:removed-pack", Some("test-pack"), invalid),
+            None
+        );
+        assert_eq!(
+            pack_row_state("pack:test-pack", Some("test-pack"), invalid),
+            Some(true)
+        );
     }
 
     #[test]
