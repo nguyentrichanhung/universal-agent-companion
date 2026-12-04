@@ -36,4 +36,4 @@ Script kiểm tra pack, cài vào thư mục dữ liệu user và chọn pack tr
 
 ## Giới hạn hiện tại
 
-Chưa có đổi pack qua giao diện, phục hồi phiên sau khởi động lại hay bản phân phối ký/notarize. Hook fail-open; tích hợp plugin thực tế và G2 đang chờ kiểm chứng. Wayland và một số tổ hợp màn hình chưa được kiểm; kiểm chứng macOS cho đường plugin đang chờ báo cáo. Phần upstream nằm trong [`legacy/`](legacy/); kiến trúc hiện tại ở [`docs/architecture/ARCHITECTURE.md`](docs/architecture/ARCHITECTURE.md).
+Nhập và đổi gói nhân vật qua menu "Nhân vật" trên khay (chọn thư mục gói); chưa nhập được tệp `.zip`, kéo thả hay xoá gói trong app. Chưa có phục hồi phiên sau khởi động lại hay bản phân phối ký/notarize. Hook fail-open. Wayland và một số tổ hợp màn hình chưa được kiểm; kiểm chứng macOS cho đường plugin đang chờ báo cáo. Phần upstream nằm trong [`legacy/`](legacy/); kiến trúc hiện tại ở [`docs/architecture/ARCHITECTURE.md`](docs/architecture/ARCHITECTURE.md).
