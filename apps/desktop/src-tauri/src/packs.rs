@@ -12,17 +12,24 @@ pub use u2ac_character_pack::pack_view;
 
 pub const ASSET_ERROR: &str = "Không mở được ảnh của gói nhân vật";
 
-/// Snapshot dirs this process published, oldest first.
-const KEEP_SNAPSHOTS: usize = 2;
 const SNAPSHOT_PREFIX: &str = ".pack-views-";
+/// A replaced snapshot stays this long: windows may still load its images until they
+/// have handled the pack event.
+const SNAPSHOT_GRACE: std::time::Duration = std::time::Duration::from_secs(60);
+const MAX_SNAPSHOTS: usize = 8;
+pub const TOO_FAST: &str = "Đổi gói quá nhanh; hãy thử lại sau ít phút";
 
-pub struct PackSnapshots(
-    PathBuf,
-    std::sync::Mutex<std::collections::VecDeque<PathBuf>>,
-);
+/// Published snapshot dirs, oldest first, with the time each was replaced.
+type Published = std::collections::VecDeque<(PathBuf, Option<std::time::Instant>)>;
+
+pub struct PackSnapshots(PathBuf, std::sync::Mutex<Published>, std::time::Duration);
 
 impl PackSnapshots {
     pub fn new(data_dir: &Path) -> io::Result<Self> {
+        Self::with_grace(data_dir, SNAPSHOT_GRACE)
+    }
+
+    fn with_grace(data_dir: &Path, grace: std::time::Duration) -> io::Result<Self> {
         fs::create_dir_all(data_dir)?;
         reclaim_dead_sessions(data_dir);
         let dir = data_dir.join(format!(
@@ -37,7 +44,7 @@ impl PackSnapshots {
             builder.mode(0o700);
         }
         builder.create(&dir)?;
-        Ok(Self(dir, Default::default()))
+        Ok(Self(dir, Default::default(), grace))
     }
 
     pub fn prepare_view(
@@ -45,6 +52,21 @@ impl PackSnapshots {
         pack: &ValidPack,
         prepare: impl FnOnce(&ValidPack) -> Result<PackView, &'static str>,
     ) -> Result<PackView, &'static str> {
+        {
+            let mut published = self.1.lock().unwrap();
+            let grace = self.2;
+            published.retain(|(old, replaced)| {
+                let expired = replaced.is_some_and(|at| at.elapsed() >= grace);
+                if expired {
+                    let _ = fs::remove_dir_all(old);
+                }
+                !expired
+            });
+            // Never delete a snapshot a window may still read: refuse instead.
+            if published.len() >= MAX_SNAPSHOTS {
+                return Err(TOO_FAST);
+            }
+        }
         let dir = self.0.join(uuid::Uuid::new_v4().to_string());
         fs::create_dir(&dir).map_err(|_| ASSET_ERROR)?;
         let result = copy_pack_snapshot(pack, &dir)
@@ -54,15 +76,12 @@ impl PackSnapshots {
             let _ = fs::remove_dir_all(dir);
             return result;
         }
-        // Success means the selection is saved. Keep the outgoing view's snapshot too:
-        // the WebView may still be decoding one of its images.
+        // Success means the selection is saved; start the grace period of the outgoing view.
         let mut published = self.1.lock().unwrap();
-        published.push_back(dir);
-        while published.len() > KEEP_SNAPSHOTS {
-            if let Some(old) = published.pop_front() {
-                let _ = fs::remove_dir_all(old);
-            }
+        if let Some((_, replaced)) = published.back_mut() {
+            *replaced = Some(std::time::Instant::now());
         }
+        published.push_back((dir, None));
         result
     }
 
@@ -81,10 +100,15 @@ fn reclaim_dead_sessions(data_dir: &Path) {
         let Some(rest) = name.to_str().and_then(|n| n.strip_prefix(SNAPSHOT_PREFIX)) else {
             continue;
         };
-        let pid = rest
+        // Only exact `<pid>-<uuid>` roots are ours to reclaim.
+        let Some(pid) = rest
             .split_once('-')
-            .and_then(|(pid, _)| pid.parse::<i32>().ok());
-        if !pid.is_some_and(process_alive) {
+            .filter(|(pid, id)| !pid.starts_with('+') && uuid::Uuid::try_parse(id).is_ok())
+            .and_then(|(pid, _)| pid.parse::<i32>().ok())
+        else {
+            continue;
+        };
+        if !process_alive(pid) {
             let _ = fs::remove_dir_all(entry.path());
         }
     }
@@ -249,6 +273,7 @@ pub fn menu_entries(characters: Option<&Path>, bundled: &Path) -> Vec<PackEntry>
 mod tests {
     use super::*;
     use crate::test_dir::TestDir;
+    use std::time::Duration;
     use u2ac_character_pack::{install_pack, recover};
 
     #[test]
@@ -430,7 +455,7 @@ mod tests {
         let source = import_source();
         let runtime = TestDir::new();
         let characters = runtime.path().join("characters");
-        let snapshots = PackSnapshots::new(runtime.path()).unwrap();
+        let snapshots = PackSnapshots::with_grace(runtime.path(), Duration::ZERO).unwrap();
         let load = || {
             install_selected_folder(
                 Some(source.path().to_path_buf().into()),
@@ -454,7 +479,7 @@ mod tests {
         let third = load();
         assert!(
             !asset_path(&first).exists(),
-            "only the current and outgoing snapshots are kept"
+            "a replaced snapshot goes once its grace period is over"
         );
         assert!(asset_path(&second).exists() && asset_path(&third).exists());
         snapshots.cleanup();
@@ -465,32 +490,52 @@ mod tests {
     #[test]
     fn repeated_switches_keep_bounded_snapshots_and_failures_keep_active() {
         let source = import_source();
+        let pack = validate_dir(source.path()).unwrap();
+        let count = |s: &PackSnapshots| fs::read_dir(&s.0).unwrap().count();
+
+        // Within the grace period nothing a window may read is deleted: switches are refused.
         let runtime = TestDir::new();
         let snapshots = PackSnapshots::new(runtime.path()).unwrap();
-        let pack = validate_dir(source.path()).unwrap();
+        for _ in 0..MAX_SNAPSHOTS {
+            snapshots
+                .prepare_view(&pack, |snapshot| Ok(file_view(snapshot)))
+                .unwrap();
+        }
+        let refused = snapshots.prepare_view(&pack, |snapshot| Ok(file_view(snapshot)));
+        assert_eq!(refused.err(), Some(TOO_FAST));
+        assert_eq!(count(&snapshots), MAX_SNAPSHOTS);
+
+        // Once the grace period is over, replaced snapshots go and the active one stays.
+        let runtime = TestDir::new();
+        let snapshots = PackSnapshots::with_grace(runtime.path(), Duration::ZERO).unwrap();
         for _ in 0..20 {
             snapshots
                 .prepare_view(&pack, |snapshot| Ok(file_view(snapshot)))
                 .unwrap();
         }
-        let failed = snapshots.prepare_view(&pack, |_| Err(ASSET_ERROR));
-        assert!(failed.is_err());
-        assert_eq!(fs::read_dir(&snapshots.0).unwrap().count(), KEEP_SNAPSHOTS);
+        assert!(snapshots.prepare_view(&pack, |_| Err(ASSET_ERROR)).is_err());
+        assert_eq!(count(&snapshots), 1);
     }
 
     #[test]
     fn startup_reclaims_snapshots_of_dead_sessions_only() {
         let runtime = TestDir::new();
-        let dead = runtime.path().join(".pack-views-999999999-old");
-        let legacy = runtime.path().join(".pack-views-no-pid");
+        let id = uuid::Uuid::new_v4();
+        let dead = runtime.path().join(format!(".pack-views-999999999-{id}"));
         let live = runtime
             .path()
-            .join(format!(".pack-views-{}-mine", std::process::id()));
-        for dir in [&dead, &legacy, &live] {
+            .join(format!(".pack-views-{}-{id}", std::process::id()));
+        let foreign = [
+            runtime.path().join(format!(".pack-views-{id}")),
+            runtime.path().join(".pack-views-backup"),
+            runtime.path().join(".pack-views-999999999-notes"),
+        ];
+        for dir in foreign.iter().chain([&dead, &live]) {
             fs::create_dir_all(dir.join("x")).unwrap();
         }
         let snapshots = PackSnapshots::new(runtime.path()).unwrap();
-        assert!(!dead.exists() && !legacy.exists());
+        assert!(!dead.exists());
         assert!(live.exists() && snapshots.0.exists());
+        assert!(foreign.iter().all(|dir| dir.exists()));
     }
 }
