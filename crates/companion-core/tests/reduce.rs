@@ -649,8 +649,9 @@ fn late_older_receipt_does_not_start_sleep_early() {
 }
 
 #[test]
-fn claude_desktop_double_delivery_matches_single() {
-    // Claude Desktop (macOS, G2) ran every hook twice: same session, new event_id, 5–50 ms apart.
+fn duplicate_registrations_give_same_pose_after_each_pair() {
+    // Two registrations of the hook (G2: an old project hook next to the plugin) deliver
+    // every event twice: same session, new event_id, 5–50 ms apart.
     let script = [
         (E::SessionStarted, "", None),
         (E::TurnStarted, "", None),
@@ -673,5 +674,8 @@ fn claude_desktop_double_delivery_matches_single() {
             "after {k:?}"
         );
     }
-    assert_eq!(twice.observe(7030 + 2000).state, P::Idle);
+    // The second completion restarts the Completed timer, so it ends 30 ms later.
+    assert_eq!(once.observe(9000).state, P::Idle);
+    assert_eq!(twice.observe(9000).state, P::Completed);
+    assert_eq!(twice.observe(9030).state, P::Idle);
 }

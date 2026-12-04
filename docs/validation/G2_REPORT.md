@@ -114,7 +114,7 @@ App Desktop giữ phiên mở nên không có `session.ended` trong lần thử.
 - Hai test chỉ chạy trên Linux vì cách gây lỗi phụ thuộc hệ điều hành: phản hồi trạng thái thất bại (macOS vẫn nhận ghi khi bên kia chỉ `shutdown(Read)`), tên tệp không phải UTF-8 (APFS không cho tạo). Test thư mục app thuộc nhóm phụ tự bỏ qua khi máy không có nhóm phụ.
 - Test giữ sự kiện vẫn đo thời gian, nhưng so với nhịp tick định kỳ thứ hai (điều code cũ phải chờ) thay vì giới hạn 250 ms + 80 ms, vì máy ảo CI macOS trễ tới 388 ms.
 - Lần đầu `codex plugin list --json` mất 104,7 s (Linux) và 113,8 s (Mac); timeout đã nâng từ 60 s lên 300 s nhưng chưa chạy lại cài đặt trên Mac với bản có sửa.
-- Hook cũ cấp dự án ở thư mục khác vẫn gửi trùng sự kiện khi agent chạy trong thư mục đó; `status` chỉ phát hiện nếu chạy trong chính thư mục ấy. Sự kiện trùng sát nhau không đổi tư thế nhân vật (test `claude_desktop_double_delivery_matches_single`).
+- Hook cũ cấp dự án ở thư mục khác vẫn gửi trùng sự kiện khi agent chạy trong thư mục đó; `status` chỉ phát hiện nếu chạy trong chính thư mục ấy. Ngay sau mỗi cặp sự kiện trùng sát nhau, tư thế nhân vật giống khi nhận một lần; riêng tư thế `Completed` kéo dài thêm đúng khoảng cách giữa hai bản (vài chục ms) (test `duplicate_registrations_give_same_pose_after_each_pair`).
 - Trace tương tác Claude/Codex TUI, sự kiện ngắt (Esc) và lỗi tool: chưa ghi trong P2; để chủ dự án quyết khi duyệt G2.
 - Không ảnh hưởng agent trên Mac chỉ kiểm với Codex.
 - Codex trên Mac: phiên TUI chỉ duyệt hook gửi hai `session.ended` (observed).
