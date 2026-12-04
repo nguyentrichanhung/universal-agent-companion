@@ -390,10 +390,6 @@ fn reason(error: &io::Error) -> &'static str {
 }
 
 #[cfg(test)]
-#[path = "../tests/common/mod.rs"]
-mod test_dir;
-
-#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -511,7 +507,7 @@ mod tests {
 
     #[test]
     fn worker_start_failure_leaves_accept_loop_and_releases_slot() {
-        let dir = test_dir::TestDir::new();
+        let dir = crate::test_dir::TestDir::new();
         let path = dir.path().join("ingress.sock");
         let listener = bind(&path).unwrap();
         let _peer = UnixStream::connect(path).unwrap();

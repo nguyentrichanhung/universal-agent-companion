@@ -17,13 +17,13 @@ pub struct PackManifest {
     pub parents: BTreeMap<String, String>,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct Canvas {
     pub width: u32,
     pub height: u32,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct Anchor {
     pub x: f64,
     pub y: f64,

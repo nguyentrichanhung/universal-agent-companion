@@ -2,21 +2,22 @@ use serde::Serialize;
 use std::{
     collections::HashMap,
     env, io,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc, Mutex,
     },
     thread,
     time::{Duration, Instant},
 };
 use tauri::{
-    menu::{CheckMenuItem, Menu, MenuItem},
+    menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu},
     tray::TrayIconBuilder,
     App, AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, WebviewUrl, WebviewWindow,
     WebviewWindowBuilder, WindowEvent,
 };
-use u2ac_character_pack::PackView;
+use tauri_plugin_dialog::{DialogExt, FilePath};
+use u2ac_character_pack::{recover, PackEntry, PackView, ValidPack, BUNDLED_ID};
 use u2ac_companion_core::{Source, UiSnapshot};
 use u2ac_desktop::{
     ingress::{self, ControlMsg, EventInbox},
@@ -28,31 +29,102 @@ use u2ac_event_protocol::presentation::PresentationState;
 
 const SNAPSHOT_EVENT: &str = "u2ac://snapshot";
 const PREFS_EVENT: &str = "u2ac://prefs";
+const PACK_EVENT: &str = "u2ac://pack";
+const IMPORT_PACK: &str = "import-pack";
+const PACK_ITEM_PREFIX: &str = "pack:";
+const PACK_DIR_ERROR: &str = "Không mở được thư mục gói nhân vật";
+static PACK_VERSION: AtomicU64 = AtomicU64::new(1);
 const TICK_MS: u64 = 250;
 const SAVE_DELAY: Duration = Duration::from_millis(500);
 
 struct Shell {
     inbox: EventInbox,
     presentation: Mutex<(Runtime, UiSnapshot)>,
-    pack: PackOutput,
+    pack: Mutex<PackOutput>,
+    character_tray: CharacterTray,
+    status: MenuItem<tauri::Wry>,
     settings: Mutex<Settings>,
     motion: CheckMenuItem<tauri::Wry>,
     clicks: AtomicU64,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(untagged)]
 enum PackOutput {
-    Loaded(PackView),
-    Missing { warnings: Vec<String> },
+    Loaded {
+        #[serde(flatten)]
+        view: PackView,
+        // An override is not a tray pack just because it shares the same ID.
+        #[serde(skip)]
+        selectable: bool,
+    },
+    Missing {
+        warnings: Vec<String>,
+    },
 }
 
 impl PackOutput {
     fn warnings(&self) -> &[String] {
         match self {
-            Self::Loaded(view) => &view.warnings,
+            Self::Loaded { view, .. } => &view.warnings,
             Self::Missing { warnings } => warnings,
         }
+    }
+
+    fn selected_id(&self) -> Option<&str> {
+        match self {
+            Self::Loaded {
+                view,
+                selectable: true,
+            } => Some(&view.id),
+            _ => None,
+        }
+    }
+}
+
+struct CharacterTray {
+    characters: Option<PathBuf>,
+    bundled: PathBuf,
+    menu: Submenu<tauri::Wry>,
+    import: MenuItem<tauri::Wry>,
+    busy: AtomicBool,
+    notice: Mutex<Option<String>>,
+}
+
+impl CharacterTray {
+    fn rebuild(
+        &self,
+        app: &AppHandle,
+        entries: &[PackEntry],
+        selected: Option<&str>,
+    ) -> tauri::Result<()> {
+        let items = entries
+            .iter()
+            .map(|entry| {
+                CheckMenuItem::with_id(
+                    app,
+                    format!("{PACK_ITEM_PREFIX}{}", entry.id),
+                    tray_label(&entry.name),
+                    true,
+                    selected == Some(entry.id.as_str()),
+                    None::<&str>,
+                )
+            })
+            .collect::<tauri::Result<Vec<_>>>()?;
+        let separator = PredefinedMenuItem::separator(app)?;
+        for item in self.menu.items()? {
+            self.menu.remove(&item)?;
+        }
+        for item in items {
+            self.menu.append(&item)?;
+        }
+        self.menu.append_items(&[&separator, &self.import])
+    }
+
+    fn end_action(&self) {
+        let _ = self.import.set_enabled(true);
+        let _ = self.menu.set_enabled(true);
+        self.busy.store(false, Ordering::Relaxed);
     }
 }
 
@@ -115,8 +187,8 @@ fn get_snapshot(shell: tauri::State<'_, Shell>) -> UiSnapshot {
 }
 
 #[tauri::command]
-fn get_pack_view(shell: tauri::State<'_, Shell>) -> &PackOutput {
-    &shell.inner().pack
+fn get_pack_view(shell: tauri::State<'_, Shell>) -> PackOutput {
+    shell.pack.lock().unwrap().clone()
 }
 
 #[tauri::command]
@@ -250,23 +322,18 @@ fn preview_position(main: &WebviewWindow) -> Option<PhysicalPosition<i32>> {
 }
 
 fn load_pack(
-    app: &App,
     window: &WebviewWindow,
     prefs: &Prefs,
+    data_dir: Option<&Path>,
+    bundled: &Path,
     mut warnings: Vec<String>,
 ) -> PackOutput {
     let env_dir = env::var_os("U2AC_PACK_DIR").map(PathBuf::from);
-    let data_dir = app.path().app_data_dir();
-    let bundled = app
-        .path()
-        .resource_dir()
-        .map(|path| path.join("resources/test-pack"))
-        .unwrap_or_default();
     let (pack, pack_warnings) = match packs::select_pack(
         env_dir.as_deref(),
-        data_dir.as_deref().unwrap_or(std::path::Path::new("")),
-        prefs.active_pack.as_deref().filter(|_| data_dir.is_ok()),
-        &bundled,
+        data_dir.unwrap_or(Path::new("")),
+        prefs.active_pack.as_deref().filter(|_| data_dir.is_some()),
+        bundled,
     ) {
         Ok(selected) => selected,
         Err(pack_warnings) => {
@@ -277,26 +344,14 @@ fn load_pack(
     // select_pack tries the override first and always warns if it rejects it.
     let override_selected = env_dir.is_some() && pack_warnings.is_empty();
     warnings.extend(pack_warnings);
-    let urls = pack
-        .files
-        .iter()
-        .map(|path| {
-            window
-                .convert_file_src(path, None)
-                .map(|url| (path.clone(), url))
-        })
-        .collect::<tauri::Result<HashMap<_, _>>>();
-    if let Ok(urls) = urls {
-        let scope = app.asset_protocol_scope();
-        if pack.files.iter().all(|path| scope.allow_file(path).is_ok()) {
-            let mut view = packs::pack_view(&pack, |path| urls[path].clone());
+    match load_pack_view(window, &pack) {
+        Ok(mut view) => {
             view.warnings = warnings;
+            let is_bundled = bundled.canonicalize().is_ok_and(|path| path == pack.dir);
             if env::var("U2AC_TEST_CONTROL").as_deref() == Ok("1") {
-                let matches =
-                    |path: &std::path::Path| path.canonicalize().is_ok_and(|path| path == pack.dir);
                 let source = if override_selected {
                     "override"
-                } else if matches(&bundled) {
+                } else if is_bundled {
                     "bundled"
                 } else {
                     "prefs"
@@ -308,23 +363,178 @@ fn load_pack(
                 };
                 eprintln!("PACK source={source} waiting={waiting}");
             }
-            return PackOutput::Loaded(view);
+            PackOutput::Loaded {
+                view,
+                selectable: !override_selected || is_bundled,
+            }
         }
-        for path in &pack.files {
-            let _ = scope.forbid_file(path);
+        Err(reason) => {
+            warnings.push(reason.into());
+            PackOutput::Missing { warnings }
         }
     }
-    warnings.push("Không mở được ảnh của gói nhân vật".into());
-    PackOutput::Missing { warnings }
 }
 
-fn status_text(error: Option<&str>, warnings: &[String]) -> String {
+fn load_pack_view(window: &WebviewWindow, pack: &ValidPack) -> Result<PackView, &'static str> {
+    const ASSET_ERROR: &str = "Không mở được ảnh của gói nhân vật";
+    let version = PACK_VERSION.fetch_add(1, Ordering::Relaxed);
+    let urls = pack
+        .files
+        .iter()
+        .map(|path| {
+            window
+                .convert_file_src(path, None)
+                .map(|url| (path.clone(), packs::versioned(&url, version)))
+        })
+        .collect::<tauri::Result<HashMap<_, _>>>()
+        .map_err(|_| ASSET_ERROR)?;
+    let scope = window.app_handle().asset_protocol_scope();
+    for path in &pack.files {
+        scope.allow_file(path).map_err(|_| ASSET_ERROR)?;
+    }
+    // Do not revoke old grants: the outgoing view may still be decoding an image.
+    Ok(packs::pack_view(pack, |path| urls[path].clone()))
+}
+
+enum PackAction {
+    Select(String),
+    Import(Option<FilePath>),
+}
+
+fn pack_menu_event(app: &AppHandle, id: &str) {
+    let shell = app.state::<Shell>();
+    let tray = &shell.character_tray;
+    if tray.busy.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    let _ = tray.import.set_enabled(false);
+    let _ = tray.menu.set_enabled(false);
+    if id == IMPORT_PACK {
+        let handle = app.clone();
+        app.dialog().file().pick_folder(move |selected| {
+            run_pack_action(handle, PackAction::Import(selected));
+        });
+    } else if let Some(id) = id.strip_prefix(PACK_ITEM_PREFIX) {
+        run_pack_action(app.clone(), PackAction::Select(id.to_owned()));
+    }
+}
+
+fn run_pack_action(app: AppHandle, action: PackAction) {
+    thread::spawn(move || {
+        let shell = app.state::<Shell>();
+        let tray = &shell.character_tray;
+        let characters = tray.characters.as_deref();
+        let imported = matches!(&action, PackAction::Import(_));
+        let Some(candidate) = (match action {
+            PackAction::Import(selected) => packs::install_selected_folder(selected, characters),
+            PackAction::Select(id) if id == BUNDLED_ID => Some(packs::revalidate(&tray.bundled)),
+            PackAction::Select(id) => Some(
+                characters
+                    .ok_or_else(|| vec![PACK_DIR_ERROR.into()])
+                    .and_then(|dir| packs::switch_target(dir, &id)),
+            ),
+        }) else {
+            let handle = app.clone();
+            let _ =
+                app.run_on_main_thread(move || handle.state::<Shell>().character_tray.end_action());
+            return;
+        };
+        let mut entries = packs::menu_entries(characters, &tray.bundled);
+        let result = candidate.and_then(|pack| {
+            let window = app
+                .get_webview_window("main")
+                .ok_or_else(|| vec!["Không có cửa sổ nhân vật".into()])?;
+            let view = load_pack_view(&window, &pack).map_err(|reason| {
+                entries.retain(|entry| entry.id != pack.manifest.id);
+                vec![reason.into()]
+            })?;
+            let path = shell.settings.lock().unwrap().path.clone();
+            let active = (view.id != BUNDLED_ID).then_some(view.id.as_str());
+            path.ok_or_else(|| vec!["Không lưu được gói đã chọn".into()])
+                .and_then(|path| {
+                    prefs::save_active_pack(&path, active)
+                        .map_err(|_| vec!["Không lưu được gói đã chọn".into()])
+                })?;
+            Ok(view)
+        });
+        let handle = app.clone();
+        let _ =
+            app.run_on_main_thread(move || finish_pack_action(&handle, imported, result, &entries));
+    });
+}
+
+fn finish_pack_action(
+    app: &AppHandle,
+    imported: bool,
+    result: Result<PackView, Vec<String>>,
+    entries: &[PackEntry],
+) {
+    let shell = app.state::<Shell>();
+    let tray = &shell.character_tray;
+    let notice = match result {
+        Ok(view) => {
+            let message = if imported {
+                "Đã nhập và chuyển sang"
+            } else {
+                "Đã chuyển sang"
+            };
+            let notice = format!("{message} {}", view.name);
+            shell.settings.lock().unwrap().prefs.active_pack =
+                (view.id != BUNDLED_ID).then(|| view.id.clone());
+            let output = PackOutput::Loaded {
+                view,
+                selectable: true,
+            };
+            *shell.pack.lock().unwrap() = output.clone();
+            let _ = app.emit(PACK_EVENT, output);
+            notice
+        }
+        Err(reasons) => {
+            let message = if imported {
+                "Không nhập được gói"
+            } else {
+                "Không chuyển sang được gói"
+            };
+            format!("{message}: {}", reasons.join("; "))
+        }
+    };
+    *tray.notice.lock().unwrap() = Some(notice);
+    let pack = shell.pack.lock().unwrap();
+    if tray.rebuild(app, entries, pack.selected_id()).is_err() {
+        eprintln!("Không cập nhật được menu Nhân vật");
+    }
+    drop(pack);
+    tray.end_action();
+    refresh_status(app);
+}
+
+fn tray_label(text: &str) -> String {
+    text.replace(char::is_control, " ").replace('&', "&&")
+}
+
+fn refresh_status(app: &AppHandle) {
+    let shell = app.state::<Shell>();
+    let text = {
+        let presentation = shell.presentation.lock().unwrap();
+        let pack = shell.pack.lock().unwrap();
+        let notice = shell.character_tray.notice.lock().unwrap();
+        status_text(
+            presentation.0.last_error(),
+            pack.warnings(),
+            notice.as_deref(),
+        )
+    };
+    let _ = shell.status.set_text(tray_label(&text));
+}
+
+fn status_text(error: Option<&str>, warnings: &[String], pack_notice: Option<&str>) -> String {
     let connection = match error {
         Some(reason) => format!("Không mở được cổng sự kiện: {reason}"),
         None => "Đang nghe sự kiện".into(),
     };
     std::iter::once(connection.as_str())
         .chain(warnings.iter().map(String::as_str))
+        .chain(pack_notice)
         .collect::<Vec<_>>()
         .join(" · ")
 }
@@ -344,8 +554,21 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
         .app_config_dir()
         .ok()
         .map(|path| path.join("prefs.json"));
-    let (settings, warnings) = Settings::load(path);
+    let (settings, mut warnings) = Settings::load(path);
     let prefs = &settings.prefs;
+    let data_dir = app.path().app_data_dir().ok();
+    let characters = data_dir.as_ref().map(|dir| dir.join("characters"));
+    let bundled = app
+        .path()
+        .resource_dir()
+        .map(|path| path.join("resources").join(BUNDLED_ID))
+        .unwrap_or_default();
+    if characters
+        .as_deref()
+        .is_some_and(|dir| recover(dir).is_err())
+    {
+        warnings.push("Không khôi phục được gói nhân vật".into());
+    }
     let main = app
         .get_webview_window("main")
         .ok_or_else(|| io::Error::other("Không có cửa sổ nhân vật"))?;
@@ -354,7 +577,7 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
         (Some(x), Some(y)) => main.set_position(PhysicalPosition::new(x, y))?,
         _ => main.center()?,
     }
-    let pack = load_pack(app, &main, prefs, warnings);
+    let pack = load_pack(&main, prefs, data_dir.as_deref(), &bundled, warnings);
     let mut runtime = Runtime::new(0);
     let initial = runtime.tick(0).expect("first snapshot");
     log_snapshot(&initial);
@@ -372,14 +595,40 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
     )?;
     let status = MenuItem::with_id(app, "status", "Đang mở cổng sự kiện", false, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Thoát", true, None::<&str>)?;
+    let character_tray = CharacterTray {
+        menu: Submenu::new(app, "Nhân vật", true)?,
+        import: MenuItem::with_id(app, IMPORT_PACK, "Nhập gói…", true, None::<&str>)?,
+        characters,
+        bundled,
+        busy: AtomicBool::new(false),
+        notice: Mutex::new(None),
+    };
+    character_tray.rebuild(
+        app.handle(),
+        &packs::menu_entries(
+            character_tray.characters.as_deref(),
+            &character_tray.bundled,
+        ),
+        pack.selected_id(),
+    )?;
     let menu = Menu::with_items(
         app,
-        &[&click, &visibility, &preview, &motion, &status, &quit],
+        &[
+            &click,
+            &visibility,
+            &preview,
+            &motion,
+            &character_tray.menu,
+            &status,
+            &quit,
+        ],
     )?;
     app.manage(Shell {
         inbox: inbox.clone(),
         presentation: Mutex::new((runtime, initial)),
-        pack,
+        pack: Mutex::new(pack),
+        character_tray,
+        status,
         settings: Mutex::new(settings),
         motion,
         clicks: AtomicU64::new(0),
@@ -427,6 +676,7 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
                     .save_if_due(true);
                 app.exit(0);
             }
+            id if id == IMPORT_PACK || id.starts_with(PACK_ITEM_PREFIX) => pack_menu_event(app, id),
             _ => (),
         })
         .build(app)?;
@@ -454,21 +704,22 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
         }
-        let (snapshot, status_update) = {
+        let ingress_status = statuses.try_iter().last();
+        let status_changed = ingress_status.is_some();
+        let snapshot = {
             let mut presentation = shell.presentation.lock().unwrap();
-            let ingress_status = statuses.try_iter().last();
-            let status_update = ingress_status.map(|incoming| {
+            if let Some(incoming) = ingress_status {
                 presentation.0.on_status(incoming);
-                status_text(presentation.0.last_error(), shell.pack.warnings())
-            });
+            }
             let snapshot = presentation.0.tick(shell.now());
             if let Some(snapshot) = &snapshot {
                 presentation.1 = snapshot.clone();
             }
-            (snapshot, status_update)
+            snapshot
         };
-        if let Some(text) = status_update {
-            let _ = status.set_text(text);
+        if status_changed {
+            let app = handle.clone();
+            let _ = handle.run_on_main_thread(move || refresh_status(&app));
         }
         if let Some(snapshot) = snapshot {
             log_snapshot(&snapshot);
@@ -484,6 +735,7 @@ fn main() -> tauri::Result<()> {
     // whatever the user's umask: u2ac-setup refuses a group-writable data dir it does not own.
     unsafe { libc::umask(0o077) };
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
             get_snapshot,
             get_pack_view,
