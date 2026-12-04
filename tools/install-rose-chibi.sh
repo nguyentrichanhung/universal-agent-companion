@@ -26,23 +26,29 @@ import json, shutil, sys
 from pathlib import Path
 
 src, dest = map(Path, sys.argv[1:])
-if src.is_symlink() or not src.is_dir():
-    sys.exit('Gói nguồn phải là thư mục thật, không phải liên kết tượng trưng.')
-src = src.resolve(strict=True)
-with (dest / 'manifest.json').open(encoding='utf-8') as f:
-    assets = {s['asset'] for s in json.load(f)['states'].values()}
+try:
+    if src.is_symlink() or not src.is_dir():
+        sys.exit('Gói nguồn phải là thư mục thật, không phải liên kết tượng trưng.')
+    src = src.resolve(strict=True)
+    with (dest / 'manifest.json').open(encoding='utf-8') as f:
+        assets = {s['asset'] for s in json.load(f)['states'].values()}
+except OSError:
+    sys.exit('Không chuẩn bị được bản chép gói Rose.')
 for asset in sorted(assets):
-    source = src
-    # Paths come only from the bundled Rose manifest.
-    for part in Path(asset).parts:
-        source /= part
-        if source.is_symlink():
-            sys.exit(f'Ảnh nguồn dùng liên kết tượng trưng: {asset}')
-    if not source.is_file():
-        sys.exit(f'Không tìm thấy tệp ảnh nguồn: {asset}')
-    target = dest / asset
-    target.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(source, target)
+    try:
+        source = src
+        # Paths come only from the bundled Rose manifest.
+        for part in Path(asset).parts:
+            source /= part
+            if source.is_symlink():
+                sys.exit(f'Ảnh nguồn dùng liên kết tượng trưng: {asset}')
+        if not source.is_file():
+            sys.exit(f'Không tìm thấy tệp ảnh nguồn: {asset}')
+        target = dest / asset
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, target)
+    except OSError:
+        sys.exit(f'Không đọc được ảnh nguồn của Rose: {asset}')
 PY
 if command -v u2ac-pack >/dev/null 2>&1; then
   u2ac-pack install "$tmp" "$data/characters"

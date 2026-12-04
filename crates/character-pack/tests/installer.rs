@@ -203,3 +203,29 @@ fn installer_accepts_source_ancestor_symlink_but_rejects_source_root_and_asset_l
     assert!(!command(&d, &src).output().unwrap().status.success());
     fs::remove_dir_all(d).unwrap();
 }
+
+#[test]
+fn installer_reports_unreadable_source_asset_without_leaking_its_path() {
+    let (d, src) = setup();
+    let relative = "assets/generated/dsh-whale-state-idle-cute.webp";
+    let asset = src.join(relative);
+    fs::set_permissions(&asset, fs::Permissions::from_mode(0o000)).unwrap();
+    match fs::File::open(&asset) {
+        Ok(_) => {
+            // Root (or an equivalent capability) can bypass mode bits.
+            fs::remove_dir_all(d).unwrap();
+            return;
+        }
+        Err(e) => assert_eq!(e.kind(), std::io::ErrorKind::PermissionDenied),
+    }
+    let output = command(&d, &src).output().unwrap();
+    fs::remove_dir_all(d).unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(!stderr.contains("Traceback"), "{stderr}");
+    assert!(!stderr.contains(asset.to_str().unwrap()), "{stderr}");
+    assert!(
+        stderr.contains(&format!("Không đọc được ảnh nguồn của Rose: {relative}")),
+        "{stderr}"
+    );
+}

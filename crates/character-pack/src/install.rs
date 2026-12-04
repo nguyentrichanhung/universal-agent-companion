@@ -13,6 +13,7 @@ use uuid::Uuid;
 pub const BUNDLED_ID: &str = "test-pack";
 const LOCK: &str = ".import.lock";
 const BUSY: &str = "đang có một lần nhập gói khác";
+const INVALID_STORE: &str = "kho gói nhân vật không phải thư mục thật";
 const INVALID_ID: &str = "tên gói không hợp lệ hoặc trùng gói đi kèm";
 
 impl PackError {
@@ -62,15 +63,15 @@ pub fn install_pack_then<T>(
     characters: &Path,
     prepare: impl FnOnce(&Path, PackEntry) -> Result<T, Vec<PackError>>,
 ) -> Result<T, Vec<PackError>> {
-    let _lock = fs::create_dir_all(characters)
-        .and_then(|()| lock_import(characters))
-        .map_err(|e| {
-            if e.kind() == io::ErrorKind::WouldBlock {
-                vec![PackError::Manifest(BUSY.into())]
-            } else {
-                file_error(characters, "không mở được khoá nhập gói")
-            }
-        })?;
+    let store = open_store(characters).map_err(|e| file_error(characters, &e.to_string()))?;
+    let characters = store.as_path();
+    let _lock = lock_import(characters).map_err(|e| {
+        if e.kind() == io::ErrorKind::WouldBlock {
+            vec![PackError::Manifest(BUSY.into())]
+        } else {
+            file_error(characters, "không mở được khoá nhập gói")
+        }
+    })?;
     recover_locked(characters).map_err(|_| file_error(characters, "không khôi phục được gói"))?;
 
     let source = Source::open(source)
@@ -82,7 +83,7 @@ pub fn install_pack_then<T>(
 
     let nonce = Uuid::new_v4();
     let staging = characters.join(format!(".import-{nonce}"));
-    fs::create_dir(&staging).map_err(|_| file_error(&staging, "không tạo được thư mục tạm"))?;
+    create_private_dir(&staging).map_err(|_| file_error(&staging, "không tạo được thư mục tạm"))?;
     (|| {
         fs::write(staging.join("manifest.json"), json)
             .map_err(|_| file_error(&staging, "không chép được manifest"))?;
@@ -98,7 +99,7 @@ pub fn install_pack_then<T>(
         }
         let pack = validate_dir(&staging)?;
         let target = characters.join(&pack.manifest.id);
-        let backup = characters.join(format!(".old-{nonce}"));
+        let backup = characters.join(format!(".old-{}-{nonce}", pack.manifest.id));
         let had_old = promote(&staging, &target, &backup)?;
         match prepare(&target, pack.manifest.into()) {
             Ok(value) => {
@@ -147,7 +148,7 @@ fn promote(staging: &Path, target: &Path, backup: &Path) -> Result<bool, Vec<Pac
 }
 
 pub fn list_packs(characters: &Path) -> Vec<PackEntry> {
-    let Ok(entries) = fs::read_dir(characters) else {
+    let Ok(entries) = open_store(characters).and_then(fs::read_dir) else {
         return Vec::new();
     };
     let mut packs: Vec<_> = entries
@@ -159,7 +160,9 @@ pub fn list_packs(characters: &Path) -> Vec<PackEntry> {
                 return None;
             }
             let pack = validate_dir(&entry.path()).ok()?;
-            (pack.manifest.id == id).then(|| pack.manifest.into())
+            let mut pack_entry = PackEntry::from(pack.manifest);
+            pack_entry.id = id.into();
+            Some(pack_entry)
         })
         .collect();
     packs.sort_by(|a: &PackEntry, b| a.name.cmp(&b.name).then_with(|| a.id.cmp(&b.id)));
@@ -169,12 +172,45 @@ pub fn list_packs(characters: &Path) -> Vec<PackEntry> {
 /// Recover backups and retry obsolete-tree cleanup without interfering with a live import.
 /// Failures to discard obsolete entries do not prevent recovery or new imports.
 pub fn recover(characters: &Path) -> io::Result<()> {
-    let _lock = match lock_import(characters) {
-        Ok(lock) => lock,
-        Err(e) if e.kind() == io::ErrorKind::NotFound && !characters.exists() => return Ok(()),
-        Err(e) => return Err(e),
-    };
-    recover_locked(characters)
+    let characters = open_store(characters)?;
+    let _lock = lock_import(&characters)?;
+    recover_locked(&characters)
+}
+
+fn open_store(characters: &Path) -> io::Result<PathBuf> {
+    // Inspect the final component itself, even with trailing slashes or `/.`.
+    // Ancestors may be aliases (e.g. macOS /var -> /private/var).
+    let path: PathBuf = characters.components().collect();
+    let metadata = fs::symlink_metadata(&path).or_else(|e| {
+        if e.kind() != io::ErrorKind::NotFound {
+            return Err(e);
+        }
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        match create_private_dir(&path) {
+            Ok(()) => (),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => (),
+            Err(e) => return Err(e),
+        }
+        fs::symlink_metadata(&path)
+    });
+    let metadata =
+        metadata.map_err(|e| io::Error::new(e.kind(), "không mở được kho gói nhân vật"))?;
+    if !metadata.is_dir() {
+        return Err(io::Error::new(io::ErrorKind::NotADirectory, INVALID_STORE));
+    }
+    Ok(path)
+}
+
+fn create_private_dir(path: &Path) -> io::Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.recursive(false).create(path)
 }
 
 #[derive(Debug)]
@@ -208,18 +244,11 @@ fn recover_locked(characters: &Path) -> io::Result<()> {
         let path = entry.path();
         if name.starts_with(".import-") {
             let _ = remove_entry(&path);
-        } else if name.starts_with(".old-") && entry.file_type()?.is_dir() {
-            // Leave unrecognizable backups alone rather than guessing their destination.
-            let Ok(source) = Source::open(&path) else {
-                continue;
-            };
-            let Ok((manifest, _)) = read_manifest(&source) else {
-                continue;
-            };
-            if !installable_id(&manifest.id) {
+        } else if let Some(id) = backup_destination(&name) {
+            if !entry.file_type()?.is_dir() {
                 continue;
             }
-            let target = characters.join(&manifest.id);
+            let target = characters.join(id);
             match fs::symlink_metadata(&target) {
                 Ok(meta) if meta.is_dir() => {
                     let trash = characters.join(format!(".import-{}", Uuid::new_v4()));
@@ -237,6 +266,15 @@ fn recover_locked(characters: &Path) -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+fn backup_destination(name: &str) -> Option<&str> {
+    let name = name.strip_prefix(".old-")?;
+    // The destination ID may contain hyphens, so split off the fixed-width UUID.
+    let (id, suffix) = name.split_at_checked(name.len().checked_sub(37)?)?;
+    let uuid = suffix.strip_prefix('-')?;
+    (installable_id(id) && Uuid::parse_str(uuid).is_ok_and(|parsed| parsed.to_string() == uuid))
+        .then_some(id)
 }
 
 fn discard_backup(backup: &Path, trash: &Path) {

@@ -88,6 +88,114 @@ fn install_then_list() {
     f.assert_clean();
 }
 
+#[cfg(unix)]
+#[test]
+fn symlinked_store_is_refused_before_any_operation() {
+    use std::os::unix::fs::symlink;
+    let f = Fixture::new();
+    let outside = f.root.join("outside");
+    write_pack(&outside.join("existing"), "existing", "1.0.0");
+    let unrelated = outside.join(".import-x");
+    fs::create_dir(&unrelated).unwrap();
+    symlink(&outside, &f.characters).unwrap();
+    let store = f.characters.join(".");
+
+    let listed = list_packs(&store);
+    let recovery = recover(&store);
+    let install = install_pack(&f.source, &store);
+    assert!(unrelated.is_dir());
+    assert!(!outside.join(".import.lock").exists());
+    assert!(listed.is_empty());
+    assert_eq!(
+        recovery.unwrap_err().to_string(),
+        "kho gói nhân vật không phải thư mục thật"
+    );
+    assert_eq!(
+        install.unwrap_err()[0].install_message(),
+        "kho gói nhân vật không phải thư mục thật"
+    );
+}
+
+#[test]
+fn store_file_is_refused() {
+    let f = Fixture::new();
+    fs::write(&f.characters, b"keep").unwrap();
+    assert!(list_packs(&f.characters).is_empty());
+    assert_eq!(
+        recover(&f.characters).unwrap_err().to_string(),
+        "kho gói nhân vật không phải thư mục thật"
+    );
+    assert_eq!(
+        install_pack(&f.source, &f.characters).unwrap_err()[0].install_message(),
+        "kho gói nhân vật không phải thư mục thật"
+    );
+    assert_eq!(fs::read(&f.characters).unwrap(), b"keep");
+}
+
+#[cfg(unix)]
+#[test]
+fn store_ancestor_alias_is_allowed() {
+    use std::os::unix::fs::symlink;
+    let f = Fixture::new();
+    let alias = f.root.join("alias");
+    symlink(&f.root, &alias).unwrap();
+    let store = alias.join("data/characters");
+    recover(&store).unwrap();
+    assert!(f.root.join("data/characters").is_dir());
+    assert_eq!(install_pack(&f.source, &store).unwrap().id, "demo-pack");
+    assert_eq!(list_packs(&store)[0].id, "demo-pack");
+}
+
+#[test]
+fn legacy_rose_directory_id_is_listed_and_reinstalled() {
+    let f = Fixture::new();
+    let target = f.characters.join("rose-chibi");
+    write_pack(&target, "u2ac-rose-chibi", "1.0.0");
+    assert_eq!(
+        list_packs(&f.characters),
+        [PackEntry {
+            id: "rose-chibi".into(),
+            name: "Nhân vật thử nghiệm".into(),
+            version: "1.0.0".into(),
+        }]
+    );
+    write_pack(&f.source, "rose-chibi", "2.0.0");
+    assert_eq!(f.install().id, "rose-chibi");
+    assert_eq!(validate_dir(&target).unwrap().manifest.version, "2.0.0");
+    assert!(!f.characters.join("u2ac-rose-chibi").exists());
+    f.assert_clean();
+}
+
+#[test]
+fn recover_legacy_rose_to_its_original_directory() {
+    let f = Fixture::new();
+    let backup = f
+        .characters
+        .join(format!(".old-rose-chibi-{}", uuid::Uuid::new_v4()));
+    write_pack(&backup, "u2ac-rose-chibi", "1.0.0");
+    recover(&f.characters).unwrap();
+    assert_eq!(
+        validate_dir(&f.characters.join("rose-chibi"))
+            .unwrap()
+            .manifest
+            .id,
+        "u2ac-rose-chibi"
+    );
+    assert!(!f.characters.join("u2ac-rose-chibi").exists());
+    f.assert_clean();
+}
+
+#[test]
+fn recover_leaves_unparseable_backup_names_untouched() {
+    let f = Fixture::new();
+    for name in [".old-demo-pack", ".old-demo-pack-not-a-uuid"] {
+        write_pack(&f.characters.join(name), "demo-pack", "1.0.0");
+        recover(&f.characters).unwrap();
+        assert!(f.characters.join(name).is_dir());
+        assert!(!f.characters.join("demo-pack").exists());
+    }
+}
+
 #[test]
 fn install_copies_only_referenced_files() {
     let f = Fixture::new();
@@ -217,6 +325,58 @@ fn broken_source_keeps_old_pack() {
     f.assert_original();
 }
 
+#[test]
+fn animated_png_is_rejected_without_replacing_the_pack() {
+    let f = Fixture::new();
+    f.install();
+    write_pack(&f.source, "demo-pack", "2.0.0");
+    let file = fs::File::create(f.source.join("poses/idle.png")).unwrap();
+    let mut encoder = png::Encoder::new(file, 2, 2);
+    encoder.set_color(png::ColorType::Rgb);
+    encoder.set_animated(2, 0).unwrap();
+    let mut writer = encoder.write_header().unwrap();
+    writer.write_image_data(&[0; 12]).unwrap();
+    writer.write_image_data(&[255; 12]).unwrap();
+    writer.finish().unwrap();
+    assert_animated_reimport_rejected(&f);
+}
+
+#[test]
+fn animated_webp_is_rejected_without_replacing_the_pack() {
+    let f = Fixture::new();
+    f.install();
+    write_pack(&f.source, "demo-pack", "2.0.0");
+    let manifest_path = f.source.join("manifest.json");
+    let manifest = fs::read_to_string(&manifest_path).unwrap();
+    fs::write(
+        manifest_path,
+        manifest.replace("poses/idle.png", "poses/idle.webp"),
+    )
+    .unwrap();
+    fs::remove_file(f.source.join("poses/idle.png")).unwrap();
+    // Synthetic 16×16 frames, one red and one blue.
+    fs::write(
+        f.source.join("poses/idle.webp"),
+        include_bytes!("fixtures/two-frames.webp"),
+    )
+    .unwrap();
+    assert_animated_reimport_rejected(&f);
+}
+
+fn assert_animated_reimport_rejected(f: &Fixture) {
+    for result in [
+        validate_dir(&f.source).map(|_| ()),
+        install_pack(&f.source, &f.characters).map(|_| ()),
+    ] {
+        let errors = result.unwrap_err();
+        assert!(
+            matches!(&errors[..], [PackError::File(_, reason)] if reason == "ảnh động không được phép"),
+            "{errors:?}"
+        );
+    }
+    f.assert_original();
+}
+
 #[cfg(unix)]
 #[test]
 fn failed_copy_keeps_old_pack() {
@@ -272,10 +432,20 @@ fn concurrent_install_is_refused() {
 #[test]
 fn recover_restores_or_drops_old() {
     let f = Fixture::new();
-    write_pack(&f.characters.join(".old-a"), "demo-pack", "1.0.0");
+    write_pack(
+        &f.characters
+            .join(format!(".old-demo-pack-{}", uuid::Uuid::new_v4())),
+        "demo-pack",
+        "1.0.0",
+    );
     recover(&f.characters).unwrap();
     f.assert_original();
-    write_pack(&f.characters.join(".old-b"), "demo-pack", "2.0.0");
+    write_pack(
+        &f.characters
+            .join(format!(".old-demo-pack-{}", uuid::Uuid::new_v4())),
+        "demo-pack",
+        "2.0.0",
+    );
     fs::create_dir(f.characters.join(".import-c")).unwrap();
     recover(&f.characters).unwrap();
     f.assert_original();
@@ -320,7 +490,7 @@ fn list_skips_invalid_and_hidden_and_sorts_by_name_then_id() {
     let listed = list_packs(&f.characters);
     assert_eq!(
         listed.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
-        ["x-pack", "a-pack", "z-pack"]
+        ["x-pack", "a-pack", "stale", "z-pack"]
     );
 }
 
@@ -371,6 +541,46 @@ fn install_cli_reports_success_and_failure_without_paths() {
     assert_eq!(validation.status.code(), Some(1));
     assert!(String::from_utf8(validation.stderr).unwrap().contains(&key));
     f.assert_original();
+}
+
+#[cfg(unix)]
+#[test]
+fn install_cli_creates_private_store_and_pack_under_permissive_umask() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::new();
+    fs::set_permissions(&f.root, fs::Permissions::from_mode(0o755)).unwrap();
+    let output = Command::new("sh")
+        .args(["-c", "umask 022; exec \"$@\"", "sh"])
+        .arg(env!("CARGO_BIN_EXE_u2ac-pack"))
+        .arg("install")
+        .arg(&f.source)
+        .arg(&f.characters)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(&f.root), 0o755);
+    assert_eq!(mode(&f.characters), 0o700);
+    let pack = f.characters.join("demo-pack");
+    assert_eq!(mode(&pack), 0o700);
+    assert_eq!(mode(&pack.join("poses")), 0o700);
+    assert_eq!(mode(&pack.join("poses/idle.png")), 0o600);
+}
+
+#[cfg(unix)]
+#[test]
+fn library_creates_private_store_and_pack() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = Fixture::new();
+    f.install();
+    for dir in [&f.characters, &f.characters.join("demo-pack")] {
+        let mode = fs::metadata(dir).unwrap().permissions().mode();
+        assert_eq!(mode & 0o077, 0, "{dir:?}");
+    }
 }
 
 // APFS rejects non-UTF-8 names, so this case runs where the filesystem allows them.

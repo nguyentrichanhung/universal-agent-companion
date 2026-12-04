@@ -4046,6 +4046,8 @@ dependencies = [
  "image",
  "imagesize",
  "jsonschema",
+ "libc",
+ "png",
  "rustix",
  "serde",
  "serde_json",

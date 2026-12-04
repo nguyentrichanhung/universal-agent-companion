@@ -1,6 +1,11 @@
 use std::{path::Path, process::ExitCode};
 use u2ac_character_pack::{install_pack, pack_view, validate_dir};
 fn main() -> ExitCode {
+    // Set process-wide permissions before creating any store files or threads.
+    #[cfg(unix)]
+    unsafe {
+        libc::umask(0o077);
+    }
     let args: Vec<_> = std::env::args_os().collect();
     if args.len() == 4 && args[1] == "install" {
         return match install_pack(Path::new(&args[2]), Path::new(&args[3])) {
