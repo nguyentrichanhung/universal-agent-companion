@@ -372,3 +372,56 @@ fn install_cli_reports_success_and_failure_without_paths() {
     assert!(String::from_utf8(validation.stderr).unwrap().contains(&key));
     f.assert_original();
 }
+
+#[cfg(unix)]
+#[test]
+fn install_cli_accepts_non_utf8_paths() {
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+
+    let f = Fixture::new();
+    let source = f.root.join(OsStr::from_bytes(b"private-source-\xff"));
+    let characters = f.root.join(OsStr::from_bytes(b"private-destination-\xfe"));
+    fs::rename(&f.source, &source).unwrap();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_u2ac-pack"))
+        .arg("install")
+        .arg(&source)
+        .arg(&characters)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", output.status);
+    assert!(output.stderr.is_empty());
+    assert_eq!(
+        output.stdout,
+        "Đã cài: Nhân vật thử nghiệm 1.0.0\n".as_bytes()
+    );
+    assert!(validate_dir(&characters.join("demo-pack")).is_ok());
+}
+
+#[test]
+fn install_cli_prints_metadata_on_one_line_without_changing_it() {
+    let f = Fixture::new();
+    let name = "Nhân vật\nthử nghiệm";
+    let version = "1.0.0\r\u{1b}\u{2028}beta";
+    let mut manifest: serde_json::Value = serde_json::from_str(MANIFEST).unwrap();
+    manifest["id"] = "demo-pack".into();
+    manifest["name"] = name.into();
+    manifest["version"] = version.into();
+    fs::write(f.source.join("manifest.json"), manifest.to_string()).unwrap();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_u2ac-pack"))
+        .arg("install")
+        .arg(&f.source)
+        .arg(&f.characters)
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert!(output.stderr.is_empty());
+    assert_eq!(
+        output.stdout,
+        "Đã cài: Nhân vật thử nghiệm 1.0.0   beta\n".as_bytes()
+    );
+    let installed = validate_dir(&f.characters.join("demo-pack")).unwrap();
+    assert_eq!(installed.manifest.name, name);
+    assert_eq!(installed.manifest.version, version);
+}

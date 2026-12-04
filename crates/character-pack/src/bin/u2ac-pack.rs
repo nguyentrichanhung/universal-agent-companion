@@ -1,11 +1,15 @@
 use std::{path::Path, process::ExitCode};
 use u2ac_character_pack::{install_pack, pack_view, validate_dir};
 fn main() -> ExitCode {
-    let args: Vec<_> = std::env::args().collect();
+    let args: Vec<_> = std::env::args_os().collect();
     if args.len() == 4 && args[1] == "install" {
         return match install_pack(Path::new(&args[2]), Path::new(&args[3])) {
             Ok(pack) => {
-                println!("Đã cài: {} {}", pack.name, pack.version);
+                println!(
+                    "Đã cài: {} {}",
+                    single_line(&pack.name),
+                    single_line(&pack.version)
+                );
                 ExitCode::SUCCESS
             }
             Err(errors) => {
@@ -16,7 +20,7 @@ fn main() -> ExitCode {
             }
         };
     }
-    if args.len() != 3 || !["validate", "view"].contains(&args[1].as_str()) {
+    if args.len() != 3 || !(args[1] == "validate" || args[1] == "view") {
         eprintln!("Cách dùng: u2ac-pack validate|view <thư mục>\n         u2ac-pack install <thư mục> <thư mục characters>");
         return ExitCode::FAILURE;
     }
@@ -44,4 +48,11 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+fn single_line(text: &str) -> String {
+    text.replace(
+        |c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'),
+        " ",
+    )
 }
