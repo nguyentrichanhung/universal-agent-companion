@@ -161,7 +161,6 @@ mod tests {
     fn stalled_peer_does_not_delay_application_until_second_periodic_tick() {
         use std::{thread, time::Duration};
         const TICK_MS: u64 = 250;
-        const SCHEDULING_SLACK_MS: u64 = 80;
 
         let mut runtime = Runtime::new(0);
         let inbox = runtime.event_inbox();
@@ -184,10 +183,12 @@ mod tests {
             if let Some(snapshot) = snapshot {
                 assert_eq!(snapshot.state, P::Reading);
                 assert!(applied_ms >= opened_ms + TICK_MS, "bypassed a live blocker");
+                // The old code only applied at the second periodic tick; waking at the
+                // ordering deadline (first_tick + 60 ms) leaves ~190 ms for a loaded CI VM.
                 let delay = applied_ms - received_ms;
                 assert!(
-                    delay <= TICK_MS + SCHEDULING_SLACK_MS,
-                    "event applied {delay} ms after receipt"
+                    applied_ms < first_tick + TICK_MS,
+                    "waited for the second periodic tick: applied {delay} ms after receipt"
                 );
                 inbox.close_connection(stalled);
                 return;

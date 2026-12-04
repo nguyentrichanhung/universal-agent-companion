@@ -719,7 +719,9 @@ fn install_preserves_mutations_when_refresh_has_ambiguous_plugin_ids() {
     }
 }
 
+// Linux only: APFS refuses non-UTF-8 file names (EILSEQ), so macOS cannot have them.
 #[test]
+#[cfg(target_os = "linux")]
 fn status_json_preserves_the_report_with_non_utf8_config_paths() {
     use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
     let f = Fake::new(&["claude", "codex"]);
