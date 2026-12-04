@@ -15,7 +15,7 @@ Máy Linux: Ubuntu 22.04 x86_64, Claude Code 2.1.334, Codex CLI 0.172.0. Máy Ma
 | Test Rust toàn workspace, clippy `--all-targets -D warnings`, fmt (04/12, trước phiên cấu hình thật) | 196 test đạt, 0 lỗi | verified (Linux) |
 | Test TS (Vitest) và typecheck | 26 test đạt | verified (Linux) |
 | `u2ac-setup` cài, kiểm tra, gỡ với `claude`/`codex` thật trong HOME tạm (`tests/real_cli.rs`) | đạt | verified (Linux) |
-| CI Linux + macOS (fmt, clippy, test Rust/TS, build Tauri, artefact có `bin/u2ac-setup` và `share/u2ac/plugin/`), bản trước khi nâng timeout | cả hai job xanh | verified (GitHub Actions) |
+| CI Linux + macOS (fmt, clippy, test Rust/TS, build Tauri, artefact có `bin/u2ac-setup` và `share/u2ac/plugin/`) | cả hai job xanh trên bản artefact đã dùng ở Mac và trên bản cuối của nhánh (04/12, 12:00) | verified (GitHub Actions) |
 | Cài qua bố cục artefact (`bin/` + `share/u2ac/plugin`) trong HOME tạm, thư mục app 0775 như P1 tạo | cài exit 0, báo đã bỏ quyền ghi nhóm; gỡ exit 0 | verified (Linux) |
 | Độ trễ hook qua lệnh đã cài (mục 3) | p95 ≤ 10,5 ms ở cả 3 chế độ, 0 lần exit khác 0 | verified (Linux) |
 | `u2ac-setup status` khi companion thật đang chạy (HOME tạm, gọi trực tiếp lệnh hook đã cài một lần mỗi provider) | trước: "Companion chưa nhận sự kiện nào"; sau: "đã nhận sự kiện 0 phút trước, kể từ khi app khởi động" cho cả hai | verified (Linux) |
@@ -103,7 +103,7 @@ App Desktop giữ phiên mở nên không có `session.ended` trong lần thử.
 - Mỗi task qua review riêng (Astra), tối đa 2 vòng sửa. T2, T3b, T4, T6 sạch. T3 còn 1 lỗi Important (đồng hồ hoạt động lùi khi sự kiện cũ áp dụng sau) → task T3b sửa, sạch. T5 còn 1 lỗi Important (ID plugin có hai `@`) → controller sửa, có test.
 - Review toàn nhánh: REQUEST_CHANGES, 6 Important + 1 Minor: gỡ nhầm marketplace trùng tên, từ chối thư mục app của P1, tiến trình con chạy tiếp sau timeout, xoá nguồn hook khi gỡ thất bại, FIFO làm treo khi lấy dấu vân tay, giữ sự kiện quá 250 ms. Một đợt sửa hai lane, review lại phần sửa: sạch.
 - Sau đó controller sửa hai lỗi phát hiện khi chuẩn bị G2: thư mục app 0775 do P1 tạo dưới umask 0002 làm cài đặt thất bại (nay bỏ quyền ghi nhóm trên thư mục của chính người dùng, vẫn từ chối thư mục người khác ghi được); một test chỉ đúng trên Linux làm CI macOS đỏ. Review riêng hai commit này: REQUEST_CHANGES, 1 Important (trên Linux, chmod bởi người không thuộc nhóm của thư mục xoá bit setgid). Đã sửa: chỉ bỏ quyền ghi nhóm khi nhóm của thư mục là nhóm chính của người dùng; nhóm khác vẫn bị từ chối, giữ nguyên quyền. Review lại: APPROVE.
-- Hai test chỉ đúng trên Linux làm CI macOS đỏ (tên tệp không phải UTF-8, giới hạn thời gian theo đồng hồ thật); đã sửa, CI Linux và macOS xanh. Timeout lệnh CLI nâng 60 → 300 s sau phiên Mac.
+- Ba test làm CI macOS đỏ (tên tệp không phải UTF-8, giới hạn thời gian theo đồng hồ thật, tên thư mục tạm trùng do đồng hồ macOS chỉ chính xác tới micro giây); đã sửa, CI Linux và macOS xanh. Timeout lệnh CLI nâng 60 → 300 s sau phiên Mac.
 - Review cuối (phần thay đổi sau review toàn nhánh và độ chính xác của báo cáo): REQUEST_CHANGES, chỉ về tài liệu — đánh nhãn lại các khẳng định không đủ bằng chứng, nêu sai sót hash tệp đăng nhập, bổ sung kiểm `status` với companion đang chạy, cập nhật tài liệu cài đặt theo kết quả. Không có lỗi code. Đã sửa, gồm cập nhật hướng dẫn cài, ma trận năng lực và ADR-006 theo kết quả. Review lại: còn 2 điểm (nhãn kiểm `status`, câu tóm tắt macOS trong hướng dẫn cài) — đã sửa.
 
 ## 7. Chưa kiểm / giới hạn
