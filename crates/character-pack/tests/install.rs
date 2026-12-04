@@ -122,6 +122,68 @@ fn reinstall_same_id_replaces() {
     f.assert_clean();
 }
 
+#[cfg(unix)]
+#[test]
+fn replacing_read_only_old_pack_cleans_up_and_allows_another_install() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let f = Fixture::new();
+    f.install();
+    let target = f.characters.join("demo-pack");
+    let old_poses = fs::File::open(target.join("poses")).unwrap();
+    old_poses
+        .set_permissions(fs::Permissions::from_mode(0o500))
+        .unwrap();
+    let old_pack = validate_dir(&target);
+    write_pack(&f.source, "demo-pack", "2.0.0");
+    let replacement = install_pack(&f.source, &f.characters);
+    let old_tree_removed = old_poses.metadata().unwrap().nlink() == 0;
+    write_pack(&f.source, "other-pack", "1.0.0");
+    let other = install_pack(&f.source, &f.characters);
+    // Let the fixture clean up even when the regression strands the old tree.
+    if old_poses.metadata().unwrap().nlink() != 0 {
+        old_poses
+            .set_permissions(fs::Permissions::from_mode(0o700))
+            .unwrap();
+    }
+    assert_eq!(old_pack.unwrap().manifest.version, "1.0.0");
+    assert_eq!(replacement.unwrap().version, "2.0.0");
+    assert_eq!(other.unwrap().id, "other-pack");
+    assert!(old_tree_removed, "replacement left the old tree behind");
+    f.assert_clean();
+}
+
+#[cfg(unix)]
+#[test]
+fn inaccessible_trash_is_retried_without_blocking_install() {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+    let f = Fixture::new();
+    let trash = f.characters.join(".import-trash");
+    fs::create_dir_all(&trash).unwrap();
+    let outside = f.root.join("outside");
+    fs::create_dir(&outside).unwrap();
+    fs::write(outside.join("marker"), b"keep").unwrap();
+    fs::set_permissions(&outside, fs::Permissions::from_mode(0o500)).unwrap();
+    fs::write(trash.join("marker"), b"obsolete").unwrap();
+    symlink(&outside, trash.join("linked-dir")).unwrap();
+    fs::set_permissions(&trash, fs::Permissions::from_mode(0o000)).unwrap();
+    let result = install_pack(&f.source, &f.characters);
+    let needs_retry = trash.exists();
+    if needs_retry {
+        fs::set_permissions(&trash, fs::Permissions::from_mode(0o500)).unwrap();
+    }
+    let retry = recover(&f.characters);
+    if trash.exists() {
+        fs::set_permissions(&trash, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let outside_permissions = fs::metadata(&outside).unwrap().permissions();
+    fs::set_permissions(&outside, fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(result.unwrap().id, "demo-pack");
+    retry.unwrap();
+    f.assert_clean();
+    assert_eq!(outside_permissions.mode() & 0o777, 0o500);
+    assert_eq!(fs::read(outside.join("marker")).unwrap(), b"keep");
+}
+
 #[test]
 fn bundled_id_is_refused() {
     let f = Fixture::new();
@@ -289,5 +351,24 @@ fn install_cli_reports_success_and_failure_without_paths() {
     let stderr = String::from_utf8(output.stderr).unwrap();
     assert!(!stderr.trim().is_empty());
     assert!(!stderr.contains(f.root.to_str().unwrap()));
+
+    let key = format!("{}/private-state\nextra-line", f.root.display());
+    let mut manifest: serde_json::Value = serde_json::from_str(MANIFEST).unwrap();
+    manifest["states"][&key] = manifest["states"]["idle"].clone();
+    fs::write(f.source.join("manifest.json"), manifest.to_string()).unwrap();
+    let output = install();
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(!stderr.contains("private-state"), "{stderr}");
+    assert!(!stderr.contains(f.root.to_str().unwrap()), "{stderr}");
+    assert_eq!(stderr.lines().count(), 1, "{stderr}");
+
+    let validation = Command::new(env!("CARGO_BIN_EXE_u2ac-pack"))
+        .arg("validate")
+        .arg(&f.source)
+        .output()
+        .unwrap();
+    assert_eq!(validation.status.code(), Some(1));
+    assert!(String::from_utf8(validation.stderr).unwrap().contains(&key));
     f.assert_original();
 }

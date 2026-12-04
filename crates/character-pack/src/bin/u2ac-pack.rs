@@ -1,5 +1,5 @@
 use std::{path::Path, process::ExitCode};
-use u2ac_character_pack::{install_pack, pack_view, validate_dir, PackError};
+use u2ac_character_pack::{install_pack, pack_view, validate_dir};
 fn main() -> ExitCode {
     let args: Vec<_> = std::env::args().collect();
     if args.len() == 4 && args[1] == "install" {
@@ -10,10 +10,7 @@ fn main() -> ExitCode {
             }
             Err(errors) => {
                 for error in errors {
-                    match error {
-                        PackError::File(_, reason) => eprintln!("{reason}"),
-                        PackError::Manifest(reason) => eprintln!("Manifest không hợp lệ: {reason}"),
-                    }
+                    eprintln!("{}", error.install_message());
                 }
                 ExitCode::FAILURE
             }

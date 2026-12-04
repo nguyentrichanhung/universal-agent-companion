@@ -15,6 +15,17 @@ const LOCK: &str = ".import.lock";
 const BUSY: &str = "đang có một lần nhập gói khác";
 const INVALID_ID: &str = "tên gói không hợp lệ hoặc trùng gói đi kèm";
 
+impl PackError {
+    /// User-facing reason for an import failure, without paths or manifest input.
+    pub fn install_message(&self) -> &str {
+        match self {
+            Self::File(_, reason) => reason,
+            Self::Manifest(reason) if matches!(reason.as_str(), BUSY | INVALID_ID) => reason,
+            Self::Manifest(_) => "Bản mô tả gói không hợp lệ",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PackEntry {
     pub id: String,
@@ -106,10 +117,8 @@ fn promote(staging: &Path, target: &Path, backup: &Path) -> Result<(), Vec<PackE
         }
         return Err(errors);
     }
-    // Mark the old pack disposable before deleting it, so recovery never restores a
-    // partially deleted backup if cleanup is interrupted.
-    if had_old && fs::rename(backup, staging).is_ok() {
-        let _ = remove_entry(staging);
+    if had_old {
+        discard_backup(backup, staging);
     }
     Ok(())
 }
@@ -134,7 +143,8 @@ pub fn list_packs(characters: &Path) -> Vec<PackEntry> {
     packs
 }
 
-/// Discard staging and recover backups without interfering with a live import.
+/// Recover backups and retry obsolete-tree cleanup without interfering with a live import.
+/// Failures to discard obsolete entries do not prevent recovery or new imports.
 pub fn recover(characters: &Path) -> io::Result<()> {
     let _lock = match lock_import(characters) {
         Ok(lock) => lock,
@@ -174,7 +184,7 @@ fn recover_locked(characters: &Path) -> io::Result<()> {
         let name = name.to_string_lossy();
         let path = entry.path();
         if name.starts_with(".import-") {
-            remove_entry(&path)?;
+            let _ = remove_entry(&path);
         } else if name.starts_with(".old-") && entry.file_type()?.is_dir() {
             // Leave unrecognizable backups alone rather than guessing their destination.
             let Ok(source) = Source::open(&path) else {
@@ -190,8 +200,7 @@ fn recover_locked(characters: &Path) -> io::Result<()> {
             match fs::symlink_metadata(&target) {
                 Ok(meta) if meta.is_dir() => {
                     let trash = characters.join(format!(".import-{}", Uuid::new_v4()));
-                    fs::rename(path, &trash)?;
-                    remove_entry(&trash)?;
+                    discard_backup(&path, &trash);
                 }
                 Ok(_) => {
                     return Err(io::Error::new(
@@ -207,12 +216,59 @@ fn recover_locked(characters: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn remove_entry(path: &Path) -> io::Result<()> {
-    if fs::symlink_metadata(path)?.is_dir() {
-        fs::remove_dir_all(path)
-    } else {
-        fs::remove_file(path)
+fn discard_backup(backup: &Path, trash: &Path) {
+    // Mark it disposable first so recovery never restores a partially deleted backup.
+    if fs::rename(backup, trash).is_ok() {
+        let _ = remove_entry(trash);
     }
+}
+
+fn remove_entry(path: &Path) -> io::Result<()> {
+    if !fs::symlink_metadata(path)?.is_dir() {
+        return fs::remove_file(path);
+    }
+    let result = fs::remove_dir_all(path);
+    #[cfg(unix)]
+    if matches!(&result, Err(e) if e.kind() == io::ErrorKind::PermissionDenied) {
+        make_owned_dirs_removable(rustix::fs::CWD, path)?;
+        return fs::remove_dir_all(path);
+    }
+    result
+}
+
+#[cfg(unix)]
+fn make_owned_dirs_removable(
+    parent: impl std::os::fd::AsFd,
+    path: impl rustix::path::Arg,
+) -> io::Result<()> {
+    use rustix::fs::{fchmod, fstat, openat, statat, AtFlags, Dir, FileType, Mode, OFlags};
+    use rustix::process::geteuid;
+
+    // Open each directory without following links, and repair the opened inode only.
+    let dir = openat(
+        parent,
+        path,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?;
+    let stat = fstat(&dir)?;
+    let mode = Mode::from_raw_mode(stat.st_mode);
+    if stat.st_uid == geteuid().as_raw() && !mode.contains(Mode::RWXU) {
+        fchmod(&dir, mode | Mode::RWXU)?;
+    }
+    for entry in Dir::read_from(&dir)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        if matches!(name.to_bytes(), b"." | b"..") {
+            continue;
+        }
+        if FileType::from_raw_mode(statat(&dir, name, AtFlags::SYMLINK_NOFOLLOW)?.st_mode)
+            == FileType::Directory
+        {
+            make_owned_dirs_removable(&dir, name)?;
+        }
+    }
+    Ok(())
 }
 
 fn file_error(path: &Path, reason: &str) -> Vec<PackError> {

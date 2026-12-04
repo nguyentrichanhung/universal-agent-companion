@@ -13,7 +13,7 @@ image = { version = "0.25", default-features = false, features = ["png", "webp"]
 uuid = { version = "1", features = ["v4"] }
 
 [target.'cfg(unix)'.dependencies]
-rustix = { version = "1", features = ["fs"] }
+rustix = { version = "1", features = ["fs", "process"] }
 
 [dev-dependencies]
 jsonschema = "0.33"
