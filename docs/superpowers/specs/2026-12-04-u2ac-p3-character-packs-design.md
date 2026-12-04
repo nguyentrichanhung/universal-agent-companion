@@ -1,6 +1,6 @@
 # U2AC P3 — Gói nhân vật: nhập, đổi, kiểm (thiết kế)
 
-Ngày: 04/12/2026. Trạng thái: nháp, chờ chủ dự án duyệt.
+Ngày: 04/12/2026. Trạng thái: chủ dự án đã duyệt (04/12/2026).
 Phạm vi: P3.1–P3.3 và gate G3 trong `TASKS.md`; Plan §5.4, §5.5, §9 (P3), §10.
 
 ## 1. Mục đích
@@ -59,7 +59,7 @@ Phản mục tiêu (dù chạy được vẫn coi là hỏng):
   - `u2ac-pack install <thư mục>` dùng cùng hàm (cho script và kiểm thử).
 - `apps/desktop` (Rust):
   - Gói đang dùng chuyển từ giá trị cố định lúc khởi động sang trạng thái đổi được; lệnh `get_pack_view` trả gói hiện tại; khi đổi gói app phát sự kiện `u2ac://pack` tới mọi cửa sổ.
-  - Khi đổi gói: cấp quyền asset protocol cho file của gói mới, phát sự kiện, rồi thu quyền của gói cũ.
+  - Khi đổi gói: cấp quyền asset protocol cho file của gói mới rồi phát sự kiện. Không thu quyền của gói cũ: lệnh cấm của Tauri không gỡ được, đổi lại gói cũ sẽ hỏng; ảnh nằm trong thư mục riêng 0700 của app (sửa khi lập plan).
   - `active_pack` do app ghi khi người dùng chọn (trước đây chỉ script ghi); script Rose vẫn dùng được.
   - Hộp thoại chọn thư mục gọi từ Rust; WebView không có quyền mở hộp thoại hay đọc file.
   - Menu khay "Nhân vật" dựng lại sau mỗi lần nhập.
@@ -79,8 +79,8 @@ Phản mục tiêu (dù chạy được vẫn coi là hỏng):
 ### 6.2 Đổi gói
 - Chọn một gói trong menu: app kiểm lại gói đó (file có thể đã bị sửa từ ngoài), chuyển sang, lưu `active_pack`. Gói không còn hợp lệ: giữ gói hiện tại, báo lỗi, bỏ gói đó khỏi menu.
 - Trạng thái nhân vật, vị trí, tỉ lệ, chế độ giảm chuyển động giữ nguyên khi đổi.
-- Overlay không hiện khung trống: ảnh cũ ở lại tới khi ảnh mới đã giải mã. Ảnh mới hỏng thì giữ ảnh cũ và hiện huy hiệu lỗi như hiện nay.
-- Điểm chốt của lần đổi là phía Rust: gói đã qua kiểm (gồm giải mã) thì menu, cửa sổ xem trước và `active_pack` chuyển sang gói mới ngay. Nếu WebView vẫn không giải mã được một ảnh, chỉ overlay giữ ảnh cũ kèm huy hiệu lỗi; không có bước xác nhận ngược từ overlay về Rust.
+- Overlay không hiện khung trống: ảnh cũ ở lại tới khi ảnh mới đã giải mã. Ảnh mới hỏng thì xử lý như hiện nay (P1): ẩn ảnh, hiện huy hiệu lỗi và dòng báo.
+- Điểm chốt của lần đổi là phía Rust: gói đã qua kiểm (gồm giải mã) thì menu, cửa sổ xem trước và `active_pack` chuyển sang gói mới ngay. Nếu WebView vẫn không giải mã được một ảnh, overlay xử lý như mọi ảnh hỏng ở P1; không có bước xác nhận ngược từ overlay về Rust.
 
 ### 6.3 Rose Chibi
 - Chủ dự án duyệt bảng đối chiếu 18 trạng thái → ảnh đề xuất (tạo ở máy dev từ `character-pack/`, không commit ảnh).
@@ -110,5 +110,4 @@ Phản mục tiêu (dù chạy được vẫn coi là hỏng):
 
 - Thư viện giải mã ảnh và cách đặt giới hạn bộ nhớ.
 - Cách khoá chống hai lần nhập chồng nhau trong app và với script.
-- Cách thu quyền asset protocol của gói cũ mà không làm hỏng ảnh đang hiện.
 - Cách đo neo/tỉ lệ trong kiểm trên app thật.
