@@ -55,12 +55,10 @@ impl PackSnapshots {
         {
             let mut published = self.1.lock().unwrap();
             let grace = self.2;
+            // A dir that could not be removed stays tracked, so it still counts toward the cap.
             published.retain(|(old, replaced)| {
-                let expired = replaced.is_some_and(|at| at.elapsed() >= grace);
-                if expired {
-                    let _ = fs::remove_dir_all(old);
-                }
-                !expired
+                !replaced.is_some_and(|at| at.elapsed() >= grace)
+                    || fs::remove_dir_all(old).is_err() && old.exists()
             });
             // Never delete a snapshot a window may still read: refuse instead.
             if published.len() >= MAX_SNAPSHOTS {
@@ -101,11 +99,12 @@ fn reclaim_dead_sessions(data_dir: &Path) {
             continue;
         };
         // Only exact `<pid>-<uuid>` roots are ours to reclaim.
-        let Some(pid) = rest
-            .split_once('-')
-            .filter(|(pid, id)| !pid.starts_with('+') && uuid::Uuid::try_parse(id).is_ok())
-            .and_then(|(pid, _)| pid.parse::<i32>().ok())
-        else {
+        let Some(pid) = rest.split_once('-').and_then(|(pid, id)| {
+            let pid = pid.parse::<i32>().ok().filter(|pid| *pid > 0)?;
+            let id = uuid::Uuid::try_parse(id).ok()?;
+            // Exactly the name PackSnapshots::new generates, nothing else.
+            (rest == format!("{pid}-{id}")).then_some(pid)
+        }) else {
             continue;
         };
         if !process_alive(pid) {
@@ -529,6 +528,12 @@ mod tests {
             runtime.path().join(format!(".pack-views-{id}")),
             runtime.path().join(".pack-views-backup"),
             runtime.path().join(".pack-views-999999999-notes"),
+            runtime.path().join(format!(".pack-views-0-{id}")),
+            runtime.path().join(format!(".pack-views-+999999999-{id}")),
+            runtime.path().join(format!(
+                ".pack-views-999999999-{}",
+                id.to_string().to_uppercase()
+            )),
         ];
         for dir in foreign.iter().chain([&dead, &live]) {
             fs::create_dir_all(dir.join("x")).unwrap();
