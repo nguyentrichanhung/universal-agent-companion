@@ -15,13 +15,8 @@ case $(uname -s) in
 esac
 umask 077  # keep the data dir private (u2ac-setup refuses group-writable ones it does not own)
 mkdir -p "$data/characters" "$config"
-lock="$data/.rose-chibi.lock"
-if ! mkdir "$lock" 2>/dev/null; then
-  echo "Một lần cài đặt đang chạy hoặc khóa chưa được xóa: $lock" >&2
-  exit 1
-fi
 tmp=
-cleanup() { [ -z "$tmp" ] || rm -rf -- "$tmp"; rmdir "$lock"; }
+cleanup() { [ -z "$tmp" ] || rm -rf -- "$tmp"; }
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
 tmp=$(mktemp -d "$data/.rose-chibi.XXXXXX")
@@ -50,20 +45,10 @@ for asset in sorted(assets):
     shutil.copyfile(source, target)
 PY
 if command -v u2ac-pack >/dev/null 2>&1; then
-  u2ac-pack validate "$tmp"
+  u2ac-pack install "$tmp" "$data/characters"
 else
-  cargo run -q --locked --offline --manifest-path "$root/Cargo.toml" -p u2ac-character-pack --bin u2ac-pack -- validate "$tmp"
+  cargo run -q --locked --offline --manifest-path "$root/Cargo.toml" -p u2ac-character-pack --bin u2ac-pack -- install "$tmp" "$data/characters"
 fi
-dest="$data/characters/rose-chibi"
-old="$data/characters/rose-chibi.old"
-if [ -e "$old" ] || [ -L "$old" ]; then echo "Bản sao lưu đã tồn tại: $old" >&2; exit 1; fi
-if [ -e "$dest" ] || [ -L "$dest" ]; then mv "$dest" "$old"; fi
-if ! mv "$tmp" "$dest"; then
-  if [ -e "$old" ] || [ -L "$old" ]; then mv "$old" "$dest"; fi
-  exit 1
-fi
-tmp=
-rm -rf -- "$old"
 python3 - "$config/prefs.json" <<'PY'
 import fcntl, json, os, sys, tempfile
 path = sys.argv[1]
@@ -86,4 +71,4 @@ with open(path + '.lock', 'a+b') as lock:
     finally:
         if os.path.exists(tmp): os.unlink(tmp)
 PY
-printf 'Đã cài vào %s\n' "$dest"
+printf 'Đã cài gói nhân vật.\n'

@@ -20,9 +20,10 @@ fn setup() -> (PathBuf, PathBuf) {
     for entry in m["states"].as_object().unwrap().values() {
         let p = src.join(entry["asset"].as_str().unwrap());
         fs::create_dir_all(p.parent().unwrap()).unwrap();
-        fs::copy("../../characters/test-pack/poses/idle.png", p).unwrap();
+        image::DynamicImage::new_rgba8(2, 2).save(p).unwrap();
     }
     script(&d.join("bin/pgrep"), "exit 1");
+    std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_u2ac-pack"), d.join("bin/u2ac-pack")).unwrap();
     (d, src)
 }
 fn script(p: &Path, body: &str) {
@@ -44,6 +45,7 @@ fn command(d: &Path, src: &Path) -> Command {
 #[test]
 fn cargo_fallback_is_locked_and_offline() {
     let (d, src) = setup();
+    fs::remove_file(d.join("bin/u2ac-pack")).unwrap();
     script(
         &d.join("bin/cargo"),
         "printf '%s\\n' \"$@\" > \"$TEST_DIR/args\"; exit 1",
@@ -53,48 +55,36 @@ fn cargo_fallback_is_locked_and_offline() {
     let args = fs::read_to_string(d.join("args")).unwrap();
     assert!(args.lines().any(|s| s == "--locked"), "{args}");
     assert!(args.lines().any(|s| s == "--offline"), "{args}");
+    assert!(args.lines().any(|s| s == "install"), "{args}");
+    let (data, _) = platform_dirs(&d, cfg!(target_os = "macos"));
+    assert_eq!(
+        args.lines().last(),
+        Some(data.join("characters").to_str().unwrap())
+    );
     fs::remove_dir_all(d).unwrap();
 }
 #[test]
-fn concurrent_installer_is_refused_until_preferences_written() {
+fn concurrent_installer_is_refused_while_import_lock_is_held() {
     let (d, src) = setup();
-    script(&d.join("bin/u2ac-pack"), "touch \"$TEST_DIR/ready\"; while [ ! -f \"$TEST_DIR/release\" ]; do sleep 0.05; done; exit 0");
-    let child = command(&d, &src).spawn().unwrap();
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while !d.join("ready").exists() && Instant::now() < deadline {
-        thread::sleep(Duration::from_millis(20));
-    }
-    let ready = d.join("ready").exists();
-    let mut second = command(&d, &src).spawn().unwrap();
-    let deadline = Instant::now() + Duration::from_secs(2);
-    let mut finished = false;
-    while Instant::now() < deadline {
-        if second.try_wait().unwrap().is_some() {
-            finished = true;
-            break;
-        }
-        thread::sleep(Duration::from_millis(20));
-    }
-    fs::write(d.join("release"), "").unwrap();
-    let first = child.wait_with_output().unwrap();
-    let second = second.wait_with_output().unwrap();
-    assert!(ready, "first installer did not start");
-    assert!(
-        finished,
-        "second installer was not refused while first held the lock"
-    );
-    assert!(!second.status.success(), "second installer succeeded");
-    assert!(String::from_utf8_lossy(&second.stderr).contains("đang"));
-    assert!(
-        first.status.success(),
-        "{}",
-        String::from_utf8_lossy(&first.stderr)
-    );
     let (data, config) = platform_dirs(&d, cfg!(target_os = "macos"));
-    let dest = data.join("characters/rose-chibi");
-    assert!(dest.join("manifest.json").exists());
-    assert!(!dest.join(".rose-chibi").exists());
-    assert!(config.join("prefs.json").exists());
+    let characters = data.join("characters");
+    fs::create_dir_all(&characters).unwrap();
+    let lock = fs::File::create(characters.join(".import.lock")).unwrap();
+    lock.lock().unwrap();
+    let output = command(&d, &src).output().unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("đang"));
+    assert!(!characters.join("rose-chibi").exists());
+    assert!(!config.join("prefs.json").exists());
+    drop(lock);
+    let output = command(&d, &src).output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(characters.join("rose-chibi/manifest.json").is_file());
+    assert!(config.join("prefs.json").is_file());
     fs::remove_dir_all(d).unwrap();
 }
 
@@ -114,7 +104,6 @@ fn platform_dirs(d: &Path, macos: bool) -> (PathBuf, PathBuf) {
 fn darwin_installer_stays_in_test_home() {
     let (d, src) = setup();
     script(&d.join("bin/uname"), "echo Darwin");
-    script(&d.join("bin/u2ac-pack"), "exit 0");
     let output = command(&d, &src).output().unwrap();
     assert!(
         output.status.success(),
@@ -134,7 +123,6 @@ fn darwin_installer_stays_in_test_home() {
 fn installer_refuses_when_companion_is_running() {
     let (d, src) = setup();
     script(&d.join("bin/pgrep"), "echo 123; exit 0");
-    script(&d.join("bin/u2ac-pack"), "exit 0");
     let output = command(&d, &src).output().unwrap();
     let (data, config) = platform_dirs(&d, cfg!(target_os = "macos"));
     assert!(!output.status.success());
@@ -147,7 +135,6 @@ fn installer_refuses_when_companion_is_running() {
 #[test]
 fn installer_waits_for_app_prefs_lock_and_merges_latest_settings() {
     let (d, src) = setup();
-    script(&d.join("bin/u2ac-pack"), "touch \"$TEST_DIR/ready\"");
     let (_, config) = platform_dirs(&d, cfg!(target_os = "macos"));
     fs::create_dir_all(&config).unwrap();
     let lock = fs::File::create(config.join("prefs.json.lock")).unwrap();
@@ -156,7 +143,9 @@ fn installer_waits_for_app_prefs_lock_and_merges_latest_settings() {
     fs::write(&path, br#"{"x":1,"active_pack":"test-pack"}"#).unwrap();
     let mut child = command(&d, &src).spawn().unwrap();
     let deadline = Instant::now() + Duration::from_secs(10);
-    while !d.join("ready").exists() && Instant::now() < deadline {
+    let (data, _) = platform_dirs(&d, cfg!(target_os = "macos"));
+    let installed = data.join("characters/rose-chibi/manifest.json");
+    while !installed.exists() && Instant::now() < deadline {
         thread::sleep(Duration::from_millis(20));
     }
     thread::sleep(Duration::from_millis(300));
@@ -168,7 +157,7 @@ fn installer_waits_for_app_prefs_lock_and_merges_latest_settings() {
     .unwrap();
     drop(lock);
     let output = child.wait_with_output().unwrap();
-    assert!(d.join("ready").exists());
+    assert!(installed.exists());
     assert!(!done_while_locked, "installer bypassed the app's lock");
     assert!(
         output.status.success(),
@@ -187,7 +176,6 @@ fn installer_waits_for_app_prefs_lock_and_merges_latest_settings() {
 fn installer_accepts_source_ancestor_symlink_but_rejects_source_root_and_asset_links() {
     use std::os::unix::fs::symlink;
     let (d, src) = setup();
-    script(&d.join("bin/u2ac-pack"), "exit 0");
     let alias = d.join("ancestor");
     symlink(&d, &alias).unwrap();
     let output = command(&d, &alias.join("src")).output().unwrap();
