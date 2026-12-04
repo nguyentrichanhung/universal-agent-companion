@@ -12,16 +12,19 @@ Máy Linux: Ubuntu 22.04 x86_64, Claude Code 2.1.334, Codex CLI 0.172.0. Máy Ma
 
 | Tiêu chí | Kết quả | Nhãn |
 |---|---|---|
-| Test Rust toàn workspace, clippy `--all-targets -D warnings`, fmt | 196 test đạt, 0 lỗi | verified (Linux) |
+| Test Rust toàn workspace, clippy `--all-targets -D warnings`, fmt (04/12, trước phiên cấu hình thật) | 196 test đạt, 0 lỗi | verified (Linux) |
 | Test TS (Vitest) và typecheck | 26 test đạt | verified (Linux) |
 | `u2ac-setup` cài, kiểm tra, gỡ với `claude`/`codex` thật trong HOME tạm (`tests/real_cli.rs`) | đạt | verified (Linux) |
-| CI Linux + macOS (fmt, clippy, test Rust/TS, build Tauri, artefact có `bin/u2ac-setup` và `share/u2ac/plugin/`) | cả hai job xanh | verified (GitHub Actions) |
+| CI Linux + macOS (fmt, clippy, test Rust/TS, build Tauri, artefact có `bin/u2ac-setup` và `share/u2ac/plugin/`), bản trước khi nâng timeout | cả hai job xanh | verified (GitHub Actions) |
 | Cài qua bố cục artefact (`bin/` + `share/u2ac/plugin`) trong HOME tạm, thư mục app 0775 như P1 tạo | cài exit 0, báo đã bỏ quyền ghi nhóm; gỡ exit 0 | verified (Linux) |
 | Độ trễ hook qua lệnh đã cài (mục 3) | p95 ≤ 10,5 ms ở cả 3 chế độ, 0 lần exit khác 0 | verified (Linux) |
+| `u2ac-setup status` khi companion thật đang chạy (HOME tạm, gọi lệnh hook đã cài một lần mỗi provider) | trước: "Companion chưa nhận sự kiện nào"; sau: "đã nhận sự kiện 0 phút trước, kể từ khi app khởi động" cho cả hai | verified (Linux) |
 | Trace thật hai CLI qua plugin trên cấu hình thật | cả hai gửi đủ vòng đời (mục 4) | verified (Linux) |
-| Không ảnh hưởng agent: companion tắt, socket sai quyền, companion treo | hook: exit 0, không output (mục 3); agent thật: exit 0, thời gian như khi có companion (mục 4) | verified (Linux) |
-| Gỡ trả lại cấu hình (so dấu vân tay trước/sau) | tệp Claude trùng hash ban đầu; `config.toml` Codex chỉ thêm 10 mục duyệt do người dùng tạo (mục 4) | verified (Linux) |
-| macOS: cài bằng artefact CI, trace thật hai CLI, không ảnh hưởng, gỡ | đạt; Claude chạy trong Terminal của chủ dự án (mục 5) | verified (Mac M1) |
+| Không ảnh hưởng agent: companion tắt, socket sai quyền, companion treo | hook: exit 0, stdout 0 byte (mục 3); agent thật: exit 0 ở cả ba trường hợp, thời gian từng lượt ở mục 4 (một lượt mỗi trường hợp, không phải phép đo hiệu năng) | verified (Linux) |
+| Gỡ trả lại cấu hình (so dấu vân tay trước/sau) | 3 tệp Claude trùng hash ban đầu (verified). `config.toml` Codex: không còn bảng U2AC; thêm 10 mục duyệt hook U2AC do người dùng tạo, khớp số mục và kích thước tăng — không chứng minh được phần còn lại không đổi vì không sao lưu nội dung (observed) | verified / observed (Linux) |
+| macOS: cài bằng artefact CI, trace thật hai CLI, gỡ | đạt; Claude chạy trong Terminal của chủ dự án (mục 5) | verified (Mac M1) |
+| macOS: không ảnh hưởng agent | chỉ kiểm Codex (Claude qua SSH không đăng nhập được) | verified (Codex), untested (Claude) |
+| Phiên CLI tương tác (TUI) có prompt, ngắt (Esc), lỗi tool | chưa ghi; để chủ dự án quyết khi duyệt G2 | untested |
 | Claude Desktop, Codex Desktop (macOS) | cả hai gửi sự kiện qua plugin; Claude Desktop gửi mỗi sự kiện hai lần (mục 5) | verified / observed |
 
 ## 2. Cài bằng plugin trong HOME tạm
@@ -48,7 +51,9 @@ Mọi lần chạy exit 0, stdout 0 byte. So với G0 (p50 ≈ 3,9 ms): G0 đo b
 
 ## 4. Cấu hình thật trên Linux
 
-Chủ dự án có mặt và cho phép (04/12/2026). Trước khi cài: ghi sha256, quyền, kích thước các tệp `~/.claude/settings.json`, `~/.claude/plugins/{installed_plugins,known_marketplaces}.json`, `~/.codex/config.toml` (không chép nội dung). Bản build từ nhánh, bố cục giống artefact. Lệnh agent: `claude -p --permission-mode acceptEdits --allowedTools 'Bash(python3 -c *)' -- <prompt>` và `codex exec --sandbox workspace-write <prompt>`, prompt yêu cầu chạy một lệnh `python3 -c` trong project thử.
+Chủ dự án có mặt và cho phép (04/12/2026). Trước khi cài: ghi sha256, quyền, kích thước các tệp `~/.claude/settings.json`, `~/.claude/plugins/{installed_plugins,known_marketplaces}.json`, `~/.codex/config.toml` (không chép nội dung).
+
+**Sai sót trong quy trình:** script lấy dấu vân tay trên Linux có tính cả sha256 của tệp đăng nhập Codex (`~/.codex/auth.json`), trái quy tắc không đọc tệp credential. Nội dung không bị in hay chép; chuỗi hash đã xoá khỏi các tệp kết quả tạm và tệp này đã bỏ khỏi script. Chuỗi hash vẫn nằm trong log phiên làm việc của controller. Script trên Mac không có tệp này. Bản build từ nhánh, bố cục giống artefact. Lệnh agent: `claude -p --permission-mode acceptEdits --allowedTools 'Bash(python3 -c *)' -- <prompt>` và `codex exec --sandbox workspace-write <prompt>`, prompt yêu cầu chạy một lệnh `python3 -c` trong project thử.
 
 | Bước | Kết quả | Nhãn |
 |---|---|---|
@@ -56,39 +61,39 @@ Chủ dự án có mặt và cho phép (04/12/2026). Trước khi cài: ghi sha2
 | `u2ac-setup install --yes` | exit 0, 17 s; thư mục dữ liệu 0775 → 0755, `integrations/` 0700; đổi: 3 tệp Claude, `config.toml` Codex, thêm cache `u2ac-local` | verified |
 | Claude, ngay sau khi cài | không cần duyệt; listener ở socket mặc định nhận `session.started → turn.started → tool.started (shell) → tool.completed → turn.completed → session.ended` | verified |
 | Codex trước khi duyệt | không gửi sự kiện (đúng: hook plugin chờ duyệt) | verified |
-| Chủ dự án duyệt qua `/hooks` | Codex tự ghi 10 mục `hooks.state."u2ac@u2ac-local:hooks/codex.json:<event>:0:0"`; U2AC không ghi mục này | verified |
+| Chủ dự án duyệt qua `/hooks` | Codex tự ghi 10 mục duyệt hook U2AC vào `config.toml`; U2AC không ghi các mục này | verified |
 | Codex sau khi duyệt | cùng chuỗi vòng đời như Claude; hai agent exit 0 (8,5 s / 9,7 s) | verified |
 | Companion tắt | Claude 8,0 s, Codex 10,9 s, exit 0 | verified |
 | Thư mục socket 0755 | Claude 8,6 s, Codex 10,8 s, exit 0 | verified |
 | Listener nhận kết nối nhưng không đọc | Claude 8,1 s, Codex 10,4 s, exit 0 | verified |
 | `u2ac-setup uninstall --yes` | exit 0, 3 s; danh sách plugin hai CLI không còn U2AC | verified |
-| So dấu vân tay trước/sau | 3 tệp Claude trùng hash ban đầu. `config.toml` chỉ khác ở 10 mục duyệt U2AC (số mục `hooks.state` 15 → 25, +2550 byte; không còn bảng marketplace/plugin U2AC). Còn lại: thư mục cache Claude có `.orphaned_at` (Claude tự dọn), thư mục rỗng `cache/u2ac-local` của Codex, thư mục dữ liệu giữ 0755 | verified |
+| So dấu vân tay trước/sau | 3 tệp Claude trùng hash ban đầu (verified). `config.toml`: không còn bảng marketplace/plugin U2AC; số mục duyệt hook 15 → 25 và kích thước +2550 byte, khớp với 10 mục duyệt U2AC — phần còn lại của tệp không chứng minh được là không đổi (observed). Còn lại: thư mục cache Claude có `.orphaned_at` (Claude tự dọn), thư mục rỗng `cache/u2ac-local` của Codex, thư mục `integrations/` rỗng (0700) trong thư mục dữ liệu, thư mục dữ liệu giữ 0755 | verified / observed |
 
 Ghi chú:
 - Thời gian agent phụ thuộc mạng và model; số liệu để tham khảo, không phải phép đo độ trễ.
-- Mục duyệt Codex giữ lại sau khi gỡ là quyết định của spec (U2AC không xoá trust). Cài lại cùng phiên bản dùng lại các mục này.
-- Lần đầu chạy `codex plugin list --json` trên cấu hình thật mất 104,7 s (các lần sau 3,1 s). `u2ac-setup` đặt timeout 60 s cho lệnh provider, nên lần cài đầu có thể báo lỗi giả khi cache Codex còn lạnh (observed, mục 7).
+- Mục duyệt Codex giữ lại sau khi gỡ là quyết định của spec (U2AC không xoá trust). Cài lại có dùng lại các mục này không, và cập nhật phiên bản có phải duyệt lại không: untested.
+- Lần đầu chạy `codex plugin list --json` trên cấu hình thật mất 104,7 s (các lần sau 3,1 s). Bản đã kiểm có timeout 60 s cho lệnh provider; may là lần cài trên Linux chạy sau khi cache đã nóng. Bản hiện tại dùng 300 s (mục 5).
 - Phiên Codex TUI của chủ dự án chỉ dùng để duyệt hook, không gửi prompt nên không có sự kiện; trace tương tác và ngắt (Esc) chưa ghi trong P2 (untested).
 
 ## 5. macOS và app Desktop
 
-Mac M1, macOS 15.7.7, Claude Code 2.1.326, Codex CLI 0.173.0. Chủ dự án có mặt và cho phép (04/12/2026). Cài bằng artefact CI `u2ac-companion-macos-arm64` (bản build của nhánh trước khi nâng timeout), qua SSH. Socket mặc định trong thư mục tạm của người dùng (confstr). Dấu vân tay như trên Linux, thêm `~/.claude/settings.local.json` và `~/.codex/hooks.json` của người dùng (không có mục U2AC).
+Mac M1, macOS 15.7.7, Claude Code 2.1.326, Codex CLI 0.173.0. Chủ dự án có mặt và cho phép (04/12/2026). Cài bằng artefact CI `u2ac-companion-macos-arm64` (bản build có timeout 60 s), qua SSH. Socket mặc định trong thư mục tạm của người dùng (confstr). Dấu vân tay như trên Linux, thêm `~/.claude/settings.local.json` và `~/.codex/hooks.json` của người dùng (không có mục U2AC).
 
 | Bước | Kết quả | Nhãn |
 |---|---|---|
 | Chưa cài plugin | Codex qua SSH exit 0, 14,5 s. Claude qua SSH: "Not logged in" vì phiên SSH không đọc được Keychain; phần Claude chạy trong Terminal của chủ dự án | verified |
 | `u2ac-setup install --yes` lần 1 | exit 1 sau 64 s: lệnh `codex plugin list --json` lần đầu quá timeout 60 s (đo riêng: 113,8 s lần đầu, 0,9 s lần sau). Codex không bị thay đổi (`config.toml` giữ nguyên hash); Claude đã cài; báo lỗi đúng | verified |
 | Lần 2 (cache Codex đã nóng) | exit 0, 5 s; Claude báo "không thay đổi" (cài lại idempotent), Codex cài xong | verified |
-| Sửa sau đó | timeout lệnh CLI nâng lên 300 s (commit `fix(setup): provider CLI timeout 300 s`); chưa chạy lại trên Mac với bản có sửa | verified (test), untested (Mac) |
-| Chủ dự án duyệt hook Codex qua `/hooks` | Codex ghi 10 mục `hooks.state."u2ac@u2ac-local:…"` | verified |
+| Sửa sau đó | timeout lệnh CLI của bản hiện tại là 300 s; chưa chạy lại cài đặt trên Mac với bản này | verified (test), untested (Mac) |
+| Chủ dự án duyệt hook Codex qua `/hooks` | Codex ghi 10 mục duyệt hook U2AC | verified |
 | `claude -p` trong Terminal Mac | `session.started → turn.started → tool.started (shell) ×2 → tool.completed → turn.completed → session.ended` | verified |
 | `codex exec` qua SSH | đủ vòng đời như Linux, exit 0, 14,2 s | verified |
 | Claude Desktop, một prompt sau khi khởi động lại app | `session.started → turn.started → tool.started/completed (shell) → turn.completed`, **mỗi sự kiện tới hai lần** (event_id khác nhau, cách 5–50 ms): Desktop gọi hook hai lần; CLI trong Terminal thì không. Nguyên nhân chưa rõ | observed |
 | Codex Desktop, một prompt | `session.started → turn.started → tool.started/completed (shell) → turn.completed`, chạy được ngay lần đầu (khác ghi chú G0) | verified |
 | Phiên Codex TUI chỉ để duyệt hook | hai `session.ended` cách nhau 65 s, không có `session.started` | observed |
-| Companion tắt / thư mục socket 0755 / listener không đọc (Codex) | exit 0: 14,0 s / 12,2 s / 11,9 s; thư mục trả về 0700 | verified |
+| Companion tắt / thư mục socket 0755 / listener không đọc — chỉ Codex | exit 0: 14,0 s / 12,2 s / 11,9 s; thư mục trả về 0700. Claude trên Mac: untested | verified |
 | `u2ac-setup uninstall --yes` | exit 0, 3 s | verified |
-| So dấu vân tay trước/sau | `installed_plugins.json` trùng hash. `settings.json` +32 byte: còn khoá rỗng `extraKnownMarketplaces` do Claude để lại, không có khoá U2AC. `known_marketplaces.json` cùng kích thước, không có U2AC, hash khác (có thể do `lastUpdated` của marketplace khác — không chứng minh được vì không sao lưu nội dung). `config.toml` chỉ thêm 10 mục duyệt U2AC (33 → 43), không còn bảng U2AC. Còn lại: cache Claude có `.orphaned_at`, thư mục rỗng cache Codex | verified |
+| So dấu vân tay trước/sau | `installed_plugins.json` trùng hash. `settings.json` +32 byte: còn khoá rỗng `extraKnownMarketplaces` do Claude để lại, không có khoá U2AC. `known_marketplaces.json` cùng kích thước, không có U2AC, hash khác: chưa kết luận được (có thể do `lastUpdated` của marketplace khác; không sao lưu nội dung để so). `config.toml`: không còn bảng U2AC, số mục duyệt hook 33 → 43 khớp 10 mục duyệt U2AC (observed). Còn lại: cache Claude có `.orphaned_at`, thư mục rỗng cache Codex, thư mục `integrations/` rỗng | verified / observed |
 
 App Desktop giữ phiên mở nên không có `session.ended` trong lần thử. Thư mục `~/u2ac-p2` (artefact, script, trace chỉ có metadata) còn trên Mac.
 
@@ -98,17 +103,18 @@ App Desktop giữ phiên mở nên không có `session.ended` trong lần thử.
 - Review toàn nhánh: REQUEST_CHANGES, 6 Important + 1 Minor: gỡ nhầm marketplace trùng tên, từ chối thư mục app của P1, tiến trình con chạy tiếp sau timeout, xoá nguồn hook khi gỡ thất bại, FIFO làm treo khi lấy dấu vân tay, giữ sự kiện quá 250 ms. Một đợt sửa hai lane, review lại phần sửa: sạch.
 - Sau đó controller sửa hai lỗi phát hiện khi chuẩn bị G2: thư mục app 0775 do P1 tạo dưới umask 0002 làm cài đặt thất bại (nay bỏ quyền ghi nhóm trên thư mục của chính người dùng, vẫn từ chối thư mục người khác ghi được); một test chỉ đúng trên Linux làm CI macOS đỏ. Review riêng hai commit này: REQUEST_CHANGES, 1 Important (trên Linux, chmod bởi người không thuộc nhóm của thư mục xoá bit setgid). Đã sửa: chỉ bỏ quyền ghi nhóm khi nhóm của thư mục là nhóm chính của người dùng; nhóm khác vẫn bị từ chối, giữ nguyên quyền. Review lại: APPROVE.
 - Hai test chỉ đúng trên Linux làm CI macOS đỏ (tên tệp không phải UTF-8, giới hạn thời gian theo đồng hồ thật); đã sửa, CI Linux và macOS xanh. Timeout lệnh CLI nâng 60 → 300 s sau phiên Mac.
-- Review cuối phần thay đổi sau review toàn nhánh và độ chính xác của báo cáo: _đang chạy_.
+- Review cuối (phần thay đổi sau review toàn nhánh và độ chính xác của báo cáo): REQUEST_CHANGES, chỉ về tài liệu — đánh nhãn lại các khẳng định không đủ bằng chứng, nêu sai sót hash tệp đăng nhập, bổ sung kiểm `status` với companion đang chạy, cập nhật tài liệu cài đặt theo kết quả. Không có lỗi code. Đã sửa, gồm cập nhật hướng dẫn cài, ma trận năng lực và ADR-006 theo kết quả; review lại: _đang chạy_.
 
 ## 7. Chưa kiểm / giới hạn
 
 - P1 tạo thư mục dữ liệu theo umask của người dùng; nếu thư mục bị tạo lại sẽ lại là 0775 cho tới lần chạy `u2ac-setup` kế tiếp. Việc sửa phía app P1 được ghi để làm sau.
 - Mục duyệt hook Codex còn lại sau khi gỡ (theo spec); trong `settings.json` của Claude có thể còn khoá rỗng.
-- Ba test chỉ chạy trên Linux vì cách gây lỗi phụ thuộc hệ điều hành: phản hồi trạng thái thất bại (macOS vẫn nhận ghi khi bên kia chỉ `shutdown(Read)`), tên tệp không phải UTF-8 (APFS không cho tạo), thư mục app thuộc nhóm phụ (cần nhóm phụ trên máy chạy test).
-- Test giữ sự kiện kiểm cơ chế (áp dụng trước nhịp tick định kỳ thứ hai) thay vì giới hạn 250 ms theo đồng hồ thật, vì máy ảo CI macOS trễ tới 388 ms.
+- Hai test chỉ chạy trên Linux vì cách gây lỗi phụ thuộc hệ điều hành: phản hồi trạng thái thất bại (macOS vẫn nhận ghi khi bên kia chỉ `shutdown(Read)`), tên tệp không phải UTF-8 (APFS không cho tạo). Test thư mục app thuộc nhóm phụ tự bỏ qua khi máy không có nhóm phụ.
+- Test giữ sự kiện vẫn đo thời gian, nhưng so với nhịp tick định kỳ thứ hai (điều code cũ phải chờ) thay vì giới hạn 250 ms + 80 ms, vì máy ảo CI macOS trễ tới 388 ms.
 - Lần đầu `codex plugin list --json` mất 104,7 s (Linux) và 113,8 s (Mac); timeout đã nâng từ 60 s lên 300 s nhưng chưa chạy lại cài đặt trên Mac với bản có sửa.
 - Claude Desktop gọi hook hai lần cho mỗi sự kiện (nguyên nhân chưa rõ). `status` chỉ kiểm đăng ký trùng trong cấu hình người dùng và thư mục hiện tại nên không phát hiện được.
-- Trace tương tác Claude/Codex TUI, sự kiện ngắt (Esc) và lỗi tool: chưa ghi trong P2.
+- Trace tương tác Claude/Codex TUI, sự kiện ngắt (Esc) và lỗi tool: chưa ghi trong P2; để chủ dự án quyết khi duyệt G2.
+- Không ảnh hưởng agent trên Mac chỉ kiểm với Codex.
 - Codex trên Mac: phiên TUI chỉ duyệt hook gửi hai `session.ended` (observed).
 - Lệnh cập nhật plugin của Claude khi đổi phiên bản: untested.
 - Wayland, macOS Spaces/fullscreen: untested (như G1).

@@ -127,9 +127,17 @@ Marketplace cần cả `.claude-plugin/marketplace.json` (Claude) và `.agents/p
 - Claude ghi `extraKnownMarketplaces` và `enabledPlugins` vào `~/.claude/settings.json`, cùng `~/.claude/plugins/{installed_plugins,known_marketplaces}.json`, và chép plugin vào `~/.claude/plugins/cache/u2ac-local/u2ac/<version>/`. Với marketplace cục bộ, Claude báo plugin "nạp tại chỗ" từ thư mục marketplace. Cài lại cùng phiên bản: Claude báo đã cài, không đổi gì.
 - Codex ghi `[marketplaces.u2ac-local]` và `[plugins."u2ac@u2ac-local"]` vào `config.toml`, chép plugin vào `$CODEX_HOME/plugins/cache/u2ac-local/u2ac/<version>/`. Cài lại cùng phiên bản: Codex chép lại (không tự bỏ qua), nên `u2ac-setup` phải tự kiểm `list` trước.
 - Gỡ: hai provider xoá mục U2AC khỏi cấu hình. Claude để lại thư mục cache có tệp `.orphaned_at` (Claude tự dọn sau) và ghi lại `settings.json` (định dạng có thể đổi, khoá rỗng còn lại). `~/.claude.json` là tệp trạng thái của Claude, đổi ở mọi lần chạy. Vì vậy so sánh trước/sau phải xét nội dung, không chỉ hash.
-- Biến gốc plugin: Codex 0.172.0 đặt `CLAUDE_PLUGIN_ROOT` (và `CLAUDE_PLUGIN_DATA`) khi chạy hook plugin (thấy trong mã chạy hook của Codex), giống Claude. Hai file hooks dùng chung dạng lệnh `"${CLAUDE_PLUGIN_ROOT}/bin/u2ac-hook" --provider <tên>` (`proposed`, chờ chạy thật).
+- Biến gốc plugin: Codex 0.172.0 đặt `CLAUDE_PLUGIN_ROOT` (và `CLAUDE_PLUGIN_DATA`) khi chạy hook plugin (thấy trong mã chạy hook của Codex), giống Claude. Hai file hooks dùng chung dạng lệnh `"${CLAUDE_PLUGIN_ROOT}/bin/u2ac-hook" --provider <tên>` (`verified` khi chạy thật ở G2 trên Linux và macOS).
 - Codex trong `CODEX_HOME` dưới `/tmp` in cảnh báo không tạo được PATH alias; không ảnh hưởng cài plugin.
 
-### Chưa kiểm (cần chạy thật, có chủ dự án)
+### Kết quả chạy thật (G2, 04/12/2026)
 
-Hook trong plugin có thật sự gửi sự kiện khi chạy `claude -p`/`codex exec` không; Codex có đòi duyệt hook plugin qua `/hooks` không, và có đòi duyệt lại khi cập nhật plugin không (Codex lưu trust kèm hash nội dung plugin); cấu hình thật trước/sau cài-gỡ; macOS; Claude Desktop và Codex Desktop.
+Chi tiết: [báo cáo G2](../validation/G2_REPORT.md).
+
+- Hook plugin gửi đủ vòng đời phiên qua `claude -p` và `codex exec` trên cấu hình thật của Linux (Claude Code 2.1.334, Codex CLI 0.172.0) và macOS (Claude Code 2.1.326, Codex CLI 0.173.0) (`verified`).
+- Claude chạy hook plugin ngay sau khi cài, không cần duyệt. Codex không chạy hook plugin cho tới khi người dùng duyệt qua `/hooks`; khi duyệt, Codex ghi 10 mục duyệt vào `config.toml`, và `u2ac-setup uninstall` không xoá các mục này (`verified`).
+- Lần đầu `codex plugin list --json` trên máy thật mất 104,7 s (Linux) và 113,8 s (macOS); các lần sau dưới 4 s (`verified`).
+- Gỡ: Claude để lại khoá rỗng `extraKnownMarketplaces` trong `settings.json` (macOS) và thư mục cache có `.orphaned_at`; Codex để lại thư mục cache rỗng (`verified`).
+- Codex Desktop trên macOS gửi sự kiện ngay lần đầu sau khi duyệt trong CLI (`verified`). Claude Desktop trên macOS gửi sự kiện, nhưng gọi hook hai lần cho mỗi sự kiện; nguyên nhân chưa rõ (`observed`).
+
+Chưa kiểm: Codex có đòi duyệt lại khi cập nhật plugin không (Codex lưu trust kèm hash nội dung plugin); cài lại có dùng lại mục duyệt cũ không; cập nhật plugin Claude khi đổi phiên bản; phiên CLI tương tác có ngắt và lỗi tool; Linux Desktop.

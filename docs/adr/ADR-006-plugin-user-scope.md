@@ -4,7 +4,7 @@
 
 ## Bối cảnh
 
-P1 nhận sự kiện nhưng hook G0 được cài trong project thử. P2 cần tích hợp Claude Code và Codex ở cấp user mà không ghi đè cấu hình hay tự duyệt hook. Cơ chế cài/gỡ plugin đã được kiểm trong HOME tạm trên Linux; nhận sự kiện thật qua plugin, macOS và Desktop còn chờ G2. Xem [ma trận năng lực](../integration/PROVIDER_CAPABILITIES.md).
+P1 nhận sự kiện nhưng hook G0 được cài trong project thử. P2 cần tích hợp Claude Code và Codex ở cấp user mà không ghi đè cấu hình hay tự duyệt hook. Cơ chế cài/gỡ plugin đã được kiểm trong HOME tạm trên Linux, sau đó trên cấu hình thật của Linux và macOS ở G2. Xem [ma trận năng lực](../integration/PROVIDER_CAPABILITIES.md).
 
 ## Quyết định
 
@@ -20,4 +20,4 @@ Rollback trên đường plugin dùng lệnh gỡ phần U2AC và báo các file
 
 ## Hệ quả
 
-Phụ thuộc phiên bản và lệnh plugin của provider; Desktop có nạp plugin cài từ CLI hay không và việc Codex yêu cầu duyệt lại còn chưa kiểm. Các giới hạn này không tự động là lý do chuyển sang gộp tay. Provider có thể để lại cache, trust hoặc thay đổi định dạng cấu hình sau khi gỡ. Cần G2 kiểm nhận sự kiện thật, không ảnh hưởng agent và cấu hình không liên quan trên Linux và macOS; Desktop kiểm riêng hoặc ghi `untested`.
+Phụ thuộc phiên bản và lệnh plugin của provider. G2 cho thấy: Claude chạy hook plugin không cần duyệt, Codex cần người dùng duyệt qua `/hooks` và giữ mục duyệt sau khi gỡ; trên macOS, Codex Desktop và Claude Desktop đều nạp plugin cài từ CLI, nhưng Claude Desktop gọi hook hai lần cho mỗi sự kiện (nguyên nhân chưa rõ). Việc Codex yêu cầu duyệt lại sau cập nhật còn chưa kiểm. Các giới hạn này không tự động là lý do chuyển sang gộp tay. Provider có thể để lại cache, trust hoặc thay đổi định dạng cấu hình sau khi gỡ. Kết quả G2: [báo cáo](../validation/G2_REPORT.md).

@@ -2,7 +2,7 @@
 
 ## Yêu cầu
 
-Linux hoặc macOS, ứng dụng U2AC và ít nhất một CLI Claude Code hoặc Codex trên `PATH`. Bản kiểm cơ chế plugin trên Linux dùng Claude Code 2.1.334 và Codex CLI 0.172.0. CLI khác hoặc phiên bản khác có thể hoạt động khác; xem [ma trận năng lực](PROVIDER_CAPABILITIES.md). Chạy companion để nhận sự kiện; agent vẫn chạy khi companion tắt.
+Linux hoặc macOS, ứng dụng U2AC và ít nhất một CLI Claude Code hoặc Codex trên `PATH`. Đã kiểm trên Linux với Claude Code 2.1.334 và Codex CLI 0.172.0, trên macOS với Claude Code 2.1.326 và Codex CLI 0.173.0. CLI khác hoặc phiên bản khác có thể hoạt động khác; xem [ma trận năng lực](PROVIDER_CAPABILITIES.md). Chạy companion để nhận sự kiện; agent vẫn chạy khi companion tắt.
 
 Sau khi tải artefact macOS từ CI, giải nén và chạy các ví dụ bên dưới từ thư mục giải nén:
 
@@ -20,9 +20,9 @@ Bản artefact macOS phải giữ nguyên cấu trúc: `bin/u2ac-setup` và `bin
 ./bin/u2ac-setup install
 ```
 
-Lệnh in kế hoạch, yêu cầu xác nhận và cài plugin cấp user qua CLI chính thức của từng provider có mặt. Có thể dùng `--yes` để bỏ qua xác nhận. Provider thiếu được bỏ qua; nếu một provider lỗi, provider còn lại đã cài thành công được giữ nguyên. Lệnh báo các file cấu hình có thay đổi sau rollback, không chép nội dung cấu hình để phục hồi.
+Lệnh in kế hoạch, yêu cầu xác nhận và cài plugin cấp user qua CLI chính thức của từng provider có mặt. Lần chạy đầu có thể mất vài phút: lần đầu `codex plugin list` trên máy thật mất khoảng 2 phút; mỗi lệnh provider bị dừng sau 300 giây. Có thể dùng `--yes` để bỏ qua xác nhận. Provider thiếu được bỏ qua; nếu một provider lỗi, provider còn lại đã cài thành công được giữ nguyên. Lệnh báo các file cấu hình có thay đổi sau rollback, không chép nội dung cấu hình để phục hồi.
 
-Với Codex, tự xem và duyệt hook bằng `/hooks` trong CLI hoặc **Settings > Hooks** trong app. U2AC không tự duyệt hay thay đổi trust. Việc duyệt lại sau cập nhật plugin chưa được kiểm chứng.
+Claude Code chạy hook plugin ngay sau khi cài, không cần duyệt. Codex chỉ chạy hook sau khi người dùng tự xem và duyệt bằng `/hooks` trong CLI hoặc **Settings > Hooks** trong app; một lần duyệt trong CLI có hiệu lực cho cả Codex Desktop trên cùng máy (đã thấy trên macOS). U2AC không tự duyệt hay thay đổi trust. Việc duyệt lại sau cập nhật plugin chưa được kiểm chứng.
 
 ## Kiểm tra
 
@@ -41,8 +41,8 @@ Nếu báo đăng ký trùng, kiểm tra hook U2AC ngoài plugin ở cấu hình
 ./bin/u2ac-setup uninstall
 ```
 
-Xác nhận để gỡ plugin và marketplace U2AC bằng lệnh của provider rồi xoá marketplace cục bộ. `--yes` bỏ qua xác nhận. U2AC không tự xoá trust Codex; mục trust còn lại do Codex quản lý có thể vô hại. Provider có thể để lại cache, khoá rỗng hoặc thay đổi định dạng file cấu hình; không tự ghi đè các file này để khôi phục.
+Xác nhận để gỡ plugin và marketplace U2AC bằng lệnh của provider rồi xoá marketplace cục bộ. `--yes` bỏ qua xác nhận. U2AC không tự xoá trust Codex: sau khi gỡ, `config.toml` còn các mục duyệt hook U2AC (10 mục nếu đã duyệt) do Codex quản lý. Claude có thể để lại khoá rỗng `extraKnownMarketplaces` trong `settings.json` và thư mục cache có `.orphaned_at`; Codex để lại thư mục cache rỗng. Provider có thể để lại cache, khoá rỗng hoặc thay đổi định dạng file cấu hình; không tự ghi đè các file này để khôi phục.
 
 ## Giới hạn đã biết
 
-Cài/gỡ plugin đã kiểm trong HOME tạm trên Linux; việc plugin thực sự gửi sự kiện qua CLI, trust và duyệt lại Codex, macOS và từng app Desktop còn `untested` theo [ma trận](PROVIDER_CAPABILITIES.md). Ở G0, Codex Desktop từng không gửi sự kiện ở lượt đầu dù hook bật; nguyên nhân chưa rõ. G2 sẽ kiểm đường cài sản phẩm và cấu hình thật khi được chủ dự án cho phép. Các hook project cũ có thể gây sự kiện trùng.
+Kết quả G2 ([báo cáo](../validation/G2_REPORT.md)): trên cấu hình thật của Linux và macOS, `claude -p` và `codex exec` gửi đủ vòng đời phiên qua plugin, và agent vẫn exit 0 khi companion tắt, treo hoặc socket sai quyền. Trên macOS, Codex Desktop gửi sự kiện ngay lần đầu; Claude Desktop gửi sự kiện nhưng gọi hook hai lần cho mỗi sự kiện (nguyên nhân chưa rõ, `status` không phát hiện được). Chưa kiểm: phiên CLI tương tác có ngắt hoặc lỗi tool, duyệt lại Codex sau cập nhật, cập nhật plugin Claude khi đổi phiên bản. Các hook project cũ có thể gây sự kiện trùng.
