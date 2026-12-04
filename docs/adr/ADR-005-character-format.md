@@ -6,14 +6,14 @@
 
 `proposed`: Dùng manifest v1 độc lập nhân vật, PNG/WebP trong suốt, canvas vuông cùng tỉ lệ và neo giữa đáy; 768/1024 px khuyến nghị, chấp nhận 512 px. Bắt buộc fallback `idle`, pose thiếu dùng fallback; chỉ tên animation dựng sẵn, không script/HTML/URL ngoài. Chọn pose theo trạng thái chuẩn, không dùng `tool_overrides` theo từ khóa từ upstream. Import nguyên tử, giới hạn cả kích thước decode, tổng pack và cache; giảm chuyển động và dừng animation khi ẩn. Ngưỡng decode/tổng pack cần được xác định và kiểm thử ở sản phẩm (`proposed`), không phải ràng buộc đã có trong schema spike.
 
-| State → pose Rose Chibi (`verified` trong manifest mẫu; không khẳng định đã hiện trên màn hình) | State → pose |
+| State → pose Rose Chibi (chủ dự án duyệt bảng pose 04/12/2026, P3.2) | State → pose |
 |---|---|
 | `idle` → `idle-cute` | `greet` → `greet` |
 | `processing` → `thinking` | `planning` → `work-idea` |
-| `working` → `running` | `coding` → `work-meeting` |
-| `reading` → `curious` | `searching` → `work-idea` |
-| `terminal` → `work-slack-phone` | `testing` → `work-review` |
-| `waiting` → `waiting` | `completed` → `success` |
+| `working` → `running` | `coding` → `work-pat` |
+| `reading` → `curious` | `searching` → `work-debug` |
+| `terminal` → `work-deploy` | `testing` → `work-review` |
+| `waiting` → `meme-worship` | `completed` → `success` |
 | `error` → `failure` | `interrupted` → `meme-doubt` |
 | `sleeping` → `sleep` | `multi_agent` → `work-boss` |
 | `unknown` → `abstract` | `disconnected` → `afk` |

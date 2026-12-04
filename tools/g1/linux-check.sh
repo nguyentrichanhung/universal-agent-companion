@@ -185,7 +185,7 @@ def requested_rose(directory):
         return False
     try:
         manifest = json.loads((pathlib.Path(directory) / 'manifest.json').read_text())
-        return manifest.get('id') == 'u2ac-rose-chibi' and 'waiting' in manifest.get('states', {})
+        return manifest.get('id') == 'rose-chibi' and 'waiting' in manifest.get('states', {})
     except (OSError, ValueError, AttributeError, TypeError):
         return False
 
