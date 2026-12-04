@@ -198,3 +198,96 @@ fn check_assets_accepts_ancestor_alias_but_rejects_pack_root_symlink() {
     assert!(ancestor.is_empty(), "{ancestor:?}");
     assert!(!root.is_empty());
 }
+
+struct TempPack(std::path::PathBuf);
+
+impl TempPack {
+    fn new() -> Self {
+        let dir = std::env::temp_dir().join(format!("u2ac-decode-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(dir.join("poses")).unwrap();
+        std::fs::copy(
+            "../../characters/test-pack/manifest.json",
+            dir.join("manifest.json"),
+        )
+        .unwrap();
+        for name in ["idle", "processing", "working", "coding", "completed"] {
+            std::fs::copy(
+                format!("../../characters/test-pack/poses/{name}.png"),
+                dir.join(format!("poses/{name}.png")),
+            )
+            .unwrap();
+        }
+        Self(dir)
+    }
+
+    fn use_idle_webp(&self, bytes: &[u8]) {
+        let path = self.0.join("manifest.json");
+        let mut manifest: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        manifest["states"]["idle"]["asset"] = "poses/idle.webp".into();
+        std::fs::write(path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+        std::fs::remove_file(self.0.join("poses/idle.png")).unwrap();
+        std::fs::write(self.0.join("poses/idle.webp"), bytes).unwrap();
+    }
+
+    fn webp(&self) -> Vec<u8> {
+        let image = image::open(self.0.join("poses/idle.png")).unwrap();
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image
+            .write_to(&mut bytes, image::ImageFormat::WebP)
+            .unwrap();
+        bytes.into_inner()
+    }
+}
+
+impl Drop for TempPack {
+    fn drop(&mut self) {
+        std::fs::remove_dir_all(&self.0).unwrap();
+    }
+}
+
+#[test]
+fn truncated_png_is_rejected() {
+    let pack = TempPack::new();
+    let path = pack.0.join("poses/idle.png");
+    let mut bytes = std::fs::read(&path).unwrap();
+    bytes.truncate(64);
+    std::fs::write(path, bytes).unwrap();
+    let errors = u2ac_character_pack::validate_dir(&pack.0).unwrap_err();
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.to_string().contains("ảnh không giải mã được")),
+        "{errors:?}"
+    );
+}
+
+#[test]
+fn corrupt_webp_payload_is_rejected() {
+    let pack = TempPack::new();
+    let mut bytes = pack.webp();
+    let mid = bytes.len() / 2;
+    bytes[mid..mid + 32].fill(0xff);
+    pack.use_idle_webp(&bytes);
+    assert!(u2ac_character_pack::validate_dir(&pack.0).is_err());
+}
+
+#[test]
+fn webp_bytes_in_png_name_are_rejected() {
+    let pack = TempPack::new();
+    std::fs::write(pack.0.join("poses/idle.png"), pack.webp()).unwrap();
+    assert!(u2ac_character_pack::validate_dir(&pack.0).is_err());
+}
+
+#[test]
+fn valid_pack_still_passes() {
+    let pack = TempPack::new();
+    assert!(u2ac_character_pack::validate_dir(&pack.0).is_ok());
+}
+
+#[test]
+fn valid_webp_passes() {
+    let pack = TempPack::new();
+    pack.use_idle_webp(&pack.webp());
+    assert!(u2ac_character_pack::validate_dir(&pack.0).is_ok());
+}
