@@ -425,14 +425,36 @@ fn run_pack_action(app: AppHandle, action: PackAction) {
         let tray = &shell.character_tray;
         let characters = tray.characters.as_deref();
         let imported = matches!(&action, PackAction::Import(_));
-        let Some(candidate) = (match action {
-            PackAction::Import(selected) => packs::install_selected_folder(selected, characters),
-            PackAction::Select(id) if id == BUNDLED_ID => Some(packs::revalidate(&tray.bundled)),
-            PackAction::Select(id) => Some(
-                characters
-                    .ok_or_else(|| vec![PACK_DIR_ERROR.into()])
-                    .and_then(|dir| packs::switch_target(dir, &id)),
-            ),
+        let mut invalid_view = None;
+        let mut prepare = |pack: &ValidPack| {
+            let window = app
+                .get_webview_window("main")
+                .ok_or("Không có cửa sổ nhân vật")?;
+            let view = load_pack_view(&window, pack).inspect_err(|_| {
+                invalid_view = Some(pack.manifest.id.clone());
+            })?;
+            let path = shell.settings.lock().unwrap().path.clone();
+            let active = (view.id != BUNDLED_ID).then_some(view.id.as_str());
+            const SAVE_ERROR: &str = "Không lưu được gói đã chọn";
+            prefs::save_active_pack(&path.ok_or(SAVE_ERROR)?, active).map_err(|_| SAVE_ERROR)?;
+            Ok(view)
+        };
+        let Some(result) = (match action {
+            PackAction::Import(selected) => {
+                packs::install_selected_folder(selected, characters, prepare)
+            }
+            PackAction::Select(id) => {
+                let candidate = if id == BUNDLED_ID {
+                    packs::revalidate(&tray.bundled)
+                } else {
+                    characters
+                        .ok_or_else(|| vec![PACK_DIR_ERROR.into()])
+                        .and_then(|dir| packs::switch_target(dir, &id))
+                };
+                Some(
+                    candidate.and_then(|pack| prepare(&pack).map_err(|reason| vec![reason.into()])),
+                )
+            }
         }) else {
             let handle = app.clone();
             let _ =
@@ -440,23 +462,9 @@ fn run_pack_action(app: AppHandle, action: PackAction) {
             return;
         };
         let mut entries = packs::menu_entries(characters, &tray.bundled);
-        let result = candidate.and_then(|pack| {
-            let window = app
-                .get_webview_window("main")
-                .ok_or_else(|| vec!["Không có cửa sổ nhân vật".into()])?;
-            let view = load_pack_view(&window, &pack).map_err(|reason| {
-                entries.retain(|entry| entry.id != pack.manifest.id);
-                vec![reason.into()]
-            })?;
-            let path = shell.settings.lock().unwrap().path.clone();
-            let active = (view.id != BUNDLED_ID).then_some(view.id.as_str());
-            path.ok_or_else(|| vec!["Không lưu được gói đã chọn".into()])
-                .and_then(|path| {
-                    prefs::save_active_pack(&path, active)
-                        .map_err(|_| vec!["Không lưu được gói đã chọn".into()])
-                })?;
-            Ok(view)
-        });
+        if !imported {
+            entries.retain(|entry| Some(&entry.id) != invalid_view.as_ref());
+        }
         let handle = app.clone();
         let _ =
             app.run_on_main_thread(move || finish_pack_action(&handle, imported, result, &entries));
@@ -471,33 +479,16 @@ fn finish_pack_action(
 ) {
     let shell = app.state::<Shell>();
     let tray = &shell.character_tray;
-    let notice = match result {
-        Ok(view) => {
-            let message = if imported {
-                "Đã nhập và chuyển sang"
-            } else {
-                "Đã chuyển sang"
-            };
-            let notice = format!("{message} {}", view.name);
-            shell.settings.lock().unwrap().prefs.active_pack =
-                (view.id != BUNDLED_ID).then(|| view.id.clone());
-            let output = PackOutput::Loaded {
-                view,
-                selectable: true,
-            };
-            *shell.pack.lock().unwrap() = output.clone();
-            let _ = app.emit(PACK_EVENT, output);
-            notice
-        }
-        Err(reasons) => {
-            let message = if imported {
-                "Không nhập được gói"
-            } else {
-                "Không chuyển sang được gói"
-            };
-            format!("{message}: {}", reasons.join("; "))
-        }
-    };
+    let notice = packs::publish_switch(imported, result, |view| {
+        shell.settings.lock().unwrap().prefs.active_pack =
+            (view.id != BUNDLED_ID).then(|| view.id.clone());
+        let output = PackOutput::Loaded {
+            view,
+            selectable: true,
+        };
+        *shell.pack.lock().unwrap() = output.clone();
+        let _ = app.emit(PACK_EVENT, output);
+    });
     *tray.notice.lock().unwrap() = Some(notice);
     let pack = shell.pack.lock().unwrap();
     if tray.rebuild(app, entries, pack.selected_id()).is_err() {
