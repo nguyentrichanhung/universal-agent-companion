@@ -1,7 +1,101 @@
-use std::path::Path;
-use u2ac_character_pack::{validate_dir, PackError, ValidPack};
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+};
+use tauri_plugin_dialog::FilePath;
+use u2ac_character_pack::{
+    install::{copy_pack_snapshot, install_pack_then},
+    list_packs, validate_dir, PackEntry, PackError, PackView, ValidPack, BUNDLED_ID,
+};
 
 pub use u2ac_character_pack::pack_view;
+
+pub const ASSET_ERROR: &str = "Không mở được ảnh của gói nhân vật";
+
+/// Snapshot dirs this process published, oldest first.
+const KEEP_SNAPSHOTS: usize = 2;
+const SNAPSHOT_PREFIX: &str = ".pack-views-";
+
+pub struct PackSnapshots(
+    PathBuf,
+    std::sync::Mutex<std::collections::VecDeque<PathBuf>>,
+);
+
+impl PackSnapshots {
+    pub fn new(data_dir: &Path) -> io::Result<Self> {
+        fs::create_dir_all(data_dir)?;
+        reclaim_dead_sessions(data_dir);
+        let dir = data_dir.join(format!(
+            "{SNAPSHOT_PREFIX}{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        let mut builder = fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        builder.create(&dir)?;
+        Ok(Self(dir, Default::default()))
+    }
+
+    pub fn prepare_view(
+        &self,
+        pack: &ValidPack,
+        prepare: impl FnOnce(&ValidPack) -> Result<PackView, &'static str>,
+    ) -> Result<PackView, &'static str> {
+        let dir = self.0.join(uuid::Uuid::new_v4().to_string());
+        fs::create_dir(&dir).map_err(|_| ASSET_ERROR)?;
+        let result = copy_pack_snapshot(pack, &dir)
+            .map_err(|_| ASSET_ERROR)
+            .and_then(|snapshot| prepare(&snapshot));
+        if result.is_err() {
+            let _ = fs::remove_dir_all(dir);
+            return result;
+        }
+        // Success means the selection is saved. Keep the outgoing view's snapshot too:
+        // the WebView may still be decoding one of its images.
+        let mut published = self.1.lock().unwrap();
+        published.push_back(dir);
+        while published.len() > KEEP_SNAPSHOTS {
+            if let Some(old) = published.pop_front() {
+                let _ = fs::remove_dir_all(old);
+            }
+        }
+        result
+    }
+
+    pub fn cleanup(&self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Removes snapshot roots left by companions that are no longer running.
+fn reclaim_dead_sessions(data_dir: &Path) {
+    let Ok(entries) = fs::read_dir(data_dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(rest) = name.to_str().and_then(|n| n.strip_prefix(SNAPSHOT_PREFIX)) else {
+            continue;
+        };
+        let pid = rest
+            .split_once('-')
+            .and_then(|(pid, _)| pid.parse::<i32>().ok());
+        if !pid.is_some_and(process_alive) {
+            let _ = fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
+fn process_alive(pid: i32) -> bool {
+    // EPERM still means the process exists.
+    pid > 0
+        && (unsafe { libc::kill(pid, 0) } == 0
+            || io::Error::last_os_error().raw_os_error() == Some(libc::EPERM))
+}
 
 /// Returns the warnings alone if no candidate validates, including the bundled pack.
 pub fn select_pack(
@@ -17,12 +111,7 @@ pub fn select_pack(
         }
     }
     if let Some(id) = active {
-        if !id.is_empty()
-            && id.len() <= 64
-            && id
-                .bytes()
-                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-        {
+        if valid_id(id) {
             if let Some(pack) = candidate(
                 &data_dir.join("characters").join(id),
                 "Gói nhân vật đã chọn",
@@ -44,18 +133,364 @@ fn candidate(dir: &Path, label: &str, warnings: &mut Vec<String>) -> Option<Vali
     match validate_dir(dir) {
         Ok(pack) => Some(pack),
         Err(errors) => {
-            for error in errors {
-                // Do not display paths or arbitrary manifest keys in the UI.
-                let reason = match &error {
-                    PackError::File(_, reason) => reason,
-                    PackError::Manifest(_) => "manifest không hợp lệ",
-                };
-                let warning = format!("{label}: {reason}");
-                if !warnings.contains(&warning) {
-                    warnings.push(warning);
-                }
-            }
+            warnings.extend(
+                user_reasons(&errors, usize::MAX)
+                    .into_iter()
+                    .map(|reason| format!("{label}: {reason}")),
+            );
             None
         }
+    }
+}
+
+fn valid_id(id: &str) -> bool {
+    (1..=64).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+pub fn user_reasons(errors: &[PackError], max: usize) -> Vec<String> {
+    let mut reasons = Vec::new();
+    for error in errors {
+        if reasons.len() == max {
+            break;
+        }
+        // The installer exposes controlled messages, never the file path or manifest input.
+        let reason = error.install_message();
+        if !reasons.iter().any(|existing| existing == reason) {
+            reasons.push(reason.to_owned());
+        }
+    }
+    reasons
+}
+
+pub fn versioned(url: &str, n: u64) -> String {
+    format!("{url}?v={n}")
+}
+
+pub fn revalidate(path: &Path) -> Result<ValidPack, Vec<String>> {
+    validate_dir(path).map_err(|errors| user_reasons(&errors, 3))
+}
+
+pub fn switch_target(characters: &Path, id: &str) -> Result<ValidPack, Vec<String>> {
+    if !valid_id(id) || id == BUNDLED_ID {
+        return Err(vec!["Tên gói nhân vật không hợp lệ".into()]);
+    }
+    installed_pack(&characters.join(id), id).map_err(|errors| user_reasons(&errors, 3))
+}
+
+fn installed_pack(dir: &Path, id: &str) -> Result<ValidPack, Vec<PackError>> {
+    let pack = validate_dir(dir)?;
+    if pack.manifest.id != id {
+        return Err(vec![PackError::File(
+            dir.into(),
+            "Tên gói không khớp với thư mục đã cài".into(),
+        )]);
+    }
+    Ok(pack)
+}
+
+pub fn install_selected_folder(
+    selected: Option<FilePath>,
+    characters: Option<&Path>,
+    prepare: impl FnOnce(&ValidPack) -> Result<PackView, &'static str>,
+) -> Option<Result<PackView, Vec<String>>> {
+    selected.map(|folder| {
+        let characters =
+            characters.ok_or_else(|| vec!["Không mở được thư mục gói nhân vật".into()])?;
+        let source = folder
+            .into_path()
+            .map_err(|_| vec!["Không mở được thư mục đã chọn".into()])?;
+        install_pack_then(&source, characters, |dir, entry| {
+            let pack = installed_pack(dir, &entry.id)?;
+            prepare(&pack).map_err(|reason| vec![PackError::File(dir.into(), reason.into())])
+        })
+        .map_err(|errors| user_reasons(&errors, 3))
+    })
+}
+
+pub fn publish_switch(
+    imported: bool,
+    result: Result<PackView, Vec<String>>,
+    publish: impl FnOnce(PackView),
+) -> String {
+    match result {
+        Ok(view) => {
+            let message = if imported {
+                "Đã nhập và chuyển sang"
+            } else {
+                "Đã chuyển sang"
+            };
+            let notice = format!("{message} {}", view.name);
+            publish(view);
+            notice
+        }
+        Err(reasons) => {
+            let message = if imported {
+                "Không nhập được gói"
+            } else {
+                "Không chuyển sang được gói"
+            };
+            format!("{message}: {}", reasons.join("; "))
+        }
+    }
+}
+
+pub fn menu_entries(characters: Option<&Path>, bundled: &Path) -> Vec<PackEntry> {
+    let mut entries = characters.map(list_packs).unwrap_or_default();
+    if let Ok(pack) = validate_dir(bundled) {
+        entries.push(pack.manifest.into());
+    }
+    entries
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_dir::TestDir;
+    use u2ac_character_pack::{install_pack, recover};
+
+    #[test]
+    fn user_reasons_hide_paths_and_cap() {
+        let reasons = [
+            "không tìm thấy tệp",
+            "không có quyền truy cập",
+            "vượt quá 4 MiB",
+            "không đọc được thư mục",
+            "không đọc được ảnh",
+        ];
+        let errors = reasons[..1]
+            .iter()
+            .chain(&reasons)
+            .map(|reason| PackError::File("/private/gói/ảnh.png".into(), (*reason).into()))
+            .collect::<Vec<_>>();
+        let displayed = user_reasons(&errors, 3);
+        assert_eq!(displayed, reasons[..3]);
+        assert!(displayed.iter().all(|reason| !reason.contains('/')));
+        assert!(user_reasons(&errors, 0).is_empty());
+    }
+
+    #[test]
+    fn asset_urls_change_on_each_load() {
+        let url = "asset://localhost/a.png";
+        assert_eq!(versioned(url, 1), "asset://localhost/a.png?v=1");
+        assert_ne!(versioned(url, 1), versioned(url, 2));
+    }
+
+    #[test]
+    fn switch_to_invalid_pack_keeps_current() {
+        let characters = TestDir::new();
+        let broken = characters.path().join("broken");
+        fs::create_dir(&broken).unwrap();
+        fs::write(broken.join("manifest.json"), "{").unwrap();
+        let reasons = switch_target(characters.path(), "broken").unwrap_err();
+        assert!(!reasons.is_empty());
+        assert!(switch_target(characters.path(), "../outside").is_err());
+    }
+
+    fn import_source() -> TestDir {
+        let source = TestDir::new();
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../characters/test-pack");
+        let pack = validate_dir(&fixture).unwrap();
+        for asset in &pack.files {
+            let target = source.path().join(asset.strip_prefix(&pack.dir).unwrap());
+            fs::create_dir_all(target.parent().unwrap()).unwrap();
+            fs::copy(asset, target).unwrap();
+        }
+        let mut manifest = pack.manifest;
+        manifest.id = "demo-pack".into();
+        fs::write(
+            source.path().join("manifest.json"),
+            serde_json::to_vec(&manifest).unwrap(),
+        )
+        .unwrap();
+        source
+    }
+
+    fn file_view(pack: &ValidPack) -> PackView {
+        pack_view(pack, |path| versioned(path.to_str().unwrap(), 1))
+    }
+
+    #[test]
+    fn selected_folder_installs_and_revalidates_destination() {
+        let source = import_source();
+        let characters = TestDir::new();
+        assert!(install_selected_folder(None, Some(characters.path()), |_| {
+            panic!("cancelled selection must not prepare a pack")
+        })
+        .is_none());
+        assert_eq!(fs::read_dir(characters.path()).unwrap().count(), 0);
+        let view = install_selected_folder(
+            Some(source.path().to_path_buf().into()),
+            Some(characters.path()),
+            |pack| {
+                assert_eq!(pack.dir, characters.path().join("demo-pack"));
+                Ok(file_view(pack))
+            },
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(view.id, "demo-pack");
+    }
+
+    #[test]
+    fn failed_same_id_reimport_retains_active_view_assets_and_sends_no_event() {
+        use crate::prefs;
+
+        let source = import_source();
+        let characters = TestDir::new();
+        let config = TestDir::new();
+        let prefs_path = config.path().join("prefs.json");
+        install_pack(source.path(), characters.path()).unwrap();
+        prefs::save_active_pack(&prefs_path, Some("demo-pack")).unwrap();
+        let snapshots = PackSnapshots::new(config.path()).unwrap();
+        let active = snapshots
+            .prepare_view(
+                &switch_target(characters.path(), "demo-pack").unwrap(),
+                |snapshot| Ok(file_view(snapshot)),
+            )
+            .unwrap();
+        let old_files: Vec<_> = active
+            .states
+            .values()
+            .map(|state| {
+                let (path, _) = state.asset_url.split_once('?').unwrap();
+                (path, fs::read(path).unwrap())
+            })
+            .collect();
+
+        let idle = source.path().join("poses/idle.png");
+        let replacement = fs::read(source.path().join("poses/coding.png")).unwrap();
+        let original = fs::read(&idle).unwrap();
+        assert_ne!(original, replacement);
+        fs::write(&idle, &replacement).unwrap();
+        let manifest_path = source.path().join("manifest.json");
+        let mut manifest = validate_dir(source.path()).unwrap().manifest;
+        manifest.version = "2.0.0".into();
+        fs::write(manifest_path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+
+        let result = install_selected_folder(
+            Some(source.path().to_path_buf().into()),
+            Some(characters.path()),
+            |pack| {
+                assert_eq!(pack.manifest.version, "2.0.0");
+                assert_eq!(
+                    recover(characters.path()).unwrap_err().kind(),
+                    std::io::ErrorKind::WouldBlock
+                );
+                assert_eq!(
+                    fs::read(pack.dir.join("poses/idle.png")).unwrap(),
+                    replacement
+                );
+                // The asset protocol opens the URL's path even while activation is pending.
+                for (path, bytes) in &old_files {
+                    assert!(
+                        fs::read(path).unwrap() == *bytes,
+                        "active asset changed during prepare: {path}"
+                    );
+                }
+                // A regular file cannot be the parent of a prefs file.
+                snapshots.prepare_view(pack, |snapshot| {
+                    prefs::save_active_pack(
+                        &prefs_path.join("blocked.json"),
+                        Some(&snapshot.manifest.id),
+                    )
+                    .map_err(|_| "Không lưu được gói đã chọn")?;
+                    Ok(file_view(snapshot))
+                })
+            },
+        )
+        .unwrap();
+        let notice = publish_switch(true, result, |_| panic!("emitted a failed switch"));
+        assert_eq!(notice, "Không nhập được gói: Không lưu được gói đã chọn");
+        for (path, bytes) in old_files {
+            assert!(
+                fs::read(path).unwrap() == bytes,
+                "active asset changed: {path}"
+            );
+        }
+        assert_eq!(
+            prefs::load(&prefs_path).unwrap().active_pack.as_deref(),
+            Some("demo-pack")
+        );
+        assert_eq!(list_packs(characters.path())[0].version, "1.0.0");
+        assert_eq!(
+            fs::read(characters.path().join("demo-pack/poses/idle.png")).unwrap(),
+            original
+        );
+        assert_eq!(fs::read_dir(characters.path()).unwrap().count(), 2); // Pack and lock only.
+        assert_eq!(fs::read_dir(&snapshots.0).unwrap().count(), 1); // Only the published snapshot.
+    }
+
+    #[test]
+    fn successful_reimport_keeps_each_views_own_assets_until_exit() {
+        use u2ac_event_protocol::presentation::PresentationState::Idle;
+
+        let source = import_source();
+        let runtime = TestDir::new();
+        let characters = runtime.path().join("characters");
+        let snapshots = PackSnapshots::new(runtime.path()).unwrap();
+        let load = || {
+            install_selected_folder(
+                Some(source.path().to_path_buf().into()),
+                Some(&characters),
+                |pack| snapshots.prepare_view(pack, |snapshot| Ok(file_view(snapshot))),
+            )
+            .unwrap()
+            .unwrap()
+        };
+        let first = load();
+        let idle = source.path().join("poses/idle.png");
+        let original = fs::read(&idle).unwrap();
+        let replacement = fs::read(source.path().join("poses/coding.png")).unwrap();
+        fs::write(idle, &replacement).unwrap();
+        let second = load();
+        let asset_path = |view: &PackView| {
+            PathBuf::from(view.states[&Idle].asset_url.split_once('?').unwrap().0)
+        };
+        assert_eq!(fs::read(asset_path(&first)).unwrap(), original);
+        assert_eq!(fs::read(asset_path(&second)).unwrap(), replacement);
+        let third = load();
+        assert!(
+            !asset_path(&first).exists(),
+            "only the current and outgoing snapshots are kept"
+        );
+        assert!(asset_path(&second).exists() && asset_path(&third).exists());
+        snapshots.cleanup();
+        assert!(!asset_path(&second).exists());
+        assert!(characters.join("demo-pack/poses/idle.png").is_file());
+    }
+
+    #[test]
+    fn repeated_switches_keep_bounded_snapshots_and_failures_keep_active() {
+        let source = import_source();
+        let runtime = TestDir::new();
+        let snapshots = PackSnapshots::new(runtime.path()).unwrap();
+        let pack = validate_dir(source.path()).unwrap();
+        for _ in 0..20 {
+            snapshots
+                .prepare_view(&pack, |snapshot| Ok(file_view(snapshot)))
+                .unwrap();
+        }
+        let failed = snapshots.prepare_view(&pack, |_| Err(ASSET_ERROR));
+        assert!(failed.is_err());
+        assert_eq!(fs::read_dir(&snapshots.0).unwrap().count(), KEEP_SNAPSHOTS);
+    }
+
+    #[test]
+    fn startup_reclaims_snapshots_of_dead_sessions_only() {
+        let runtime = TestDir::new();
+        let dead = runtime.path().join(".pack-views-999999999-old");
+        let legacy = runtime.path().join(".pack-views-no-pid");
+        let live = runtime
+            .path()
+            .join(format!(".pack-views-{}-mine", std::process::id()));
+        for dir in [&dead, &legacy, &live] {
+            fs::create_dir_all(dir.join("x")).unwrap();
+        }
+        let snapshots = PackSnapshots::new(runtime.path()).unwrap();
+        assert!(!dead.exists() && !legacy.exists());
+        assert!(live.exists() && snapshots.0.exists());
     }
 }

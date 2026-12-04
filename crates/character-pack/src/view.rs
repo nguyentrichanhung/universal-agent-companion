@@ -16,14 +16,14 @@ pub fn default_parent(s: S) -> Option<S> {
         _ => Some(S::Idle),
     }
 }
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct ResolvedState {
     pub asset_url: String,
     pub animation: String,
     pub duration_ms: Option<u32>,
     pub from_state: S,
 }
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct PackView {
     pub schema_version: String,
     pub id: String,

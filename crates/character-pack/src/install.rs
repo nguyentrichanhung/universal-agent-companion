@@ -1,6 +1,6 @@
 use crate::{
     manifest::{load_manifest, PackManifest},
-    validate_dir, PackError, MAX_FILE_BYTES,
+    validate_dir, PackError, ValidPack, MAX_FILE_BYTES,
 };
 use std::{
     collections::BTreeSet,
@@ -52,6 +52,16 @@ fn installable_id(id: &str) -> bool {
 }
 
 pub fn install_pack(source: &Path, characters: &Path) -> Result<PackEntry, Vec<PackError>> {
+    install_pack_then(source, characters, |_, entry| Ok(entry))
+}
+
+/// Prepare activation at the final path while holding the import lock. If it fails,
+/// restore the prior directory before returning; only publish the new view on success.
+pub fn install_pack_then<T>(
+    source: &Path,
+    characters: &Path,
+    prepare: impl FnOnce(&Path, PackEntry) -> Result<T, Vec<PackError>>,
+) -> Result<T, Vec<PackError>> {
     let _lock = fs::create_dir_all(characters)
         .and_then(|()| lock_import(characters))
         .map_err(|e| {
@@ -89,18 +99,34 @@ pub fn install_pack(source: &Path, characters: &Path) -> Result<PackEntry, Vec<P
         let pack = validate_dir(&staging)?;
         let target = characters.join(&pack.manifest.id);
         let backup = characters.join(format!(".old-{nonce}"));
-        promote(&staging, &target, &backup)?;
-        Ok(pack.manifest.into())
+        let had_old = promote(&staging, &target, &backup)?;
+        match prepare(&target, pack.manifest.into()) {
+            Ok(value) => {
+                if had_old {
+                    discard_backup(&backup, &staging);
+                }
+                Ok(value)
+            }
+            Err(mut errors) => {
+                // Move the rejected pack out of the way before restoring the old one.
+                if fs::rename(&target, &staging).is_err()
+                    || (had_old && fs::rename(&backup, &target).is_err())
+                {
+                    errors.extend(file_error(&target, "không hoàn tác được lần nhập gói"));
+                }
+                Err(errors)
+            }
+        }
     })()
     .map_err(|mut errors: Vec<PackError>| {
-        if fs::remove_dir_all(&staging).is_err() {
+        if remove_entry(&staging).is_err_and(|e| e.kind() != io::ErrorKind::NotFound) {
             errors.extend(file_error(&staging, "không xoá được gói tạm"));
         }
         errors
     })
 }
 
-fn promote(staging: &Path, target: &Path, backup: &Path) -> Result<(), Vec<PackError>> {
+fn promote(staging: &Path, target: &Path, backup: &Path) -> Result<bool, Vec<PackError>> {
     let had_old = match fs::symlink_metadata(target) {
         Ok(_) => {
             fs::rename(target, backup)
@@ -117,10 +143,7 @@ fn promote(staging: &Path, target: &Path, backup: &Path) -> Result<(), Vec<PackE
         }
         return Err(errors);
     }
-    if had_old {
-        discard_backup(backup, staging);
-    }
-    Ok(())
+    Ok(had_old)
 }
 
 pub fn list_packs(characters: &Path) -> Vec<PackEntry> {
@@ -295,6 +318,21 @@ fn read_manifest(source: &Source) -> Result<(PackManifest, String), PackError> {
     }
     let manifest = load_manifest(&json).map_err(PackError::Manifest)?;
     Ok((manifest, json))
+}
+
+/// Copy only the validated pack's referenced files into an empty, private directory.
+/// Validate the copy so a source edit cannot leave a broken snapshot ready to use.
+pub fn copy_pack_snapshot(pack: &ValidPack, destination: &Path) -> io::Result<ValidPack> {
+    let source = Source::open(&pack.dir)?;
+    for path in &pack.files {
+        let asset = path.strip_prefix(&pack.dir).map_err(io::Error::other)?;
+        copy_asset(&source, asset, destination)?;
+    }
+    fs::write(
+        destination.join("manifest.json"),
+        serde_json::to_vec(&pack.manifest).map_err(io::Error::other)?,
+    )?;
+    validate_dir(destination).map_err(|_| io::ErrorKind::InvalidData.into())
 }
 
 fn copy_asset(source: &Source, asset: &Path, staging: &Path) -> io::Result<()> {
