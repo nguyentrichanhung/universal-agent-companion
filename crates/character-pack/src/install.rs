@@ -1,6 +1,6 @@
 use crate::{
     manifest::{load_manifest, PackManifest},
-    validate_dir, PackError, MAX_FILE_BYTES,
+    validate_dir, PackError, ValidPack, MAX_FILE_BYTES,
 };
 use std::{
     collections::BTreeSet,
@@ -318,6 +318,21 @@ fn read_manifest(source: &Source) -> Result<(PackManifest, String), PackError> {
     }
     let manifest = load_manifest(&json).map_err(PackError::Manifest)?;
     Ok((manifest, json))
+}
+
+/// Copy only the validated pack's referenced files into an empty, private directory.
+/// Validate the copy so a source edit cannot leave a broken snapshot ready to use.
+pub fn copy_pack_snapshot(pack: &ValidPack, destination: &Path) -> io::Result<ValidPack> {
+    let source = Source::open(&pack.dir)?;
+    for path in &pack.files {
+        let asset = path.strip_prefix(&pack.dir).map_err(io::Error::other)?;
+        copy_asset(&source, asset, destination)?;
+    }
+    fs::write(
+        destination.join("manifest.json"),
+        serde_json::to_vec(&pack.manifest).map_err(io::Error::other)?,
+    )?;
+    validate_dir(destination).map_err(|_| io::ErrorKind::InvalidData.into())
 }
 
 fn copy_asset(source: &Source, asset: &Path, staging: &Path) -> io::Result<()> {

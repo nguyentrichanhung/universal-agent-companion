@@ -1,11 +1,54 @@
-use std::path::Path;
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+};
 use tauri_plugin_dialog::FilePath;
 use u2ac_character_pack::{
-    install::install_pack_then, list_packs, validate_dir, PackEntry, PackError, PackView,
-    ValidPack, BUNDLED_ID,
+    install::{copy_pack_snapshot, install_pack_then},
+    list_packs, validate_dir, PackEntry, PackError, PackView, ValidPack, BUNDLED_ID,
 };
 
 pub use u2ac_character_pack::pack_view;
+
+pub const ASSET_ERROR: &str = "Không mở được ảnh của gói nhân vật";
+
+pub struct PackSnapshots(PathBuf);
+
+impl PackSnapshots {
+    pub fn new(data_dir: &Path) -> io::Result<Self> {
+        fs::create_dir_all(data_dir)?;
+        let dir = data_dir.join(format!(".pack-views-{}", uuid::Uuid::new_v4()));
+        let mut builder = fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        builder.create(&dir)?;
+        Ok(Self(dir))
+    }
+
+    pub fn prepare_view(
+        &self,
+        pack: &ValidPack,
+        prepare: impl FnOnce(&ValidPack) -> Result<PackView, &'static str>,
+    ) -> Result<PackView, &'static str> {
+        let dir = self.0.join(uuid::Uuid::new_v4().to_string());
+        fs::create_dir(&dir).map_err(|_| ASSET_ERROR)?;
+        let result = copy_pack_snapshot(pack, &dir)
+            .map_err(|_| ASSET_ERROR)
+            .and_then(|snapshot| prepare(&snapshot));
+        if result.is_err() {
+            let _ = fs::remove_dir_all(dir);
+        }
+        // Keep published snapshots until exit: a WebView may still be reading an old URL.
+        result
+    }
+
+    pub fn cleanup(&self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
 
 /// Returns the warnings alone if no candidate validates, including the bundled pack.
 pub fn select_pack(
@@ -159,7 +202,6 @@ pub fn menu_entries(characters: Option<&Path>, bundled: &Path) -> Vec<PackEntry>
 mod tests {
     use super::*;
     use crate::test_dir::TestDir;
-    use std::fs;
     use u2ac_character_pack::{install_pack, recover};
 
     #[test]
@@ -255,7 +297,13 @@ mod tests {
         let prefs_path = config.path().join("prefs.json");
         install_pack(source.path(), characters.path()).unwrap();
         prefs::save_active_pack(&prefs_path, Some("demo-pack")).unwrap();
-        let active = file_view(&switch_target(characters.path(), "demo-pack").unwrap());
+        let snapshots = PackSnapshots::new(config.path()).unwrap();
+        let active = snapshots
+            .prepare_view(
+                &switch_target(characters.path(), "demo-pack").unwrap(),
+                |snapshot| Ok(file_view(snapshot)),
+            )
+            .unwrap();
         let old_files: Vec<_> = active
             .states
             .values()
@@ -267,7 +315,8 @@ mod tests {
 
         let idle = source.path().join("poses/idle.png");
         let replacement = fs::read(source.path().join("poses/coding.png")).unwrap();
-        assert_ne!(fs::read(&idle).unwrap(), replacement);
+        let original = fs::read(&idle).unwrap();
+        assert_ne!(original, replacement);
         fs::write(&idle, &replacement).unwrap();
         let manifest_path = source.path().join("manifest.json");
         let mut manifest = validate_dir(source.path()).unwrap().manifest;
@@ -287,10 +336,22 @@ mod tests {
                     fs::read(pack.dir.join("poses/idle.png")).unwrap(),
                     replacement
                 );
+                // The asset protocol opens the URL's path even while activation is pending.
+                for (path, bytes) in &old_files {
+                    assert!(
+                        fs::read(path).unwrap() == *bytes,
+                        "active asset changed during prepare: {path}"
+                    );
+                }
                 // A regular file cannot be the parent of a prefs file.
-                prefs::save_active_pack(&prefs_path.join("blocked.json"), Some(&pack.manifest.id))
+                snapshots.prepare_view(pack, |snapshot| {
+                    prefs::save_active_pack(
+                        &prefs_path.join("blocked.json"),
+                        Some(&snapshot.manifest.id),
+                    )
                     .map_err(|_| "Không lưu được gói đã chọn")?;
-                Ok(file_view(pack))
+                    Ok(file_view(snapshot))
+                })
             },
         )
         .unwrap();
@@ -307,6 +368,45 @@ mod tests {
             Some("demo-pack")
         );
         assert_eq!(list_packs(characters.path())[0].version, "1.0.0");
+        assert_eq!(
+            fs::read(characters.path().join("demo-pack/poses/idle.png")).unwrap(),
+            original
+        );
         assert_eq!(fs::read_dir(characters.path()).unwrap().count(), 2); // Pack and lock only.
+        assert_eq!(fs::read_dir(&snapshots.0).unwrap().count(), 1); // Only the published snapshot.
+    }
+
+    #[test]
+    fn successful_reimport_keeps_each_views_own_assets_until_exit() {
+        use u2ac_event_protocol::presentation::PresentationState::Idle;
+
+        let source = import_source();
+        let runtime = TestDir::new();
+        let characters = runtime.path().join("characters");
+        let snapshots = PackSnapshots::new(runtime.path()).unwrap();
+        let load = || {
+            install_selected_folder(
+                Some(source.path().to_path_buf().into()),
+                Some(&characters),
+                |pack| snapshots.prepare_view(pack, |snapshot| Ok(file_view(snapshot))),
+            )
+            .unwrap()
+            .unwrap()
+        };
+        let first = load();
+        let idle = source.path().join("poses/idle.png");
+        let original = fs::read(&idle).unwrap();
+        let replacement = fs::read(source.path().join("poses/coding.png")).unwrap();
+        fs::write(idle, &replacement).unwrap();
+        let second = load();
+        let asset_path = |view: &PackView| {
+            PathBuf::from(view.states[&Idle].asset_url.split_once('?').unwrap().0)
+        };
+        assert_eq!(fs::read(asset_path(&first)).unwrap(), original);
+        assert_eq!(fs::read(asset_path(&second)).unwrap(), replacement);
+        snapshots.cleanup();
+        assert!(!asset_path(&first).exists());
+        assert!(!asset_path(&second).exists());
+        assert!(characters.join("demo-pack/poses/idle.png").is_file());
     }
 }

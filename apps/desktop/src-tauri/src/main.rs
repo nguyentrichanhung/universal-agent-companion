@@ -21,7 +21,7 @@ use u2ac_character_pack::{recover, PackEntry, PackView, ValidPack, BUNDLED_ID};
 use u2ac_companion_core::{Source, UiSnapshot};
 use u2ac_desktop::{
     ingress::{self, ControlMsg, EventInbox},
-    packs,
+    packs::{self, PackSnapshots, ASSET_ERROR},
     prefs::{self, Prefs},
     runtime::Runtime,
 };
@@ -41,6 +41,7 @@ struct Shell {
     inbox: EventInbox,
     presentation: Mutex<(Runtime, UiSnapshot)>,
     pack: Mutex<PackOutput>,
+    pack_snapshots: Option<PackSnapshots>,
     character_tray: CharacterTray,
     status: MenuItem<tauri::Wry>,
     settings: Mutex<Settings>,
@@ -326,6 +327,7 @@ fn load_pack(
     prefs: &Prefs,
     data_dir: Option<&Path>,
     bundled: &Path,
+    snapshots: Option<&PackSnapshots>,
     mut warnings: Vec<String>,
 ) -> PackOutput {
     let env_dir = env::var_os("U2AC_PACK_DIR").map(PathBuf::from);
@@ -344,7 +346,10 @@ fn load_pack(
     // select_pack tries the override first and always warns if it rejects it.
     let override_selected = env_dir.is_some() && pack_warnings.is_empty();
     warnings.extend(pack_warnings);
-    match load_pack_view(window, &pack) {
+    let view = snapshots.ok_or(ASSET_ERROR).and_then(|snapshots| {
+        snapshots.prepare_view(&pack, |snapshot| register_snapshot_view(window, snapshot))
+    });
+    match view {
         Ok(mut view) => {
             view.warnings = warnings;
             let is_bundled = bundled.canonicalize().is_ok_and(|path| path == pack.dir);
@@ -375,8 +380,10 @@ fn load_pack(
     }
 }
 
-fn load_pack_view(window: &WebviewWindow, pack: &ValidPack) -> Result<PackView, &'static str> {
-    const ASSET_ERROR: &str = "Không mở được ảnh của gói nhân vật";
+fn register_snapshot_view(
+    window: &WebviewWindow,
+    pack: &ValidPack,
+) -> Result<PackView, &'static str> {
     let version = PACK_VERSION.fetch_add(1, Ordering::Relaxed);
     let urls = pack
         .files
@@ -430,14 +437,18 @@ fn run_pack_action(app: AppHandle, action: PackAction) {
             let window = app
                 .get_webview_window("main")
                 .ok_or("Không có cửa sổ nhân vật")?;
-            let view = load_pack_view(&window, pack).inspect_err(|_| {
-                invalid_view = Some(pack.manifest.id.clone());
-            })?;
-            let path = shell.settings.lock().unwrap().path.clone();
-            let active = (view.id != BUNDLED_ID).then_some(view.id.as_str());
-            const SAVE_ERROR: &str = "Không lưu được gói đã chọn";
-            prefs::save_active_pack(&path.ok_or(SAVE_ERROR)?, active).map_err(|_| SAVE_ERROR)?;
-            Ok(view)
+            let snapshots = shell.pack_snapshots.as_ref().ok_or(ASSET_ERROR)?;
+            snapshots.prepare_view(pack, |snapshot| {
+                let view = register_snapshot_view(&window, snapshot).inspect_err(|_| {
+                    invalid_view = Some(pack.manifest.id.clone());
+                })?;
+                let path = shell.settings.lock().unwrap().path.clone();
+                let active = (view.id != BUNDLED_ID).then_some(view.id.as_str());
+                const SAVE_ERROR: &str = "Không lưu được gói đã chọn";
+                prefs::save_active_pack(&path.ok_or(SAVE_ERROR)?, active)
+                    .map_err(|_| SAVE_ERROR)?;
+                Ok(view)
+            })
         };
         let Some(result) = (match action {
             PackAction::Import(selected) => {
@@ -568,7 +579,17 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
         (Some(x), Some(y)) => main.set_position(PhysicalPosition::new(x, y))?,
         _ => main.center()?,
     }
-    let pack = load_pack(&main, prefs, data_dir.as_deref(), &bundled, warnings);
+    let pack_snapshots = data_dir
+        .as_deref()
+        .and_then(|dir| PackSnapshots::new(dir).ok());
+    let pack = load_pack(
+        &main,
+        prefs,
+        data_dir.as_deref(),
+        &bundled,
+        pack_snapshots.as_ref(),
+        warnings,
+    );
     let mut runtime = Runtime::new(0);
     let initial = runtime.tick(0).expect("first snapshot");
     log_snapshot(&initial);
@@ -618,6 +639,7 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
         inbox: inbox.clone(),
         presentation: Mutex::new((runtime, initial)),
         pack: Mutex::new(pack),
+        pack_snapshots,
         character_tray,
         status,
         settings: Mutex::new(settings),
@@ -759,7 +781,15 @@ fn main() -> tauri::Result<()> {
             }
         })
         .setup(setup)
-        .run(tauri::generate_context!())
+        .build(tauri::generate_context!())?
+        .run(|app, event| {
+            if let tauri::RunEvent::Exit = event {
+                if let Some(snapshots) = &app.state::<Shell>().pack_snapshots {
+                    snapshots.cleanup();
+                }
+            }
+        });
+    Ok(())
 }
 
 #[cfg(test)]
