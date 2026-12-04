@@ -478,7 +478,7 @@ fn pack_menu_event(app: &AppHandle, id: &str) {
         return;
     }
     // `busy` rejects overlapping actions. The import row is never disabled on its own:
-    // GNOME's tray menu does not pick up re-enabling a row the rebuild did not recreate.
+    // On GNOME AppIndicator the import row can stay grey after it is re-enabled.
     let _ = tray.menu.set_enabled(false);
     if id == IMPORT_PACK {
         let handle = app.clone();
