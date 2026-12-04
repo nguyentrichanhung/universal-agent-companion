@@ -177,12 +177,24 @@ pub fn recover(characters: &Path) -> io::Result<()> {
     recover_locked(&characters)
 }
 
+/// Resolve an installed pack's directory without creating the store.
+pub fn installed_pack_dir(characters: &Path, id: &str) -> io::Result<PathBuf> {
+    if !installable_id(id) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, INVALID_ID));
+    }
+    store_path(characters, false).map(|path| path.join(id))
+}
+
 fn open_store(characters: &Path) -> io::Result<PathBuf> {
+    store_path(characters, true)
+}
+
+fn store_path(characters: &Path, create: bool) -> io::Result<PathBuf> {
     // Inspect the final component itself, even with trailing slashes or `/.`.
     // Ancestors may be aliases (e.g. macOS /var -> /private/var).
     let path: PathBuf = characters.components().collect();
     let metadata = fs::symlink_metadata(&path).or_else(|e| {
-        if e.kind() != io::ErrorKind::NotFound {
+        if !create || e.kind() != io::ErrorKind::NotFound {
             return Err(e);
         }
         if let Some(parent) = path.parent() {

@@ -102,12 +102,14 @@ impl CharacterTray {
         let items = entries
             .iter()
             .map(|entry| {
+                let row = format!("{PACK_ITEM_PREFIX}{}", entry.id);
+                let checked = pack_row_checked(&row, selected);
                 CheckMenuItem::with_id(
                     app,
-                    format!("{PACK_ITEM_PREFIX}{}", entry.id),
+                    row,
                     tray_label(&entry.name),
                     true,
-                    selected == Some(entry.id.as_str()),
+                    checked,
                     None::<&str>,
                 )
             })
@@ -120,6 +122,21 @@ impl CharacterTray {
             self.menu.append(&item)?;
         }
         self.menu.append_items(&[&separator, &self.import])
+    }
+
+    fn restore_checks(&self, selected: Option<&str>, invalid: Option<&str>) {
+        let Ok(items) = self.menu.items() else {
+            return;
+        };
+        for item in items {
+            if let Some(check) = item.as_check_menuitem() {
+                let row = check.id().as_ref();
+                let _ = check.set_checked(pack_row_checked(row, selected));
+                if pack_row_checked(row, invalid) {
+                    let _ = self.menu.remove(&item);
+                }
+            }
+        }
     }
 
     fn end_action(&self) {
@@ -455,6 +472,7 @@ fn pack_menu_event(app: &AppHandle, id: &str) {
     let shell = app.state::<Shell>();
     let tray = &shell.character_tray;
     if tray.busy.swap(true, Ordering::Relaxed) {
+        tray.restore_checks(shell.pack.lock().unwrap().selected_id(), None);
         return;
     }
     let _ = tray.import.set_enabled(false);
@@ -475,6 +493,7 @@ fn execute_pack_action(
     bundled: &Path,
     snapshots_available: bool,
     mut prepare: impl FnMut(&ValidPack) -> Result<PackView, &'static str>,
+    invalid_target: &mut Option<String>,
 ) -> Option<Result<PackView, Vec<String>>> {
     if matches!(&action, PackAction::Import(None)) {
         return None;
@@ -494,7 +513,11 @@ fn execute_pack_action(
                     .ok_or_else(|| vec![PACK_DIR_ERROR.into()])
                     .and_then(|dir| packs::switch_target(dir, &id))
             };
-            Some(candidate.and_then(|pack| prepare(&pack).map_err(|reason| vec![reason.into()])))
+            Some(
+                candidate
+                    .inspect_err(|_| *invalid_target = Some(id))
+                    .and_then(|pack| prepare(&pack).map_err(|reason| vec![reason.into()])),
+            )
         }
     }
 }
@@ -523,36 +546,38 @@ fn run_pack_action(app: AppHandle, action: PackAction) {
                 Ok(view)
             })
         };
+        let mut invalid_target = None;
         let Some(result) = execute_pack_action(
             action,
             characters,
             &tray.bundled,
             shell.pack_snapshots.is_some(),
             prepare,
+            &mut invalid_target,
         ) else {
             let handle = app.clone();
-            let _ =
-                app.run_on_main_thread(move || handle.state::<Shell>().character_tray.end_action());
-            return;
-        };
-        if shell.pack_snapshots.is_none() {
-            let handle = app.clone();
             let _ = app.run_on_main_thread(move || {
-                let tray = &handle.state::<Shell>().character_tray;
-                *tray.notice.lock().unwrap() =
-                    Some(packs::publish_switch(imported, result, |_| {}));
+                let shell = handle.state::<Shell>();
+                let tray = &shell.character_tray;
+                tray.restore_checks(shell.pack.lock().unwrap().selected_id(), None);
                 tray.end_action();
-                refresh_status(&handle);
             });
             return;
-        }
-        let mut entries = packs::menu_entries(characters, &tray.bundled);
-        if !imported {
-            entries.retain(|entry| Some(&entry.id) != invalid_view.as_ref());
-        }
+        };
+        let entries = result
+            .is_ok()
+            .then(|| packs::menu_entries(characters, &tray.bundled));
+        let invalid = invalid_target.or(invalid_view.filter(|_| !imported));
         let handle = app.clone();
-        let _ =
-            app.run_on_main_thread(move || finish_pack_action(&handle, imported, result, &entries));
+        let _ = app.run_on_main_thread(move || {
+            finish_pack_action(
+                &handle,
+                imported,
+                result,
+                entries.as_deref(),
+                invalid.as_deref(),
+            );
+        });
     });
 }
 
@@ -560,7 +585,8 @@ fn finish_pack_action(
     app: &AppHandle,
     imported: bool,
     result: Result<PackView, Vec<String>>,
-    entries: &[PackEntry],
+    entries: Option<&[PackEntry]>,
+    invalid: Option<&str>,
 ) {
     let shell = app.state::<Shell>();
     let tray = &shell.character_tray;
@@ -576,12 +602,23 @@ fn finish_pack_action(
     });
     *tray.notice.lock().unwrap() = Some(notice);
     let pack = shell.pack.lock().unwrap();
-    if tray.rebuild(app, entries, pack.selected_id()).is_err() {
-        eprintln!("Không cập nhật được menu Nhân vật");
+    if let Some(entries) = entries {
+        if tray.rebuild(app, entries, pack.selected_id()).is_err() {
+            eprintln!("Không cập nhật được menu Nhân vật");
+            tray.restore_checks(pack.selected_id(), None);
+        }
+    } else {
+        // Native rows toggle before the event; a refused action keeps the previous selection.
+        tray.restore_checks(pack.selected_id(), invalid);
     }
     drop(pack);
     tray.end_action();
     refresh_status(app);
+}
+
+fn pack_row_checked(row: &str, selected: Option<&str>) -> bool {
+    row.strip_prefix(PACK_ITEM_PREFIX)
+        .is_some_and(|id| Some(id) == selected)
 }
 
 fn tray_label(text: &str) -> String {
@@ -938,12 +975,14 @@ mod tests {
         .unwrap();
         u2ac_character_pack::validate_dir(&source).unwrap();
         let prepare = |_: &super::ValidPack| panic!("must not prepare without snapshots");
+        let mut invalid_target = None;
         assert!(execute_pack_action(
             PackAction::Import(None),
             Some(&store),
             &bundled,
             false,
-            prepare
+            prepare,
+            &mut invalid_target,
         )
         .is_none());
         let imported = execute_pack_action(
@@ -952,6 +991,7 @@ mod tests {
             &bundled,
             false,
             prepare,
+            &mut invalid_target,
         )
         .unwrap();
         assert_eq!(imported.unwrap_err(), vec![ASSET_ERROR]);
@@ -965,10 +1005,21 @@ mod tests {
             &bundled,
             false,
             prepare,
+            &mut invalid_target,
         )
         .unwrap();
         assert_eq!(selected.unwrap_err(), vec![ASSET_ERROR]);
         assert!(!store.exists());
+        assert_eq!(invalid_target, None);
+    }
+
+    #[test]
+    fn refused_switch_checks_only_the_actual_selection() {
+        let rows = ["pack:test-pack", "pack:rose-chibi", "import-pack"];
+        let checked = |selected| rows.map(|row| super::pack_row_checked(row, selected));
+        assert_eq!(checked(Some("test-pack")), [true, false, false]);
+        assert_eq!(checked(Some("rose-chibi")), [false, true, false]);
+        assert_eq!(checked(None), [false, false, false]);
     }
 
     #[test]

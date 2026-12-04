@@ -5,7 +5,7 @@ use std::{
 use tauri_plugin_dialog::FilePath;
 use u2ac_character_pack::{
     install::{copy_pack_snapshot, install_pack_then},
-    list_packs, validate_dir, PackEntry, PackError, PackView, ValidPack, BUNDLED_ID,
+    installed_pack_dir, list_packs, validate_dir, PackEntry, PackError, PackView, ValidPack,
 };
 
 pub use u2ac_character_pack::pack_view;
@@ -134,16 +134,13 @@ pub fn select_pack(
         }
     }
     if let Some(id) = active {
-        if valid_id(id) {
-            if let Some(pack) = candidate(
-                &data_dir.join("characters").join(id),
-                "Gói nhân vật đã chọn",
-                &mut warnings,
-            ) {
-                return Ok((pack, warnings));
-            }
-        } else {
-            warnings.push("Tên gói nhân vật đã chọn không hợp lệ".into());
+        match installed_pack(&data_dir.join("characters"), id, usize::MAX) {
+            Ok(pack) => return Ok((pack, warnings)),
+            Err(reasons) => warnings.extend(
+                reasons
+                    .into_iter()
+                    .map(|reason| format!("Gói nhân vật đã chọn: {reason}")),
+            ),
         }
     }
     match candidate(bundled, "Gói nhân vật đi kèm", &mut warnings) {
@@ -164,13 +161,6 @@ fn candidate(dir: &Path, label: &str, warnings: &mut Vec<String>) -> Option<Vali
             None
         }
     }
-}
-
-fn valid_id(id: &str) -> bool {
-    (1..=64).contains(&id.len())
-        && id
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
 pub fn user_reasons(errors: &[PackError], max: usize) -> Vec<String> {
@@ -197,20 +187,18 @@ pub fn revalidate(path: &Path) -> Result<ValidPack, Vec<String>> {
 }
 
 pub fn switch_target(characters: &Path, id: &str) -> Result<ValidPack, Vec<String>> {
-    if !valid_id(id) || id == BUNDLED_ID {
-        return Err(vec!["Tên gói nhân vật không hợp lệ".into()]);
-    }
-    installed_pack(&characters.join(id), id).map_err(|errors| user_reasons(&errors, 3))
+    installed_pack(characters, id, 3)
 }
 
-fn installed_pack(dir: &Path, id: &str) -> Result<ValidPack, Vec<PackError>> {
-    let pack = validate_dir(dir)?;
-    if pack.manifest.id != id {
-        return Err(vec![PackError::File(
-            dir.into(),
-            "Tên gói không khớp với thư mục đã cài".into(),
-        )]);
-    }
+fn installed_pack(
+    characters: &Path,
+    id: &str,
+    max_reasons: usize,
+) -> Result<ValidPack, Vec<String>> {
+    let dir = installed_pack_dir(characters, id).map_err(|error| vec![error.to_string()])?;
+    let mut pack = validate_dir(&dir).map_err(|errors| user_reasons(&errors, max_reasons))?;
+    // Legacy installs may have a different manifest ID; prefs and tray rows identify the directory.
+    pack.manifest.id = id.to_owned();
     Ok(pack)
 }
 
@@ -226,7 +214,13 @@ pub fn install_selected_folder(
             .into_path()
             .map_err(|_| vec!["Không mở được thư mục đã chọn".into()])?;
         install_pack_then(&source, characters, |dir, entry| {
-            let pack = installed_pack(dir, &entry.id)?;
+            let pack = validate_dir(dir)?;
+            if pack.manifest.id != entry.id {
+                return Err(vec![PackError::File(
+                    dir.into(),
+                    "Tên gói không khớp với thư mục đã cài".into(),
+                )]);
+            }
             prepare(&pack).map_err(|reason| vec![PackError::File(dir.into(), reason.into())])
         })
         .map_err(|errors| user_reasons(&errors, 3))
