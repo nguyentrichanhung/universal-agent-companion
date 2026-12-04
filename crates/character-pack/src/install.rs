@@ -1,0 +1,379 @@
+use crate::{
+    manifest::{load_manifest, PackManifest},
+    validate_dir, PackError, MAX_FILE_BYTES,
+};
+use std::{
+    collections::BTreeSet,
+    fs::{self, File, TryLockError},
+    io::{self, Read},
+    path::{Component, Path, PathBuf},
+};
+use uuid::Uuid;
+
+pub const BUNDLED_ID: &str = "test-pack";
+const LOCK: &str = ".import.lock";
+const BUSY: &str = "đang có một lần nhập gói khác";
+const INVALID_ID: &str = "tên gói không hợp lệ hoặc trùng gói đi kèm";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PackEntry {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+}
+
+impl From<PackManifest> for PackEntry {
+    fn from(manifest: PackManifest) -> Self {
+        Self {
+            id: manifest.id,
+            name: manifest.name,
+            version: manifest.version,
+        }
+    }
+}
+
+fn installable_id(id: &str) -> bool {
+    (1..=64).contains(&id.len())
+        && id != BUNDLED_ID
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+pub fn install_pack(source: &Path, characters: &Path) -> Result<PackEntry, Vec<PackError>> {
+    let _lock = fs::create_dir_all(characters)
+        .and_then(|()| lock_import(characters))
+        .map_err(|e| {
+            if e.kind() == io::ErrorKind::WouldBlock {
+                vec![PackError::Manifest(BUSY.into())]
+            } else {
+                file_error(characters, "không mở được khoá nhập gói")
+            }
+        })?;
+    recover_locked(characters).map_err(|_| file_error(characters, "không khôi phục được gói"))?;
+
+    let source = Source::open(source)
+        .map_err(|_| file_error(source, "không mở được thư mục nguồn an toàn"))?;
+    let (manifest, json) = read_manifest(&source).map_err(|e| vec![e])?;
+    if !installable_id(&manifest.id) {
+        return Err(vec![PackError::Manifest(INVALID_ID.into())]);
+    }
+
+    let nonce = Uuid::new_v4();
+    let staging = characters.join(format!(".import-{nonce}"));
+    fs::create_dir(&staging).map_err(|_| file_error(&staging, "không tạo được thư mục tạm"))?;
+    (|| {
+        fs::write(staging.join("manifest.json"), json)
+            .map_err(|_| file_error(&staging, "không chép được manifest"))?;
+        let assets: BTreeSet<_> = manifest
+            .states
+            .values()
+            .map(|entry| Path::new(&entry.asset))
+            .collect();
+        for asset in assets {
+            copy_asset(&source, asset, &staging).map_err(|_| {
+                file_error(asset, "không chép được ảnh an toàn hoặc ảnh vượt quá 4 MiB")
+            })?;
+        }
+        let pack = validate_dir(&staging)?;
+        let target = characters.join(&pack.manifest.id);
+        let backup = characters.join(format!(".old-{nonce}"));
+        promote(&staging, &target, &backup)?;
+        Ok(pack.manifest.into())
+    })()
+    .map_err(|mut errors: Vec<PackError>| {
+        if fs::remove_dir_all(&staging).is_err() {
+            errors.extend(file_error(&staging, "không xoá được gói tạm"));
+        }
+        errors
+    })
+}
+
+fn promote(staging: &Path, target: &Path, backup: &Path) -> Result<(), Vec<PackError>> {
+    let had_old = match fs::symlink_metadata(target) {
+        Ok(_) => {
+            fs::rename(target, backup)
+                .map_err(|_| file_error(target, "không di chuyển được gói cũ"))?;
+            true
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => false,
+        Err(_) => return Err(file_error(target, "không kiểm tra được gói cũ")),
+    };
+    if fs::rename(staging, target).is_err() {
+        let mut errors = file_error(target, "không chuyển được gói mới vào chỗ");
+        if had_old && fs::rename(backup, target).is_err() {
+            errors.extend(file_error(backup, "không khôi phục được gói cũ"));
+        }
+        return Err(errors);
+    }
+    // Mark the old pack disposable before deleting it, so recovery never restores a
+    // partially deleted backup if cleanup is interrupted.
+    if had_old && fs::rename(backup, staging).is_ok() {
+        let _ = remove_entry(staging);
+    }
+    Ok(())
+}
+
+pub fn list_packs(characters: &Path) -> Vec<PackEntry> {
+    let Ok(entries) = fs::read_dir(characters) else {
+        return Vec::new();
+    };
+    let mut packs: Vec<_> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name();
+            let id = name.to_str()?;
+            if !installable_id(id) || !entry.file_type().ok()?.is_dir() {
+                return None;
+            }
+            let pack = validate_dir(&entry.path()).ok()?;
+            (pack.manifest.id == id).then(|| pack.manifest.into())
+        })
+        .collect();
+    packs.sort_by(|a: &PackEntry, b| a.name.cmp(&b.name).then_with(|| a.id.cmp(&b.id)));
+    packs
+}
+
+/// Discard staging and recover backups without interfering with a live import.
+pub fn recover(characters: &Path) -> io::Result<()> {
+    let _lock = match lock_import(characters) {
+        Ok(lock) => lock,
+        Err(e) if e.kind() == io::ErrorKind::NotFound && !characters.exists() => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    recover_locked(characters)
+}
+
+#[derive(Debug)]
+struct ImportLock(File);
+
+impl Drop for ImportLock {
+    fn drop(&mut self) {
+        // A concurrent fork can briefly keep the open description alive after close.
+        let _ = self.0.unlock();
+    }
+}
+
+fn lock_import(characters: &Path) -> io::Result<ImportLock> {
+    let lock = File::options()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(characters.join(LOCK))?;
+    lock.try_lock().map_err(|e| match e {
+        TryLockError::WouldBlock => io::Error::new(io::ErrorKind::WouldBlock, BUSY),
+        TryLockError::Error(e) => e,
+    })?;
+    Ok(ImportLock(lock))
+}
+
+fn recover_locked(characters: &Path) -> io::Result<()> {
+    let entries = fs::read_dir(characters)?.collect::<io::Result<Vec<_>>>()?;
+    for entry in entries {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        let path = entry.path();
+        if name.starts_with(".import-") {
+            remove_entry(&path)?;
+        } else if name.starts_with(".old-") && entry.file_type()?.is_dir() {
+            // Leave unrecognizable backups alone rather than guessing their destination.
+            let Ok(source) = Source::open(&path) else {
+                continue;
+            };
+            let Ok((manifest, _)) = read_manifest(&source) else {
+                continue;
+            };
+            if !installable_id(&manifest.id) {
+                continue;
+            }
+            let target = characters.join(&manifest.id);
+            match fs::symlink_metadata(&target) {
+                Ok(meta) if meta.is_dir() => {
+                    let trash = characters.join(format!(".import-{}", Uuid::new_v4()));
+                    fs::rename(path, &trash)?;
+                    remove_entry(&trash)?;
+                }
+                Ok(_) => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::AlreadyExists,
+                        "không khôi phục được gói: đích không phải thư mục",
+                    ))
+                }
+                Err(e) if e.kind() == io::ErrorKind::NotFound => fs::rename(path, target)?,
+                Err(e) => return Err(e),
+            }
+        }
+    }
+    Ok(())
+}
+
+fn remove_entry(path: &Path) -> io::Result<()> {
+    if fs::symlink_metadata(path)?.is_dir() {
+        fs::remove_dir_all(path)
+    } else {
+        fs::remove_file(path)
+    }
+}
+
+fn file_error(path: &Path, reason: &str) -> Vec<PackError> {
+    vec![PackError::File(path.into(), reason.into())]
+}
+
+fn read_manifest(source: &Source) -> Result<(PackManifest, String), PackError> {
+    let path = Path::new("manifest.json");
+    let read_error = |_| {
+        PackError::File(
+            path.into(),
+            "không đọc được manifest an toàn hoặc manifest vượt quá 4 MiB".into(),
+        )
+    };
+    let mut json = String::new();
+    let file = source.open_file(path).map_err(read_error)?;
+    if file
+        .take(MAX_FILE_BYTES + 1)
+        .read_to_string(&mut json)
+        .map_err(read_error)? as u64
+        > MAX_FILE_BYTES
+    {
+        return Err(read_error(unsafe_file()));
+    }
+    let manifest = load_manifest(&json).map_err(PackError::Manifest)?;
+    Ok((manifest, json))
+}
+
+fn copy_asset(source: &Source, asset: &Path, staging: &Path) -> io::Result<()> {
+    let file = source.open_file(asset)?;
+    let dest = staging.join(asset);
+    fs::create_dir_all(dest.parent().unwrap_or(staging))?;
+    let mut output = File::create(&dest)?;
+    if io::copy(&mut file.take(MAX_FILE_BYTES + 1), &mut output)? > MAX_FILE_BYTES {
+        return Err(unsafe_file());
+    }
+    Ok(())
+}
+
+struct Source {
+    #[cfg(unix)]
+    root: File,
+    #[cfg(not(unix))]
+    root: PathBuf,
+}
+
+impl Source {
+    fn open(path: &Path) -> io::Result<Self> {
+        #[cfg(unix)]
+        let root = {
+            use rustix::fs::{open, Mode, OFlags};
+            let path: PathBuf = path.components().collect();
+            File::from(open(
+                path,
+                OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+                Mode::empty(),
+            )?)
+        };
+        #[cfg(not(unix))]
+        let root = crate::validate::pack_root(path).map_err(|_| unsafe_file())?;
+        Ok(Self { root })
+    }
+
+    fn open_file(&self, path: &Path) -> io::Result<File> {
+        #[cfg(unix)]
+        let mut parent: Option<File> = None;
+        #[cfg(not(unix))]
+        let mut candidate = self.root.clone();
+        let mut components = path.components().peekable();
+        while let Some(component) = components.next() {
+            let Component::Normal(part) = component else {
+                return Err(unsafe_file());
+            };
+            if part.to_string_lossy().starts_with('.') {
+                return Err(unsafe_file());
+            }
+            let last = components.peek().is_none();
+            #[cfg(unix)]
+            let file = {
+                use rustix::fs::{openat, Mode, OFlags};
+                // Resolve every component relative to an open directory, not a checked path.
+                let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+                let flags = flags
+                    | if last {
+                        OFlags::NONBLOCK
+                    } else {
+                        OFlags::DIRECTORY
+                    };
+                let file = File::from(openat(
+                    parent.as_ref().unwrap_or(&self.root),
+                    part,
+                    flags,
+                    Mode::empty(),
+                )?);
+                if !last {
+                    parent = Some(file);
+                    continue;
+                }
+                file
+            };
+            #[cfg(not(unix))]
+            let file = {
+                candidate.push(part);
+                let meta = fs::symlink_metadata(&candidate)?;
+                if (!last && !meta.is_dir()) || (last && !meta.is_file()) {
+                    return Err(unsafe_file());
+                }
+                if !last {
+                    continue;
+                }
+                File::open(&candidate)?
+            };
+            let meta = file.metadata()?;
+            return if meta.is_file() && meta.len() <= MAX_FILE_BYTES {
+                Ok(file)
+            } else {
+                Err(unsafe_file())
+            };
+        }
+        Err(unsafe_file())
+    }
+}
+
+fn unsafe_file() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        "tệp không an toàn hoặc vượt quá 4 MiB",
+    )
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn import_lock_releases_even_with_a_duplicated_descriptor() {
+        let dir = std::env::temp_dir().join(format!("u2ac-lock-{}", Uuid::new_v4()));
+        fs::create_dir(&dir).unwrap();
+        let lock = lock_import(&dir).unwrap();
+        // Simulate the descriptor inherited by a child between fork and exec.
+        let inherited = lock.0.try_clone().unwrap();
+        drop(lock);
+        let next = lock_import(&dir);
+        drop(inherited);
+        fs::remove_dir_all(dir).unwrap();
+        assert!(next.is_ok(), "{next:?}");
+    }
+
+    #[test]
+    fn failed_promotion_restores_backup() {
+        let dir = std::env::temp_dir().join(format!("u2ac-rollback-{}", Uuid::new_v4()));
+        let target = dir.join("demo-pack");
+        let backup = dir.join(".old-test");
+        fs::create_dir_all(&target).unwrap();
+        fs::write(target.join("marker"), b"old pack").unwrap();
+        let result = promote(&dir.join("missing-staging"), &target, &backup);
+        let marker = fs::read(target.join("marker"));
+        let backup_exists = backup.exists();
+        fs::remove_dir_all(dir).unwrap();
+        assert!(result.is_err());
+        assert_eq!(marker.unwrap(), b"old pack");
+        assert!(!backup_exists);
+    }
+}

@@ -1,9 +1,26 @@
 use std::{path::Path, process::ExitCode};
-use u2ac_character_pack::{pack_view, validate_dir};
+use u2ac_character_pack::{install_pack, pack_view, validate_dir, PackError};
 fn main() -> ExitCode {
     let args: Vec<_> = std::env::args().collect();
+    if args.len() == 4 && args[1] == "install" {
+        return match install_pack(Path::new(&args[2]), Path::new(&args[3])) {
+            Ok(pack) => {
+                println!("Đã cài: {} {}", pack.name, pack.version);
+                ExitCode::SUCCESS
+            }
+            Err(errors) => {
+                for error in errors {
+                    match error {
+                        PackError::File(_, reason) => eprintln!("{reason}"),
+                        PackError::Manifest(reason) => eprintln!("Manifest không hợp lệ: {reason}"),
+                    }
+                }
+                ExitCode::FAILURE
+            }
+        };
+    }
     if args.len() != 3 || !["validate", "view"].contains(&args[1].as_str()) {
-        eprintln!("Cách dùng: u2ac-pack validate|view <thư mục>");
+        eprintln!("Cách dùng: u2ac-pack validate|view <thư mục>\n         u2ac-pack install <thư mục> <thư mục characters>");
         return ExitCode::FAILURE;
     }
     match validate_dir(Path::new(&args[2])) {
