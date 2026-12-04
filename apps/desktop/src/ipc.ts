@@ -5,22 +5,20 @@ import type { PackView } from '@u2ac/character-engine';
 export type PackOutput = PackView | { warnings: string[] };
 export interface Prefs { reduced_motion: boolean }
 
-export async function watchPrefs(apply: (prefs: Prefs) => void): Promise<void> {
+async function watchValue<T>(event: string, command: string, apply: (value: T) => void): Promise<void> {
   let received = false;
-  await listen<Prefs>('u2ac://prefs', ({ payload }) => {
+  await listen<T>(event, ({ payload }) => {
     received = true;
     apply(payload);
   });
-  const initial = await invoke<Prefs>('get_prefs');
+  const initial = await invoke<T>(command);
   if (!received) apply(initial);
 }
 
+export async function watchPrefs(apply: (prefs: Prefs) => void): Promise<void> {
+  await watchValue('u2ac://prefs', 'get_prefs', apply);
+}
+
 export async function watchPack(apply: (pack: PackOutput) => void): Promise<void> {
-  let received = false;
-  await listen<PackOutput>('u2ac://pack', ({ payload }) => {
-    received = true;
-    apply(payload);
-  });
-  const initial = await invoke<PackOutput>('get_pack_view');
-  if (!received) apply(initial);
+  await watchValue('u2ac://pack', 'get_pack_view', apply);
 }

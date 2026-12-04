@@ -59,12 +59,16 @@ async function setupSwitch(reducedMotion: boolean, holdDecode = false) {
   let release!: () => void;
   const pending = new Promise<void>((resolve) => { release = resolve; });
   let decodingNew = false;
+  let idlePreloads = 0;
   class ImageStub {
     src = '';
     hidden = true;
     className = '';
     getAttribute() { return this.src; }
-    async decode() { if (holdDecode && this.src === newAsset) { decodingNew = true; await pending; } }
+    async decode() {
+      if (!layers.includes(this) && this.src === view.states.idle.asset_url) idlePreloads++;
+      if (holdDecode && this.src === newAsset) { decodingNew = true; await pending; }
+    }
   }
   const layers = [new ImageStub(), new ImageStub()];
   vi.stubGlobal('Image', ImageStub);
@@ -90,7 +94,7 @@ async function setupSwitch(reducedMotion: boolean, holdDecode = false) {
   });
   await import('../src/overlay');
   await vi.waitFor(() => expect(layers.some((layer) => !layer.hidden && layer.src === view.states.idle.asset_url)).toBe(true));
-  return { layers, switchToNew: () => switchPack?.({ payload: { ...view, states: { ...view.states, idle: { ...view.states.idle, asset_url: newAsset } } } }), release, newAsset, isDecoding: () => decodingNew };
+  return { layers, switchToNew: (sameIdle = false) => switchPack?.({ payload: { ...view, states: { ...view.states, idle: { ...view.states.idle, asset_url: sameIdle ? view.states.idle.asset_url : newAsset } } } }), release, newAsset, isDecoding: () => decodingNew, idlePreloads: () => idlePreloads };
 }
 
 it("keeps the old pose visible until the new pack's pose decodes", async () => {
@@ -109,5 +113,14 @@ it('applies reduced motion to the new pack', async () => {
     const { layers, switchToNew, newAsset } = await setupSwitch(true);
     switchToNew();
     await vi.waitFor(() => expect(layers.some((layer) => !layer.hidden && layer.src === newAsset && layer.className === 'anim-none')).toBe(true));
+  } finally { vi.unstubAllGlobals(); }
+});
+
+it('preloads a shared core asset again after switching packs', async () => {
+  try {
+    const { switchToNew, idlePreloads } = await setupSwitch(false);
+    expect(idlePreloads()).toBe(1);
+    switchToNew(true);
+    await vi.waitFor(() => expect(idlePreloads()).toBe(2));
   } finally { vi.unstubAllGlobals(); }
 });
