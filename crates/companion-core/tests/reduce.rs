@@ -647,3 +647,31 @@ fn late_older_receipt_does_not_start_sleep_early() {
     assert_eq!(s.observe(100 + SLEEP_MS - 1).state, P::Idle);
     assert_eq!(s.observe(100 + SLEEP_MS).state, P::Sleeping);
 }
+
+#[test]
+fn claude_desktop_double_delivery_matches_single() {
+    // Claude Desktop (macOS, G2) ran every hook twice: same session, new event_id, 5–50 ms apart.
+    let script = [
+        (E::SessionStarted, "", None),
+        (E::TurnStarted, "", None),
+        (E::ToolStarted, "a", Some(T::Shell)),
+        (E::ToolStarted, "b", Some(T::Read)),
+        (E::ToolCompleted, "b", None),
+        (E::ToolCompleted, "a", None),
+        (E::TurnCompleted, "", None),
+    ];
+    let mut once = Core::new(0);
+    let mut twice = Core::new(0);
+    for (i, (k, id, c)) in script.iter().enumerate() {
+        let t = 1000 * (i as u64 + 1);
+        apply(&mut once, *k, id, *c, "s", t);
+        apply(&mut twice, *k, id, *c, "s", t);
+        apply(&mut twice, *k, id, *c, "s", t + 30);
+        assert_eq!(
+            once.observe(t + 30).state,
+            twice.observe(t + 30).state,
+            "after {k:?}"
+        );
+    }
+    assert_eq!(twice.observe(7030 + 2000).state, P::Idle);
+}

@@ -13,6 +13,7 @@ case $(uname -s) in
   Darwin) data="$HOME/Library/Application Support/io.u2ac.companion"; config=$data ;;
   *) data="${XDG_DATA_HOME:-$HOME/.local/share}/io.u2ac.companion"; config="${XDG_CONFIG_HOME:-$HOME/.config}/io.u2ac.companion" ;;
 esac
+umask 077  # keep the data dir private (u2ac-setup refuses group-writable ones it does not own)
 mkdir -p "$data/characters" "$config"
 lock="$data/.rose-chibi.lock"
 if ! mkdir "$lock" 2>/dev/null; then

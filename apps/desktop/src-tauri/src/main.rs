@@ -480,6 +480,9 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
 }
 
 fn main() -> tauri::Result<()> {
+    // Everything the app creates (its dirs, prefs, the webview's data dir) stays private,
+    // whatever the user's umask: u2ac-setup refuses a group-writable data dir it does not own.
+    unsafe { libc::umask(0o077) };
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
             get_snapshot,
