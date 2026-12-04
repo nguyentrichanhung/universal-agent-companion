@@ -26,7 +26,7 @@ Máy Linux: Ubuntu 22.04 x86_64, Claude Code 2.1.334, Codex CLI 0.172.0. Máy Ma
 | macOS: cài bằng artefact CI, trace thật hai CLI, gỡ | đạt; Claude chạy trong Terminal của chủ dự án (mục 5) | verified (Mac M1) |
 | macOS: không ảnh hưởng agent | chỉ kiểm Codex (Claude qua SSH không đăng nhập được) | verified (Codex), untested (Claude) |
 | Phiên CLI tương tác (TUI) có prompt, ngắt (Esc), lỗi tool | chưa ghi; để chủ dự án quyết khi duyệt G2 | untested |
-| Claude Desktop, Codex Desktop (macOS) | cả hai gửi sự kiện qua plugin; Claude Desktop gửi mỗi sự kiện hai lần (mục 5) | verified / observed |
+| Claude Desktop, Codex Desktop (macOS) | cả hai gửi sự kiện qua plugin, mỗi sự kiện một lần. Lần thử đầu Claude Desktop gửi hai lần do hook G0 cũ trong thư mục làm việc (mục 5) | verified |
 
 ## 2. Cài bằng plugin trong HOME tạm
 
@@ -89,12 +89,13 @@ Mac M1, macOS 15.7.7, Claude Code 2.1.326, Codex CLI 0.173.0. Chủ dự án có
 | Chủ dự án duyệt hook Codex qua `/hooks` | Codex ghi 10 mục duyệt hook U2AC | verified |
 | `claude -p` trong Terminal Mac | `session.started → turn.started → tool.started (shell) ×2 → tool.completed → turn.completed → session.ended` | verified |
 | `codex exec` qua SSH | đủ vòng đời như Linux, exit 0, 14,2 s | verified |
-| Claude Desktop, một prompt sau khi khởi động lại app | `session.started → turn.started → tool.started/completed (shell) → turn.completed`, **mỗi sự kiện tới hai lần** (event_id khác nhau, cách 5–50 ms): Desktop gọi hook hai lần; CLI trong Terminal thì không. Nguyên nhân chưa rõ | observed |
+| Claude Desktop, một prompt sau khi khởi động lại app | `session.started → turn.started → tool.started/completed (shell) → turn.completed`, **mỗi sự kiện tới hai lần** (event_id khác nhau, cách 5–50 ms). Nguyên nhân (điều tra sau G2): phiên chạy trong thư mục scratch của G0, nơi `.claude/settings.json` cấp dự án vẫn gọi bản hook spike `~/u2ac-spike/bin/u2ac-hook` vào cùng socket; plugin gọi lần thứ hai. Không phải lỗi của Desktop | verified |
+| Claude Desktop, điều tra sau G2: hai plugin chẩn đoán (hook ở vị trí mặc định và hook khai báo trong manifest như U2AC), phiên trong thư mục sạch | mỗi hook chạy đúng một lần cho `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `Stop`, cùng một tiến trình `claude`. Đã gỡ plugin chẩn đoán; hook G0 trên Mac được chuyển vào `~/u2ac-p2/g0-hooks-backup/` như đã làm trên Linux | verified |
 | Codex Desktop, một prompt | `session.started → turn.started → tool.started/completed (shell) → turn.completed`, chạy được ngay lần đầu (khác ghi chú G0) | verified |
 | Phiên Codex TUI chỉ để duyệt hook | hai `session.ended` cách nhau 65 s, không có `session.started` | observed |
 | Companion tắt / thư mục socket 0755 / listener không đọc — chỉ Codex | exit 0: 14,0 s / 12,2 s / 11,9 s; thư mục trả về 0700. Claude trên Mac: untested | verified |
 | `u2ac-setup uninstall --yes` | exit 0, 3 s | verified |
-| So dấu vân tay trước/sau | `installed_plugins.json` trùng hash. `settings.json` +32 byte: còn khoá rỗng `extraKnownMarketplaces` do Claude để lại, không có khoá U2AC. `known_marketplaces.json` cùng kích thước, không có U2AC, hash khác: chưa kết luận được (có thể do `lastUpdated` của marketplace khác; không sao lưu nội dung để so). `config.toml`: không còn bảng U2AC, số mục duyệt hook 33 → 43 khớp 10 mục duyệt U2AC (observed). Còn lại: cache Claude có `.orphaned_at`, thư mục rỗng cache Codex, thư mục `integrations/` (0700) | verified / observed |
+| So dấu vân tay trước/sau | `installed_plugins.json` trùng hash. `settings.json` +32 byte: còn khoá rỗng `extraKnownMarketplaces` do Claude để lại, không có khoá U2AC. `known_marketplaces.json` cùng kích thước, không có U2AC, hash khác. Lần chẩn đoán sau G2 cho thấy Claude Desktop tự làm mới `lastUpdated` của các marketplace chính thức khi khởi động, cùng kích thước nên đây là nguyên nhân khả dĩ nhất (observed). `config.toml`: không còn bảng U2AC, số mục duyệt hook 33 → 43 khớp 10 mục duyệt U2AC (observed). Còn lại: cache Claude có `.orphaned_at`, thư mục rỗng cache Codex, thư mục `integrations/` (0700) | verified / observed |
 
 App Desktop giữ phiên mở nên không có `session.ended` trong lần thử. Thư mục `~/u2ac-p2` (artefact, script, trace chỉ có metadata) còn trên Mac.
 
@@ -108,12 +109,12 @@ App Desktop giữ phiên mở nên không có `session.ended` trong lần thử.
 
 ## 7. Chưa kiểm / giới hạn
 
-- P1 tạo thư mục dữ liệu theo umask của người dùng; nếu thư mục bị tạo lại sẽ lại là 0775 cho tới lần chạy `u2ac-setup` kế tiếp. Việc sửa phía app P1 được ghi để làm sau.
+- Đã sửa sau G2: app P1 tạo thư mục dữ liệu theo umask người dùng (webview tạo thư mục 0775, `prefs.json` 0664 dưới umask 0002). Nay app và script cài Rose đặt umask 077; chạy app dưới umask 0002 cho thư mục 0700, `prefs.json` 0600 (verified, Linux). `u2ac-setup` vẫn giữ bước bỏ quyền ghi nhóm cho thư mục đã tạo từ trước.
 - Mục duyệt hook Codex còn lại sau khi gỡ (theo spec); trong `settings.json` của Claude có thể còn khoá rỗng.
 - Hai test chỉ chạy trên Linux vì cách gây lỗi phụ thuộc hệ điều hành: phản hồi trạng thái thất bại (macOS vẫn nhận ghi khi bên kia chỉ `shutdown(Read)`), tên tệp không phải UTF-8 (APFS không cho tạo). Test thư mục app thuộc nhóm phụ tự bỏ qua khi máy không có nhóm phụ.
 - Test giữ sự kiện vẫn đo thời gian, nhưng so với nhịp tick định kỳ thứ hai (điều code cũ phải chờ) thay vì giới hạn 250 ms + 80 ms, vì máy ảo CI macOS trễ tới 388 ms.
 - Lần đầu `codex plugin list --json` mất 104,7 s (Linux) và 113,8 s (Mac); timeout đã nâng từ 60 s lên 300 s nhưng chưa chạy lại cài đặt trên Mac với bản có sửa.
-- Claude Desktop gọi hook hai lần cho mỗi sự kiện (nguyên nhân chưa rõ). `status` chỉ kiểm đăng ký trùng trong cấu hình người dùng và thư mục hiện tại nên không phát hiện được.
+- Hook cũ cấp dự án ở thư mục khác vẫn gửi trùng sự kiện khi agent chạy trong thư mục đó; `status` chỉ phát hiện nếu chạy trong chính thư mục ấy. Sự kiện trùng sát nhau không đổi tư thế nhân vật (test `claude_desktop_double_delivery_matches_single`).
 - Trace tương tác Claude/Codex TUI, sự kiện ngắt (Esc) và lỗi tool: chưa ghi trong P2; để chủ dự án quyết khi duyệt G2.
 - Không ảnh hưởng agent trên Mac chỉ kiểm với Codex.
 - Codex trên Mac: phiên TUI chỉ duyệt hook gửi hai `session.ended` (observed).

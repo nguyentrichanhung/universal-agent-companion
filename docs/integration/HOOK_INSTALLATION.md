@@ -33,7 +33,7 @@ Claude Code chạy hook plugin ngay sau khi cài, không cần duyệt. Codex ch
 
 Trạng thái cho biết CLI, plugin, bản hook đi kèm, trust Codex và companion. Nếu thấy **chưa nhận sự kiện nào**, chạy một lệnh với agent, kiểm tra duyệt hook Codex và thử khởi động lại app Desktop. Một sự kiện đã nhận chỉ chứng minh companion nhận từ provider kể từ khi app khởi động, không chứng minh plugin hay từng app Desktop đang hoạt động: sự kiện cũng có thể đến từ đăng ký khác.
 
-Nếu báo đăng ký trùng, kiểm tra hook U2AC ngoài plugin ở cấu hình user và thư mục hiện tại; chỉ bỏ đăng ký cũ sau khi tự xác nhận. `status` không quét toàn bộ máy. Nếu báo không kiểm tra được file cấu hình, kiểm tra quyền, định dạng và loại file. Nếu socket sai quyền, kiểm tra thư mục và socket thuộc user hiện tại, lần lượt mode 0700 và 0600; khởi động lại companion sau khi xử lý. Nếu không thấy CLI, kiểm tra `PATH`. Nếu thiếu mẫu hoặc hook, khôi phục đầy đủ cấu trúc artefact.
+Nếu báo đăng ký trùng, kiểm tra hook U2AC ngoài plugin ở cấu hình user và thư mục hiện tại; chỉ bỏ đăng ký cũ sau khi tự xác nhận. `status` không quét toàn bộ máy: nếu companion nhận mỗi sự kiện hai lần chỉ trong một thư mục, chạy `u2ac-setup status` trong chính thư mục đó để tìm hook cũ cấp dự án. Nếu báo không kiểm tra được file cấu hình, kiểm tra quyền, định dạng và loại file. Nếu socket sai quyền, kiểm tra thư mục và socket thuộc user hiện tại, lần lượt mode 0700 và 0600; khởi động lại companion sau khi xử lý. Nếu không thấy CLI, kiểm tra `PATH`. Nếu thiếu mẫu hoặc hook, khôi phục đầy đủ cấu trúc artefact.
 
 ## Gỡ
 

@@ -138,6 +138,6 @@ Chi tiết: [báo cáo G2](../validation/G2_REPORT.md).
 - Claude chạy hook plugin ngay sau khi cài, không cần duyệt. Codex không chạy hook plugin cho tới khi người dùng duyệt qua `/hooks`; khi duyệt, Codex ghi 10 mục duyệt vào `config.toml`, và `u2ac-setup uninstall` không xoá các mục này (`verified`).
 - Lần đầu `codex plugin list --json` trên máy thật mất 104,7 s (Linux) và 113,8 s (macOS); các lần sau dưới 4 s (`verified`).
 - Gỡ: Claude để lại khoá rỗng `extraKnownMarketplaces` trong `settings.json` (macOS) và thư mục cache có `.orphaned_at`; Codex để lại thư mục cache rỗng (`verified`).
-- Codex Desktop trên macOS gửi sự kiện ngay lần đầu sau khi duyệt trong CLI (`verified`). Claude Desktop trên macOS gửi sự kiện, nhưng gọi hook hai lần cho mỗi sự kiện; nguyên nhân chưa rõ (`observed`).
+- Codex Desktop trên macOS gửi sự kiện ngay lần đầu sau khi duyệt trong CLI (`verified`). Claude Desktop trên macOS nạp plugin cài từ CLI và gọi mỗi hook plugin một lần (`verified`, hai plugin chẩn đoán). Hai lần gửi thấy ở G2 đến từ hook G0 cấp dự án còn trong thư mục làm việc, không phải từ Desktop.
 
 Chưa kiểm: Codex có đòi duyệt lại khi cập nhật plugin không (Codex lưu trust kèm hash nội dung plugin); cài lại có dùng lại mục duyệt cũ không; cập nhật plugin Claude khi đổi phiên bản; phiên CLI tương tác có ngắt và lỗi tool; Linux Desktop.
