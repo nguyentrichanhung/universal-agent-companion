@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Sample an existing process tree or timestamp the app's STATE lines."""
 import argparse
+import os
 import re
 import statistics
 import subprocess
@@ -22,7 +23,8 @@ def parse_ps(text):
     result = {}
     for line in text.splitlines():
         pid, parent, rss, cpu, started = line.split(None, 4)
-        result[int(pid)] = (int(parent), int(rss), cpu_seconds(cpu), started)
+        resolution = 10 ** -len(cpu.rsplit('.', 1)[1]) if '.' in cpu else 1.0
+        result[int(pid)] = (int(parent), int(rss), cpu_seconds(cpu), started, resolution)
     return result
 
 
@@ -44,11 +46,25 @@ def state_line(line):
 
 
 def snapshot(root):
-    rows = parse_ps(subprocess.check_output(
-        ['ps', '-axo', 'pid=,ppid=,rss=,time=,lstart='], text=True))
+    command = ['ps', '-axo', 'pid=,ppid=,rss=,time=,lstart=']
+    process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    output, error = process.communicate()
+    if process.returncode:
+        raise subprocess.CalledProcessError(process.returncode, command, output, error)
+    rows = parse_ps(output)
+    rows.pop(process.pid, None)
     if root not in rows:
         raise RuntimeError('root process is not running')
-    return {pid: rows[pid] for pid in descendants(rows, root)}
+    tree = {pid: rows[pid] for pid in descendants(rows, root)}
+    if sys.platform.startswith('linux'):
+        hz = os.sysconf('SC_CLK_TCK')
+        for pid, row in tree.items():
+            with open(f'/proc/{pid}/stat') as f:
+                fields = f.read().rsplit(')', 1)[1].split()
+            tree[pid] = (int(fields[1]), row[1],
+                         (int(fields[11]) + int(fields[12])) / hz,
+                         fields[19], 2 / hz)
+    return tree
 
 
 def ram_verdict(mean_bytes):
@@ -60,19 +76,27 @@ def sample(root, duration, interval):
     start = last = time.monotonic()
     rss = [sum(row[1] for row in previous.values()) / 1024]
     cpu = 0.0
-    uncertainty = 0.0
+    uncertainty = sum(row[4] if len(row) > 4 else 1 for row in previous.values())
+    identities = {(pid, row[3]) for pid, row in previous.items()}
+    root_identity = previous[root][3]
     while time.monotonic() - start < duration:
         time.sleep(min(interval, max(0, duration - (time.monotonic() - start))))
         current = snapshot(root)
         now = time.monotonic()
+        if current[root][3] != root_identity:
+            raise RuntimeError('root process identity changed')
         for pid, row in current.items():
             old = previous.get(pid)
+            identity = (pid, row[3])
+            if not old and identity in identities:
+                raise RuntimeError('process reappeared after leaving the tree')
             if old and old[3] == row[3]:
                 cpu += max(0, row[2] - old[2])
-                uncertainty += 1
-            elif not old:
+            else:
                 cpu += row[2]
-                uncertainty += 1
+            if identity not in identities:
+                uncertainty += row[4] if len(row) > 4 else 1
+                identities.add(identity)
         rss.append(sum(row[1] for row in current.values()) / 1024)
         previous, last = current, now
     elapsed = last - start

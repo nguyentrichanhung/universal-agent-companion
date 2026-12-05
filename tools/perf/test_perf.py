@@ -31,6 +31,52 @@ class PerformanceTests(unittest.TestCase):
             perf.sample(10, 60, 60)
         self.assertIn('CPU_idle=inconclusive', output.getvalue())
 
+    def run_samples(self, snapshots):
+        output = io.StringIO()
+        ticks = iter([0] + [x for n in range(1, len(snapshots)) for x in (n - 1, n - 1, n)] + [len(snapshots) - 1])
+        with patch.object(perf, 'snapshot', side_effect=snapshots), \
+             patch.object(perf.time, 'monotonic', side_effect=lambda: next(ticks)), \
+             patch.object(perf.time, 'sleep'), redirect_stdout(output):
+            perf.sample(10, len(snapshots) - 1, 1)
+        return output.getvalue()
+
+    def test_idle_one_second_samples_pass(self):
+        output = self.run_samples([{10: (1, 100, 0, 'start', .01)}] * 61)
+        self.assertIn('CPU_idle=pass', output)
+
+    def test_borderline_one_second_samples_inconclusive(self):
+        snapshots = [{10: (1, 100, n / 100, 'start', .01)} for n in range(61)]
+        self.assertIn('CPU_idle=inconclusive', self.run_samples(snapshots))
+
+    def test_reused_child_is_counted(self):
+        output = self.run_samples([
+            {10: (1, 100, 0, 'root', .01), 11: (10, 100, 0, 'old', .01)},
+            {10: (1, 100, 0, 'root', .01), 11: (10, 100, .5, 'new', .01)},
+        ])
+        self.assertIn('CPU_percent=50.00', output)
+
+    def test_reappearing_process_aborts_instead_of_double_counting(self):
+        root = (1, 100, 0, 'root', .01)
+        child = (10, 100, .5, 'child', .01)
+        with self.assertRaisesRegex(RuntimeError, 'process reappeared'):
+            self.run_samples([{10: root, 11: child}, {10: root},
+                              {10: root, 11: child}])
+
+    def test_reused_root_aborts(self):
+        with self.assertRaisesRegex(RuntimeError, 'root process identity'):
+            self.run_samples([{10: (1, 100, 0, 'old', .01)},
+                              {10: (1, 100, 0, 'new', .01)}])
+
+    def test_snapshot_excludes_its_own_ps_process(self):
+        ps = '10 1 100 00:00 Mon Jan  1 00:00:00 2024\n11 10 100 00:00 Mon Jan  1 00:00:00 2024'
+        stat = '10 (test) S 1 ' + ' '.join(['0'] * 20)
+        process = unittest.mock.Mock(pid=11, returncode=0)
+        process.communicate.return_value = (ps, '')
+        with patch.object(perf.sys, 'platform', 'linux'), \
+             patch.object(perf.subprocess, 'Popen', return_value=process), \
+             patch('builtins.open', unittest.mock.mock_open(read_data=stat)):
+            self.assertEqual(set(perf.snapshot(10)), {10})
+
     def test_ram_strict_decimal_byte_boundary(self):
         self.assertEqual(perf.ram_verdict(149_999_999), 'pass')
         self.assertEqual(perf.ram_verdict(150_000_000), 'fail')

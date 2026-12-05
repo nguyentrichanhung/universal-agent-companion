@@ -24,7 +24,7 @@ Phạm vi: Plan v0.1 §6 và bảng Security §10, đối chiếu mã và test h
 
 ## Bước 3 vẫn mở sau khi gộp
 
-Trên bản đã gộp T1/T2/T4, bổ sung và chạy test gửi nhãn giả độc (HTML, bidi và dài) qua luồng hook/socket thật tới `NoticeList`; xác nhận chính xác nhãn đã làm sạch. Trong cùng kịch bản thu **nguyên stdout và stderr của app**, không qua `perf.py states`, và xác nhận cả hai không chứa canary nhãn thô hoặc `/home`. Dùng HOME/XDG tạm và không ghi nội dung thử vào repo. Chỉ đóng Bước 3 khi cả hai phép kiểm thực sự chạy thành công; bản hiện tại còn stub `Core::notices` và chưa có luồng nhãn hoàn chỉnh.
+Trên bản đã gộp T1/T2/T4, bổ sung và chạy test gửi nhãn giả độc (HTML, bidi và dài) qua luồng hook/socket thật tới `NoticeList`; xác nhận chính xác nhãn đã làm sạch. Trong cùng kịch bản thu **nguyên stdout và stderr của app**, không qua `perf.py states`, và xác nhận cả hai không chứa một marker duy nhất được chọn để sống sót sau khi làm sạch hoặc `/home` (kiểm riêng từng luồng; không chỉ tìm nhãn thô). Dùng HOME/XDG tạm và không ghi nội dung thử vào repo. Chỉ đóng Bước 3 khi cả hai phép kiểm thực sự chạy thành công; bản hiện tại còn stub `Core::notices` và chưa có luồng nhãn hoàn chỉnh.
 
 ## Phân loại và xử lý
 
