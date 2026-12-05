@@ -5,7 +5,7 @@ import type { PackView } from '@u2ac/character-engine';
 export type PackOutput = PackView | { warnings: string[] };
 export interface Prefs { reduced_motion: boolean }
 
-async function watchValue<T>(event: string, command: string, apply: (value: T) => void): Promise<void> {
+export async function watchValue<T>(event: string, command: string, apply: (value: T) => void): Promise<void> {
   let received = false;
   await listen<T>(event, ({ payload }) => {
     received = true;

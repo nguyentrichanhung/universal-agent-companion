@@ -1,7 +1,7 @@
 use crate::ingress::{EventInbox, IngressStatus, ReceivedEvent};
 use std::vec::IntoIter;
 use u2ac_companion_core::{
-    demo_script, present, Connection, Core, Override, Source, UiSnapshot, COMPLETED_MS,
+    demo_script, present, Connection, Core, NoticeList, Override, Source, UiSnapshot, COMPLETED_MS,
 };
 use u2ac_event_protocol::{event::AgentEvent, presentation::PresentationState};
 
@@ -13,6 +13,7 @@ pub struct Runtime {
     preview: Option<Override>,
     demo: Option<Demo>,
     previous: Option<UiSnapshot>,
+    previous_notices: Option<NoticeList>,
     last_error: Option<String>,
 }
 
@@ -24,6 +25,7 @@ impl Runtime {
             preview: None,
             demo: None,
             previous: None,
+            previous_notices: None,
             last_error: None,
         }
     }
@@ -103,6 +105,21 @@ impl Runtime {
         Some(snapshot)
     }
 
+    pub fn notices(&mut self, now_ms: u64) -> Option<NoticeList> {
+        let list = self.core.notices(now_ms);
+        if self.previous_notices.as_ref() == Some(&list) {
+            return None;
+        }
+        self.previous_notices = Some(list.clone());
+        Some(list)
+    }
+
+    pub fn current_notices(&self) -> NoticeList {
+        self.previous_notices
+            .clone()
+            .unwrap_or_else(NoticeList::empty)
+    }
+
     pub fn last_error(&self) -> Option<&str> {
         self.last_error.as_deref()
     }
@@ -147,7 +164,7 @@ mod tests {
         atomic::{AtomicU64, Ordering::Relaxed},
         Arc,
     };
-    use u2ac_companion_core::{demo_script, Connection, Source};
+    use u2ac_companion_core::{demo_script, Connection, NoticeKind, NoticeList, Source};
     use u2ac_event_protocol::{event::EventKind, presentation::PresentationState as P};
 
     fn runtime_with_clock() -> (Runtime, Arc<AtomicU64>) {
@@ -233,6 +250,88 @@ mod tests {
         assert_eq!(live.source, Source::Live);
         assert!(live.seq > preview.seq);
         assert!(runtime.tick(10_003).is_none());
+    }
+
+    #[test]
+    fn empty_notices_are_reported_once() {
+        let mut runtime = Runtime::new(0);
+        runtime.tick(0);
+        assert_eq!(runtime.notices(0), Some(NoticeList::empty()));
+        assert_eq!(runtime.notices(1), None);
+    }
+
+    #[test]
+    #[ignore = "enabled after T2 merge"]
+    fn notices_emit_only_on_change() {
+        let (mut runtime, _) = runtime_with_clock();
+        let script = demo_script();
+        runtime.tick(0);
+        assert_eq!(runtime.notices(0), Some(NoticeList::empty()));
+        for index in [0, 1, 8] {
+            runtime.on_event(script[index].1.clone());
+        }
+        runtime.tick(1);
+        let waiting = runtime.notices(1).unwrap();
+        assert_eq!(waiting.items.len(), 1);
+        assert_eq!(waiting.items[0].kind, NoticeKind::Approval);
+        assert_eq!(runtime.notices(2), None);
+
+        runtime.on_event(script[9].1.clone()); // The pending tool completed.
+        runtime.tick(3);
+        assert_eq!(runtime.notices(3), Some(NoticeList::empty()));
+        assert_eq!(runtime.notices(4), None);
+    }
+
+    #[test]
+    #[ignore = "enabled after T2 merge"]
+    fn notices_ignore_demo_and_preview() {
+        let (mut runtime, clock) = runtime_with_clock();
+        runtime.start_demo(0);
+        let demo = runtime.tick(12_000).unwrap();
+        assert_eq!((demo.source, demo.state), (Source::Demo, P::Waiting));
+        assert_eq!(runtime.notices(12_000), Some(NoticeList::empty()));
+
+        runtime.preview(P::Waiting, 10_000, 12_001);
+        let preview = runtime.tick(12_001).unwrap();
+        assert_eq!(
+            (preview.source, preview.state),
+            (Source::Preview, P::Waiting)
+        );
+        assert_eq!(runtime.notices(12_001), None);
+
+        let script = demo_script();
+        clock.store(12_002, Relaxed);
+        for index in [0, 1, 11] {
+            runtime.on_event(script[index].1.clone());
+        }
+        runtime.tick(12_002);
+        assert_eq!(runtime.previous.as_ref().unwrap().source, Source::Preview);
+        let live = runtime.notices(12_002).unwrap();
+        assert_eq!(live.items.len(), 1);
+        assert_eq!(live.items[0].kind, NoticeKind::Done);
+    }
+
+    #[test]
+    #[ignore = "enabled after T2 merge"]
+    fn done_notice_expires_without_events() {
+        let (mut runtime, clock) = runtime_with_clock();
+        let script = demo_script();
+        runtime.on_event(script[0].1.clone());
+        runtime.on_event(script[1].1.clone());
+        runtime.tick(0);
+        assert_eq!(runtime.notices(0), Some(NoticeList::empty()));
+
+        let done_at = 200;
+        clock.store(done_at, Relaxed);
+        runtime.on_event(script[11].1.clone());
+        runtime.tick(done_at);
+        let notices = runtime.notices(done_at).unwrap();
+        assert_eq!(notices.items.len(), 1);
+        assert_eq!(notices.items[0].kind, NoticeKind::Done);
+        runtime.tick(done_at + 9_999);
+        assert_eq!(runtime.notices(done_at + 9_999), None);
+        assert!(runtime.tick(done_at + 10_000).is_none());
+        assert_eq!(runtime.notices(done_at + 10_000), Some(NoticeList::empty()));
     }
 
     #[test]
