@@ -1,4 +1,4 @@
-//! Per-session notice list shown beside the character (P4). Contract only; T2 fills in logic.
+//! Per-session notice list shown beside the character.
 use serde::{Deserialize, Serialize};
 use u2ac_event_protocol::event::Provider;
 

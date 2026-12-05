@@ -680,3 +680,35 @@ fn duplicate_registrations_give_same_pose_after_each_pair() {
     assert_eq!(twice.observe(9000).state, P::Completed);
     assert_eq!(twice.observe(9030).state, P::Idle);
 }
+
+#[test]
+fn presentation_unchanged_by_notices() {
+    use serde_json::Value;
+    use std::{fs, path::Path};
+
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/golden");
+    for entry in fs::read_dir(root).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_none_or(|ext| ext != "jsonl") {
+            continue;
+        }
+        let mut core = Core::new(0);
+        for (line_no, line) in fs::read_to_string(&path).unwrap().lines().enumerate() {
+            let row: Value = serde_json::from_str(line).unwrap();
+            let at = row["at_ms"].as_u64().unwrap();
+            if let Some(control) = row.get("control") {
+                core.set_connection(serde_json::from_value(control["connection"].clone()).unwrap());
+            } else if !row["event"].is_null() {
+                core.apply(&serde_json::from_value(row["event"].clone()).unwrap(), at);
+            }
+            core.notices(at);
+            assert_eq!(
+                serde_json::to_value(core.observe(at)).unwrap(),
+                row["expect"],
+                "{}:{}",
+                path.display(),
+                line_no + 1
+            );
+        }
+    }
+}
