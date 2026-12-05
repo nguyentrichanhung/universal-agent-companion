@@ -2,7 +2,7 @@
 
 Ngày: 05/12/2026. Nhánh: `u2ac/p3`. Tiêu chí G3 (TASKS.md): gói hợp lệ; thử chuyển gói, đầu vào hỏng, neo/tỉ lệ và giảm chuyển động trên WebView đích.
 
-**Trạng thái:** đề xuất, chờ chủ dự án duyệt.
+**Duyệt:** chủ dự án duyệt G3 ngày 05/12/2026. Các mục chưa kiểm (`untested`) và lỗi bóng ma trên Linux chuyển sang P4.
 
 Nhãn bằng chứng: **verified** = controller tự chạy và đọc kết quả (số đo, tệp, cấu hình, ảnh chụp màn hình); **observed** = chủ dự án hoặc controller nhìn thấy trên màn hình, không đo; **untested** = chưa kiểm.
 
@@ -43,7 +43,7 @@ Trên máy Linux này, overlay trong suốt để lại ảnh đã ẩn ở nh�
 - **Cờ môi trường không giúp:** `WEBKIT_DISABLE_COMPOSITING_MODE`, `WEBKIT_FORCE_COMPOSITING_MODE`, `WEBKIT_DISABLE_DMABUF_RENDERER`, `WEBKIT_SKIA_ENABLE_CPU_RENDERING`, `LIBGL_ALWAYS_SOFTWARE`. Đã kiểm cờ có trong cả tiến trình app và WebKitWebProcess (verified); bóng vẫn còn (observed).
 - **Đối chứng:** một cửa sổ GTK thuần vẽ bằng cairo trên cùng phiên thì sạch. Điều này khoanh vùng lỗi về phía WebKitGTK, nhưng **không loại trừ** tương tác giữa WebKitGTK, driver NVIDIA và compositor.
 
-Quyết định của chủ dự án (05/12): ghi thành giới hạn trên Linux, làm tiếp G3. Cách giảm thiểu hoặc sửa chuyển sang P4 (P4.3 trong `TASKS.md`; repo đang tắt Issues). **Báo lỗi upstream chưa gửi.** Chưa kiểm (untested): Wayland, GPU Intel/AMD, các bản WebKitGTK khác.
+Quyết định của chủ dự án (05/12): ghi thành giới hạn trên Linux, làm tiếp G3. Cách giảm thiểu hoặc sửa chuyển sang P4 (P4.3 trong `TASKS.md`; repo đang tắt Issues). **Báo lỗi upstream chưa gửi;** chủ dự án quyết định để sang P4. Chưa kiểm (untested): Wayland, GPU Intel/AMD, các bản WebKitGTK khác.
 
 ## 4. Giới hạn theo thiết kế và của phép đo
 
