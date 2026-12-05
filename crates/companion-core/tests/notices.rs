@@ -712,4 +712,8 @@ fn idless_codex_end_keeps_another_turns_approval() {
     codex_turn(&mut core, 3, E::TurnInterrupted, None);
     assert_eq!(core.observe(3).pending_approvals, 1);
     assert_eq!(items(&core.notices(3)), [(None, 1, NoticeKind::Approval)]);
+    // The survivor is B's: ending B clears it.
+    codex_turn(&mut core, 4, E::TurnInterrupted, Some("000000000000000b"));
+    assert_eq!(core.observe(4).pending_approvals, 0);
+    assert_eq!(core.notices(4), NoticeList::empty());
 }

@@ -403,6 +403,23 @@ fn accept_peers(
     path: &Path,
     slots: &Arc<PeerSlots>,
     events: &EventInbox,
+    start_worker: impl FnMut(UnixStream, Instant, PeerConnection) -> io::Result<()>,
+) -> io::Error {
+    let identity = bound.identity;
+    let error = accept_loop(bound, path, slots, events, start_worker);
+    // The listener closes now; free a path we still own so the retry can rebind it
+    // (retries never remove a socket they did not create).
+    if socket_identity(path).ok() == Some(identity) {
+        let _ = fs::remove_file(path);
+    }
+    error
+}
+
+fn accept_loop(
+    bound: BoundListener,
+    path: &Path,
+    slots: &Arc<PeerSlots>,
+    events: &EventInbox,
     mut start_worker: impl FnMut(UnixStream, Instant, PeerConnection) -> io::Result<()>,
 ) -> io::Error {
     let BoundListener {
@@ -769,6 +786,9 @@ mod tests {
         });
         assert_eq!(error.kind(), io::ErrorKind::OutOfMemory);
         assert_eq!(*slots.live.lock().unwrap(), 0);
+        // Our own path is released, so a retry that keeps foreign sockets can still rebind.
+        let rebound = bind_impl(&path, false).expect("rebind after worker failure");
+        drop(rebound);
         let next = inbox.open_connection();
         inbox.push(next, event(1));
         assert_eq!(inbox.drain().len(), 1);
