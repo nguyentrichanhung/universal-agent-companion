@@ -59,9 +59,13 @@ impl Core {
         true
     }
 
-    /// Sessions needing the user (approval pending, turn just done). Stub until T2.
-    pub fn notices(&mut self, _now_ms: u64) -> NoticeList {
-        NoticeList::empty()
+    /// Sessions needing the user (approval pending, turn just done).
+    pub fn notices(&mut self, now_ms: u64) -> NoticeList {
+        if self.connection == Connection::Listening {
+            self.sessions.notices(now_ms)
+        } else {
+            NoticeList::empty()
+        }
     }
 
     pub fn set_connection(&mut self, c: Connection) {
