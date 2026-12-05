@@ -31,7 +31,7 @@ P4 cũng hoàn tất phần còn lại của MVP theo Plan (đồng thời, ph�
 - Dòng tin lấy focus, chặn chuột hoặc bàn phím, hay che nội dung khi không có gì để báo.
 - Lộ đường dẫn đầy đủ, prompt, tên tệp, nội dung lệnh hoặc mã phiên trong dòng tin, log hay bất kỳ dữ liệu nào được lưu.
 - Dòng tin chồng chất không giới hạn, hoặc báo "xong" khi lượt thực ra bị lỗi hay bị ngắt.
-- Báo "cần duyệt" cho một yêu cầu duyệt đã được giải quyết.
+- Báo "cần duyệt" sau khi app đã có bằng chứng yêu cầu được giải quyết (xem 5.2: hai CLI không báo kết quả duyệt, nên bằng chứng là tool đó chạy, lượt kết thúc hoặc lượt mới bắt đầu).
 
 ## 3. Ràng buộc
 
@@ -68,7 +68,7 @@ P4 cũng hoàn tất phần còn lại của MVP theo Plan (đồng thời, ph�
   - Cách đánh version là việc của người làm, nhưng phải có test hợp đồng Rust/TS cho cả hai dạng sự kiện.
 - Reducer giữ nhãn mới nhất của mỗi phiên.
   - Phiên không có nhãn hiện là "Claude (không rõ thư mục)" hoặc "Codex (không rõ thư mục)".
-  - Hai phiên trùng CLI và trùng nhãn thì thêm " (2)", " (3)" theo thứ tự app thấy phiên lần đầu. Số này ổn định trong suốt vòng đời phiên.
+  - Hai phiên trùng CLI và trùng nhãn thì thêm " (2)", " (3)" theo thứ tự **nhận nhãn**. Tên đã hiện của một phiên không bao giờ đổi vì phiên khác (phiên nhận nhãn sau thì lấy số kế tiếp chưa dùng). Tên của một phiên chỉ đổi khi chính phiên đó đổi thư mục; lúc đó nó được đánh số lại theo nhãn mới.
 - Không ghi nhãn vào log hay tệp nào. Nó chỉ nằm trong bộ nhớ và trong snapshot gửi tới cửa sổ dòng tin.
 
 ### 5.2 Danh sách cần báo (P4.1)
@@ -76,8 +76,10 @@ P4 cũng hoàn tất phần còn lại của MVP theo Plan (đồng thời, ph�
 Reducer tạo danh sách thông báo trong snapshot gửi cho UI.
 
 - **Cần duyệt:** phiên có ít nhất một yêu cầu duyệt đang chờ, đúng như cách reducer đang đếm. Mỗi phiên có một dòng, dù đang chờ bao nhiêu yêu cầu. Dòng biến mất khi hết yêu cầu chờ, hoặc khi phiên kết thúc hay quá hạn stale.
+  - Hai CLI không có sự kiện "đã duyệt" (ADR-002); khi bị từ chối, CLI có thể không phát sự kiện nào. Vì vậy reducer chỉ xoá yêu cầu chờ khi có bằng chứng: tool tương ứng chạy xong hoặc lỗi, lượt kết thúc, lượt mới bắt đầu, phiên kết thúc, hoặc quá hạn stale. Đây là đánh đổi có chủ ý: thà dòng ở lại lâu hơn sau khi anh từ chối, còn hơn bỏ sót một yêu cầu thật. Ghi thành giới hạn trong tài liệu.
 - **Xong:** lượt kết thúc bình thường (đúng sự kiện mà reducer đang dùng cho animation "completed"). Dòng tự ẩn sau **10 giây**. Thời hạn này tách biệt với animation "completed" 2 giây hiện có. Dòng cũng biến mất sớm khi phiên bắt đầu lượt mới hoặc cần duyệt.
 - Lỗi và bị ngắt **không** tạo dòng "xong".
+- Chỉ tạo dòng "xong" khi phiên đang có một lượt mở mà app đã thấy bắt đầu. Sự kiện kết thúc lượt đến muộn, trùng lặp (một lần gọi hook bị lặp sinh mã sự kiện mới) hoặc không khớp lượt đang mở thì không tạo dòng. Claude không gửi mã lượt khi kết thúc, nên với Claude "khớp" nghĩa là phiên đang có lượt mở. Có test cho từng trường hợp này. Animation "completed" giữ quy tắc hiện tại; nếu cần chặt hơn thì sửa trong P4.2 kèm test.
 - **Thứ tự:**
   - Mọi dòng "cần duyệt" đứng trên mọi dòng "xong".
   - Trong nhóm "cần duyệt": phiên chờ lâu nhất đứng trên.
@@ -104,8 +106,11 @@ Reducer tạo danh sách thông báo trong snapshot gửi cho UI.
 - Test tổng hợp với **≥ 10 phiên**, xen kẽ hai CLI, có tool song song, sự kiện sai thứ tự và trùng lặp. Kết quả phải không lẫn trạng thái giữa các phiên, không idle sớm, không báo "xong" sai, và dòng tin khớp từng phiên.
 - **Giới hạn số phiên được theo dõi** để bộ nhớ có trần; hiện số phiên chưa có giới hạn. Đề xuất 64 phiên.
   - Khi vượt, bỏ phiên idle cũ nhất trước.
+  - Nếu không còn phiên idle thì bỏ phiên **không chờ duyệt** có lần thấy cuối cũ nhất, kể cả phiên đang chạy. Phiên đó mất trạng thái lượt; nếu nó còn sống thì sự kiện kế tiếp tạo lại nó.
   - Không bao giờ bỏ phiên đang chờ duyệt, trừ khi mọi phiên đều đang chờ duyệt; khi đó bỏ phiên chờ lâu nhất.
+  - Phiên mới luôn được nhận, không bị từ chối.
 - **Khởi động lại webview** (overlay hoặc dòng tin) thì nhận lại snapshot hiện tại.
+- **Cổng sự kiện mất kết nối rồi nối lại:** trong lúc mất kết nối, dòng tin ẩn hết và nhân vật hiện trạng thái mất kết nối, vì app không còn nhận sự kiện. Khi nối lại, dòng tin hiện lại theo trạng thái phiên đã biết, không xoá. Yêu cầu duyệt đã được giải quyết trong lúc mất kết nối thì dòng tin vẫn còn tới khi có bằng chứng mới hoặc quá hạn stale. Đây là giới hạn được ghi vào tài liệu.
 - **Khởi động lại app** thì không còn phiên cũ. App chỉ hiện trạng thái từ sự kiện mới, không bịa trạng thái. Phân biệt "mất kết nối cổng sự kiện" với "phiên quá hạn" như reducer đang làm, kèm test.
 
 ### 5.5 Đóng gói và tương thích (P4.3)
@@ -117,7 +122,7 @@ Reducer tạo danh sách thông báo trong snapshot gửi cho UI.
 **Phát hành**
 - Push tag `v*` thì CI tạo GitHub Release ở dạng **nháp**, kèm hai gói và tổng kiểm SHA-256.
 - Chủ dự án tự bấm phát hành.
-- Phiên bản đầu: 0.1.0.
+- Phiên bản đầu: 0.2.0 (xem phần nâng cấp).
 
 **Hướng dẫn cài** (`docs/INSTALL.md`, tiếng Việt)
 - Cài app.
@@ -126,6 +131,11 @@ Reducer tạo danh sách thông báo trong snapshot gửi cho UI.
 - Cài Rose bằng script (với người có art).
 - Gỡ: `u2ac-setup uninstall`, rồi xoá app.
 - Rollback: cài lại bản trước.
+
+**Nâng cấp và rollback:**
+- Phiên bản plugin luôn bằng phiên bản app và tăng theo mỗi lần phát hành, để `u2ac-setup install` của bản mới thay được plugin cũ. P3 đã dùng 0.1.0 nên bản phát hành đầu của P4 là 0.2.0, không phải 0.1.0.
+- Rollback gồm cả app lẫn plugin/hook: cài lại gói bản trước rồi chạy `u2ac-setup install` của chính gói đó.
+- Mốc nâng cấp: Mac từ artefact CI của P3; Linux từ bản build release của P3, vì P3 chưa có gói Linux.
 
 **Smoke test trên cả hai máy** (dùng HOME tạm cho bước tự động):
 - Cài sạch, chạy, thoát, nâng cấp từ artefact P3, gỡ, rollback.
@@ -187,3 +197,9 @@ P4.1 → P4.2 → P4.3 → P4.4 → G4, làm theo SDD với các lane song song 
 - Gói Linux chỉ làm `.deb` cho Ubuntu 22.04, không làm AppImage.
 - Release ở dạng nháp; chủ dự án tự phát hành.
 - Báo lỗi WebKitGTK: controller viết nội dung, chủ dự án tự gửi.
+- Dòng "cần duyệt" chỉ mất khi có bằng chứng đã giải quyết; có thể đọng lại sau khi anh từ chối, cho tới khi phiên làm tiếp, kết thúc lượt hoặc quá hạn.
+- Dòng "xong" chỉ tạo khi có lượt mở; sự kiện kết thúc muộn hoặc trùng thì không tạo dòng.
+- Lúc mất kết nối thì ẩn dòng tin; khi nối lại thì hiện lại theo trạng thái đã biết.
+- Khi đầy 64 phiên: bỏ phiên không chờ duyệt cũ nhất, kể cả phiên đang chạy; phiên mới luôn được nhận.
+- Tên phiên đã hiện không đổi vì phiên khác; số trùng nhãn đánh theo thứ tự nhận nhãn.
+- Phiên bản phát hành đầu là 0.2.0; rollback gồm cả plugin/hook.
