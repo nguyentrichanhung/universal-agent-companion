@@ -10,13 +10,13 @@ Máy Linux: Ubuntu 22.04.5, GNOME trên Xorg, NVIDIA RTX A5000, WebKitGTK 2.50.4
 
 | Tiêu chí | Kết quả | Nhãn |
 |---|---|---|
-| Test Rust toàn workspace, clippy `--all-targets -D warnings`, fmt | trên bản trước bản sửa hoạt ảnh (bản sửa chỉ đổi mã TS/CSS): 321 test đạt, 0 lỗi, 2 bỏ qua có chủ ý (cần CLI thật hoặc Xvfb). Lượt chạy trên bản cuối: xem mục 6 | verified (Linux) |
+| Test Rust toàn workspace, clippy `--all-targets -D warnings`, fmt | trên bản trước bản sửa hoạt ảnh (bản sửa chỉ đổi mã TS/CSS): 321 test đạt, 0 lỗi, 2 bỏ qua có chủ ý (cần CLI thật hoặc Xvfb). Bản cuối, từ clone sạch: 320 đạt, 1 lỗi do test phụ thuộc môi trường, đã sửa (mục 6) | verified (Linux) |
 | Test TS (Vitest) trên bản cuối | 43 test đạt (8 tệp) | verified (Linux) |
 | CI Linux + macOS, gói `.deb` và `.dmg` | xanh trên bản cuối có thay đổi mã; tag `v0.2.0-rc.3` tạo Release nháp có `.deb`, `.dmg`, `SHA256SUMS`, tải về khớp checksum | verified (GitHub Actions) |
 | Một nhân vật gộp mọi phiên; dòng tin "cần duyệt"/"xong" có nhãn thư mục, tối đa 3 dòng + "+N", "xong" 10 s | có test tự động cho từng quy tắc (reducer, runtime, cửa sổ dòng tin, 12 phiên hai provider qua socket thật). Linux: dòng "Claude · beta — xong" hiện cạnh Rose sau một prompt Claude thật. Mac: 4 phiên Codex thật song song; lấy mẫu cửa sổ dòng tin ghi được chiều cao 44, 72, 100 và 128 px (khớp 1 đến 4 dòng). Nội dung chữ, "+N", nhãn trùng tên, thời gian tắt 10 s và vị trí so với nhân vật trên Mac chưa kiểm | verified (test; chiều cao cửa sổ Mac); observed (Linux); untested (phần còn lại trên Mac) |
 | Đồng thời và phục hồi | 12 phiên tổng hợp; listener mất socket rồi dựng lại vẫn giữ các dòng tin đã biết; trạng thái mất kết nối không bị xem thử hay kịch bản mẫu che | verified (test) |
 | Cài đè P3, nâng cấp, gỡ, rollback | cả hai máy, xem mục 3 và [ma trận tương thích](COMPATIBILITY.md). Cài trên hồ sơ sạch chưa kiểm | verified |
-| Hướng dẫn tái lập | [INSTALL](../INSTALL.md) (cài, nâng cấp, gỡ, quay về bản trước); README (build từ mã nguồn). Build lại từ clone sạch: mục 6 | đang chạy |
+| Hướng dẫn tái lập | [INSTALL](../INSTALL.md) (cài, nâng cấp, gỡ, quay về bản trước); README (build từ mã nguồn). Build lại từ clone sạch trên Linux theo README đạt, sau khi sửa một test phụ thuộc môi trường (mục 6) | verified (Linux) |
 | Hiệu năng (Plan §10) | CPU idle và CPU animation **đạt** trên Linux sau bản sửa; RAM **không đạt**; độ trễ và Mac **chưa kết luận**. Chi tiết ở [PERFORMANCE](PERFORMANCE.md) và mục 4 | verified |
 | Bảo mật | [Rà bảo mật](SECURITY_REVIEW.md): không phát hiện lỗi nghiêm trọng/cao. Mục cao còn mở (cách ly IPC giữa các user): trên Linux, user `nobody` không kết nối được socket của app, và socket do `nobody` tạo không nhận kết nối nào từ hook; kiểm `peer_uid` và macOS chưa làm. Có test end-to-end: nhãn phiên độc hại đi qua hook thật không lọt vào stdout/stderr của app | verified (Linux, phần đã kiểm) |
 | Báo cáo phân phối | gói Mac chỉ ký ad-hoc, không ký Developer ID, chưa công chứng; `spctl` từ chối app. Linux chỉ `.deb`, chỉ X11/XWayland | verified |
@@ -66,7 +66,12 @@ Chi tiết theo nền tảng ở [ma trận tương thích](COMPATIBILITY.md). T
 
 ## 6. Build lại từ clone sạch
 
-Đang chạy; kết quả sẽ điền vào đây trước khi trình.
+Clone mới nhánh từ GitHub vào thư mục trống trên máy Linux, chạy đúng các lệnh trong README (`npm ci`, build frontend, `cargo test --workspace`, `npm test`, `npx tauri build --no-bundle`), trên bản cuối có thay đổi mã:
+
+- build app đạt; 43 test TS đạt;
+- Rust: 320 test đạt, **1 lỗi**, 2 bỏ qua có chủ ý. Test lỗi là test của script cài Rose: nó giả lập "chưa có `u2ac-pack`" nhưng vẫn để `/usr/bin` trong PATH, mà gói `.deb` vừa cài đã đặt `u2ac-pack` ở đó. Lỗi nằm ở test, không ở sản phẩm (script dùng bản đã cài là đúng ý). Đã sửa test để PATH chỉ chứa các lệnh script cần; test đạt 7/7 trên máy có cài gói.
+
+Nhãn: verified (Linux). Chưa build lại từ clone sạch trên Mac; CI macOS build từ checkout mới ở mỗi lần chạy.
 
 ## 7. Sự cố môi trường trong lúc làm
 
