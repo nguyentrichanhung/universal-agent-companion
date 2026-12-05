@@ -8,6 +8,18 @@ use u2ac_event_protocol::{
     presentation::PresentationState as P,
 };
 
+#[derive(Clone)]
+struct Identity {
+    label: Option<String>,
+    ordinal: u32,
+}
+
+struct Done {
+    at: u64,
+    // A completed turn uses the live identity until its session ends.
+    ended_identity: Option<Identity>,
+}
+
 #[derive(Default)]
 struct SessionState {
     ended: bool,
@@ -16,12 +28,11 @@ struct SessionState {
     tools: Vec<(String, T)>,
     // Stale requests remain in the legacy animation counts but no longer produce notices.
     approvals: HashMap<String, bool>,
-    label: Option<String>,
-    ordinal: u32,
+    identity: Option<Identity>,
     waiting_since: Option<u64>,
     // Kept independently of animation: only Claude can open an ID-less notice turn.
     notice_turn: Option<Option<String>>,
-    done_at: Option<u64>,
+    done: Option<Done>,
     children: u32,
     completed_at: Option<u64>,
     failed_at: Option<u64>,
@@ -47,14 +58,23 @@ impl SessionState {
             .filter(|_| !self.ended && !self.stale(now_ms))
     }
 
-    fn done_at(&self, now_ms: u64) -> Option<u64> {
-        self.done_at
-            .filter(|at| now_ms < at.saturating_add(NOTICE_DONE_MS))
+    fn end_notice_turn(&mut self, kind: E, now_ms: u64) {
+        self.notice_turn = None;
+        if kind == E::TurnCompleted {
+            self.done = Some(Done {
+                at: now_ms,
+                ended_identity: None,
+            });
+        }
+    }
+
+    fn ended_identity(&self) -> Option<&Identity> {
+        self.done.as_ref()?.ended_identity.as_ref()
     }
 
     fn retained(&self, now_ms: u64) -> bool {
-        if self.ended {
-            self.transient(now_ms).is_some() || self.done_at(now_ms).is_some()
+        if self.ended || self.identity.is_none() {
+            self.transient(now_ms).is_some() || self.done.is_some()
         } else {
             !self.stale_idle(now_ms)
         }
@@ -128,7 +148,15 @@ pub(crate) struct Sessions {
 
 impl Sessions {
     fn prune(&mut self, now_ms: u64) {
-        self.sessions.retain(|_, s| s.retained(now_ms));
+        self.sessions.retain(|_, s| {
+            if s.done
+                .as_ref()
+                .is_some_and(|done| now_ms >= done.at.saturating_add(NOTICE_DONE_MS))
+            {
+                s.done = None;
+            }
+            s.retained(now_ms)
+        });
     }
 
     fn make_room(&mut self, now_ms: u64) {
@@ -158,28 +186,40 @@ impl Sessions {
         now_ms: u64,
     ) -> &mut SessionState {
         let existing = self.sessions.get(&key);
-        let needs_ordinal = existing.is_none_or(|s| label.is_some() && s.label.as_deref() != label);
-        if existing.is_none() {
-            self.make_room(now_ms);
+        if existing
+            .and_then(|s| s.identity.as_ref())
+            .is_some_and(|p| label.is_none() || p.label.as_deref() == label)
+        {
+            return self.sessions.get_mut(&key).unwrap();
         }
-        let ordinal = needs_ordinal.then(|| {
-            let mut used = [false; MAX_SESSIONS];
+        let previous = existing.and_then(SessionState::ended_identity);
+        let identity = if let Some(previous) = previous.filter(|p| {
+            p.label.as_deref() == label
+                || (label.is_none() && existing.is_some_and(|s| s.identity.is_none()))
+        }) {
+            previous.clone()
+        } else {
+            if existing.is_none() {
+                self.make_room(now_ms);
+            }
+            // A session can have both a live identity and a frozen notice.
+            let mut used = [false; 2 * MAX_SESSIONS];
             for ((provider, _, _), s) in &self.sessions {
-                if *provider == key.0
-                    && s.label.as_deref() == label
-                    && (!s.ended || s.done_at(now_ms).is_some())
-                {
-                    used[s.ordinal as usize - 1] = true;
+                if *provider == key.0 {
+                    for identity in s.identity.iter().chain(s.ended_identity()) {
+                        if identity.label.as_deref() == label {
+                            used[identity.ordinal as usize - 1] = true;
+                        }
+                    }
                 }
             }
-            // At most MAX_SESSIONS - 1 other sessions can be in the target label group.
-            (used.iter().position(|taken| !taken).unwrap() + 1) as u32
-        });
+            Identity {
+                label: label.map(str::to_owned),
+                ordinal: (used.iter().position(|taken| !taken).unwrap() + 1) as u32,
+            }
+        };
         let s = self.sessions.entry(key).or_default();
-        if let Some(ordinal) = ordinal {
-            s.ordinal = ordinal;
-            s.label = label.map(str::to_owned);
-        }
+        s.identity = Some(identity);
         s
     }
 
@@ -187,13 +227,11 @@ impl Sessions {
         self.prune(now_ms);
         let key = (ev.provider, ev.host_id.clone(), ev.session_id.clone());
         if let Some(s) = self.sessions.get_mut(&key).filter(|s| s.ended) {
-            if s.done_at(now_ms).is_some() {
+            if s.done.is_some() {
                 // Keep the notice, but start fresh animation on the next accepted event.
                 *s = SessionState {
                     ended: true,
-                    label: s.label.take(),
-                    ordinal: s.ordinal,
-                    done_at: s.done_at,
+                    done: s.done.take(),
                     ..SessionState::default()
                 };
             } else {
@@ -201,19 +239,29 @@ impl Sessions {
             }
         }
         let existing = self.sessions.get_mut(&key);
-        match ev.event {
+        let notice_matches = match ev.event {
             E::SessionEnded => {
                 if existing.as_ref().is_some_and(|s| s.ended) {
                     return false;
                 }
-                if existing
-                    .is_some_and(|s| s.transient(now_ms).is_some() || s.done_at(now_ms).is_some())
+                if let Some(s) =
+                    existing.filter(|s| s.transient(now_ms).is_some() || s.done.is_some())
                 {
-                    let s = self.labeled_session(key, ev.session_label.as_deref(), now_ms);
+                    let has_identity = s.identity.is_some();
+                    let s = if has_identity {
+                        self.labeled_session(key, ev.session_label.as_deref(), now_ms)
+                    } else {
+                        s
+                    };
                     s.ended = true;
                     s.approvals.clear();
                     s.waiting_since = None;
                     s.notice_turn = None;
+                    let identity = s.identity.take();
+                    if let Some(done) = s.done.as_mut().filter(|done| done.ended_identity.is_none())
+                    {
+                        done.ended_identity = identity;
+                    }
                     return true;
                 }
                 return self.sessions.remove(&key).is_some();
@@ -222,30 +270,42 @@ impl Sessions {
                 let id = ev.turn_id.as_ref();
                 let animation_matches =
                     id.is_none() || existing.as_ref().and_then(|s| s.turn.as_ref()?.as_ref()) == id;
-                if let Some(s) = existing {
-                    let notice_matches = match ev.provider {
-                        Provider::Claude => animation_matches && s.notice_turn.is_some(),
-                        Provider::Codex => {
-                            id.is_some() && s.notice_turn.as_ref().and_then(Option::as_ref) == id
+                let notice_matches = existing.as_ref().is_some_and(|s| {
+                    !s.stale(now_ms)
+                        && match ev.provider {
+                            Provider::Claude => animation_matches && s.notice_turn.is_some(),
+                            Provider::Codex => {
+                                id.is_some()
+                                    && s.notice_turn.as_ref().and_then(Option::as_ref) == id
+                            }
                         }
-                    };
-                    if notice_matches && !s.stale(now_ms) {
-                        s.notice_turn = None;
-                        if ev.event == E::TurnCompleted {
-                            s.done_at = Some(now_ms);
-                        }
-                    }
-                }
+                });
                 // A matching Codex end may update notices after the legacy animation closed.
                 if !animation_matches {
-                    return false;
+                    if notice_matches {
+                        self.labeled_session(key, ev.session_label.as_deref(), now_ms)
+                            .end_notice_turn(ev.event, now_ms);
+                    }
+                    return notice_matches;
                 }
+                notice_matches
             }
-            _ => (),
-        }
+            _ => false,
+        };
 
-        // An uncorrelated tool or approval event still shows that the session is alive.
-        let s = self.labeled_session(key, ev.session_label.as_deref(), now_ms);
+        let opens_activity = matches!(
+            ev.event,
+            E::SessionStarted
+                | E::TurnStarted
+                | E::ToolStarted
+                | E::ApprovalRequested
+                | E::SubagentStarted
+        );
+        let s = match self.sessions.get_mut(&key) {
+            // Trailing events may drive animation, but don't reopen an ended session's identity.
+            Some(s) if s.identity.is_none() && !opens_activity => s,
+            _ => self.labeled_session(key, ev.session_label.as_deref(), now_ms),
+        };
         if s.stale(now_ms) {
             s.waiting_since = None;
             s.approvals.values_mut().for_each(|fresh| *fresh = false);
@@ -263,7 +323,7 @@ impl Sessions {
                     Provider::Claude => Some(None),
                     Provider::Codex => ev.turn_id.clone().map(Some),
                 };
-                s.done_at = None;
+                s.done = None;
                 s.completed_at = None;
                 s.failed_at = None;
                 s.interrupted_at = None;
@@ -301,7 +361,7 @@ impl Sessions {
                     .unwrap_or("__unattributed__");
                 s.approvals.insert(id.to_owned(), true);
                 s.waiting_since.get_or_insert(now_ms);
-                s.done_at = None;
+                s.done = None;
             }
             E::ApprovalResolved => {
                 if let Some(id) = &ev.tool_call_id {
@@ -309,6 +369,9 @@ impl Sessions {
                 }
             }
             E::TurnCompleted | E::TurnFailed | E::TurnInterrupted => {
+                if notice_matches {
+                    s.end_notice_turn(ev.event, now_ms);
+                }
                 s.turn = None;
                 s.tools.clear();
                 s.approvals.clear();
@@ -332,17 +395,22 @@ impl Sessions {
             .sessions
             .iter()
             .filter_map(|(key, s)| {
-                if let Some(at) = s.waiting_since(now_ms) {
-                    Some(((0, at, stable_key(key)), key.0, s, NoticeKind::Approval))
+                if let Some((at, identity)) = s.waiting_since(now_ms).zip(s.identity.as_ref()) {
+                    Some((
+                        (0, at, stable_key(key)),
+                        key.0,
+                        identity,
+                        NoticeKind::Approval,
+                    ))
                 } else {
-                    s.done_at(now_ms).map(|at| {
-                        (
-                            (1, u64::MAX - at, stable_key(key)),
-                            key.0,
-                            s,
-                            NoticeKind::Done,
-                        )
-                    })
+                    let done = s.done.as_ref()?;
+                    let identity = done.ended_identity.as_ref().or(s.identity.as_ref())?;
+                    Some((
+                        (1, u64::MAX - done.at, stable_key(key)),
+                        key.0,
+                        identity,
+                        NoticeKind::Done,
+                    ))
                 }
             })
             .collect();
@@ -351,10 +419,10 @@ impl Sessions {
         let items = candidates
             .into_iter()
             .take(MAX_NOTICES)
-            .map(|(_, provider, s, kind)| Notice {
+            .map(|(_, provider, identity, kind)| Notice {
                 provider,
-                label: s.label.clone(),
-                ordinal: s.ordinal,
+                label: identity.label.clone(),
+                ordinal: identity.ordinal,
                 kind,
             })
             .collect();

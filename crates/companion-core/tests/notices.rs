@@ -1,6 +1,9 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use u2ac_companion_core::{Connection, Core, NoticeKind, NoticeList, MAX_SESSIONS, STALE_MS};
-use u2ac_event_protocol::event::{AgentEvent, EventKind as E, Payload, Provider};
+use u2ac_event_protocol::{
+    event::{AgentEvent, EventKind as E, Payload, Provider},
+    presentation::PresentationState as P,
+};
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -27,10 +30,14 @@ fn apply(core: &mut Core, at: u64, session: u64, kind: E) {
     assert!(core.apply(&event(kind, session), at));
 }
 
-fn labeled(core: &mut Core, at: u64, session: u64, kind: E, label: &str) {
-    let mut ev = event(kind, session);
+fn with_label(mut ev: AgentEvent, label: &str) -> AgentEvent {
+    ev.schema_version = "1.1".into();
     ev.session_label = Some(label.into());
-    assert!(core.apply(&ev, at));
+    ev
+}
+
+fn labeled(core: &mut Core, at: u64, session: u64, kind: E, label: &str) {
+    assert!(core.apply(&with_label(event(kind, session), label), at));
 }
 
 fn done(core: &mut Core, at: u64, session: u64, label: &str) {
@@ -127,16 +134,26 @@ fn codex_done_requires_present_turn_ids() {
 #[test]
 fn codex_idless_completion_does_not_consume_open_notice_turn() {
     let mut core = Core::new(0);
-    codex_turn(&mut core, 0, E::TurnStarted, Some("current"));
+    let mut start = with_label(event(E::TurnStarted, 1), "before");
+    start.provider = Provider::Codex;
+    start.turn_id = Some("0000000000000001".into());
+    assert!(core.apply(&start, 0));
+    let mut other = with_label(event(E::SessionStarted, 2), "after");
+    other.provider = Provider::Codex;
+    assert!(core.apply(&other, 0));
     assert_eq!(
         codex_turn(&mut core, 1, E::TurnCompleted, None),
         NoticeList::empty()
     );
     let completed = core.observe(1);
     assert_eq!(completed.transient_until_ms, Some(2001));
+    let mut completion = with_label(event(E::TurnCompleted, 1), "after");
+    completion.provider = Provider::Codex;
+    completion.turn_id = start.turn_id;
+    let applied = core.apply(&completion, 2);
     assert_eq!(
-        items(&codex_turn(&mut core, 2, E::TurnCompleted, Some("current"))),
-        [(None, 1, NoticeKind::Done)]
+        (applied, items(&core.notices(2))),
+        (true, vec![(Some("after"), 2, NoticeKind::Done)])
     );
     assert_eq!(core.observe(2), completed);
 }
@@ -213,14 +230,26 @@ fn late_tool_completion_preserves_ended_done_until_original_expiry() {
     labeled(&mut core, 0, 1, E::SessionStarted, "demo");
     done(&mut core, 10, 2, "demo");
     apply(&mut core, 11, 2, E::SessionEnded);
-    let mut late_tool = event(E::ToolCompleted, 2);
-    late_tool.tool_call_id = Some("late-tool".into());
+    let mut late_tool = with_label(event(E::ToolCompleted, 2), "other");
+    late_tool.tool_call_id = Some("0000000000000001".into());
     assert!(core.apply(&late_tool, 12));
+    assert_eq!(core.observe(12).state, P::Idle);
+    labeled(&mut core, 10_009, 2, E::ToolFailed, "other");
     assert_eq!(
         items(&core.notices(10_009)),
         [(Some("demo"), 2, NoticeKind::Done)]
     );
     assert_eq!(core.notices(10_010), NoticeList::empty());
+    assert_eq!(core.observe(10_010).state, P::Error);
+    labeled(&mut core, 10_010, 3, E::ApprovalRequested, "other");
+    labeled(&mut core, 10_010, 4, E::ApprovalRequested, "demo");
+    assert_eq!(
+        items(&core.notices(10_010)),
+        [
+            (Some("other"), 1, NoticeKind::Approval),
+            (Some("demo"), 2, NoticeKind::Approval),
+        ]
+    );
 }
 
 #[test]
@@ -299,9 +328,8 @@ fn ordinals_stable_and_reuse_lowest_free() {
         items(&core.notices(5)),
         [(Some("other"), 2, Approval), (Some("other"), 1, Approval)]
     );
-    let mut ev = event(E::ApprovalRequested, 4);
+    let mut ev = with_label(event(E::ApprovalRequested, 4), "other");
     ev.provider = Provider::Codex;
-    ev.session_label = Some("other".into());
     assert!(core.apply(&ev, 6));
     let list = core.notices(6);
     assert_eq!(list.items[2].provider, Provider::Codex);
