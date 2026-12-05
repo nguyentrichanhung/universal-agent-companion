@@ -8,7 +8,7 @@ WebKitGTK transparent WebView retains pixels from previously hidden or replaced 
 
 - WebKitGTK 2.50.4, GTK 3
 - Ubuntu 22.04, GNOME on Xorg
-- NVIDIA RTX A5000 with proprietary NVIDIA driver
+- NVIDIA RTX A5000, NVIDIA driver 595.99.02 (open kernel module)
 
 ## Steps to reproduce
 
