@@ -35,9 +35,12 @@ def descendants(rows, root):
         found.update(more)
 
 
+STATES = frozenset('idle greet processing planning working coding reading searching terminal testing waiting completed error interrupted sleeping multi_agent unknown disconnected'.split())
+
+
 def state_line(line):
     match = re.fullmatch(r'STATE ([a-z_]+) source=(live|preview|demo)', line.strip())
-    return match.groups() if match else None
+    return match.groups() if match and match[1] in STATES else None
 
 
 def snapshot(root):
@@ -48,11 +51,16 @@ def snapshot(root):
     return {pid: rows[pid] for pid in descendants(rows, root)}
 
 
+def ram_verdict(mean_bytes):
+    return 'pass' if mean_bytes < 150_000_000 else 'fail'
+
+
 def sample(root, duration, interval):
     previous = snapshot(root)
     start = last = time.monotonic()
     rss = [sum(row[1] for row in previous.values()) / 1024]
     cpu = 0.0
+    uncertainty = 0.0
     while time.monotonic() - start < duration:
         time.sleep(min(interval, max(0, duration - (time.monotonic() - start))))
         current = snapshot(root)
@@ -61,11 +69,17 @@ def sample(root, duration, interval):
             old = previous.get(pid)
             if old and old[3] == row[3]:
                 cpu += max(0, row[2] - old[2])
+                uncertainty += 1
             elif not old:
                 cpu += row[2]
+                uncertainty += 1
         rss.append(sum(row[1] for row in current.values()) / 1024)
         previous, last = current, now
-    print(f'samples={len(rss)} seconds={last-start:.2f} RSS_MiB_mean={statistics.mean(rss):.2f} RSS_MiB_min={min(rss):.2f} RSS_MiB_max={max(rss):.2f} CPU_percent={100*cpu/(last-start):.2f}')
+    elapsed = last - start
+    low = 100 * max(0, cpu - uncertainty) / elapsed
+    high = 100 * (cpu + uncertainty) / elapsed
+    idle = 'pass' if high < 1 else 'fail' if low >= 1 else 'inconclusive'
+    print(f'samples={len(rss)} seconds={elapsed:.2f} RSS_MiB_mean={statistics.mean(rss):.2f} RSS_MiB_min={min(rss):.2f} RSS_MiB_max={max(rss):.2f} RAM_mean={ram_verdict(statistics.mean(rss) * 1024 * 1024)} CPU_percent={100*cpu/elapsed:.2f} CPU_percent_range=[{low:.2f},{high:.2f}] CPU_idle={idle}')
 
 
 def main():

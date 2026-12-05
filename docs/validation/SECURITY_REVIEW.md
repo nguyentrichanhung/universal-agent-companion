@@ -7,7 +7,7 @@ Phạm vi: Plan v0.1 §6 và bảng Security §10, đối chiếu mã và test h
 | Không telemetry, dịch vụ ngoài mặc định | thiếu test chặn mọi kết nối ngoài; cần kiểm trên bản gộp. |
 | Input hook chỉ cục bộ, allowlist, không log nội dung thô | `crates/event-protocol/tests/normalize.rs::never_leaks_raw_content`; thiếu kiểm toàn bộ log/tệp. |
 | IPC chỉ user hiện tại, kiểm peer | `crates/event-protocol/tests/new_contract.rs::peer_uid_matches_own_uid`; thiếu test từ peer UID khác. |
-| Quyền socket/thư mục và chủ sở hữu | `crates/hook-bridge/tests/fail_open.rs::sender_rejects_socket_open_to_others`, `sender_and_listener_reject_existing_unsafe_directory`; `crates/event-protocol/src/socket.rs::tests::rejects_existing_private_directory_owned_by_another_user` có thể tự bỏ qua khi không có thư mục phù hợp. Thiếu test socket thực do user khác sở hữu. |
+| Quyền socket/thư mục và chủ sở hữu | `crates/hook-bridge/tests/fail_open.rs::sender_rejects_socket_open_to_others`, `sender_and_listener_reject_existing_unsafe_directory`; `crates/event-protocol/src/socket.rs::tests::rejects_existing_private_directory_owned_by_another_user` có thể tự bỏ qua khi không có thư mục phù hợp. `crates/event-protocol/src/socket.rs::tests::socket_owner_must_match_expected_uid` dùng socket thật, giữ nguyên quyền và thư mục, thay UID kỳ vọng để kiểm nhánh chủ sở hữu; chưa kiểm socket thật do user khác tạo. |
 | Xác thực thông điệp, giới hạn kích thước | `apps/desktop/src-tauri/tests/ingress.rs::drops_invalid_and_oversized_lines` gửi JSON sai, sự kiện sai và dòng > MAX_LINE rồi xác nhận sự kiện hợp lệ tiếp theo; `crates/event-protocol/src/socket.rs::tests::read_lines_caps_and_drains_oversized_lines`. |
 | Giới hạn bộ nhớ, hàng đợi, kết nối và tốc độ | `apps/desktop/src-tauri/tests/ingress.rs::ingress_bounds_connections`, `ingress_bounds_slow_peer`, `ingress_drops_oldest_during_paused_consumer_burst`; thiếu test giới hạn tốc độ yêu cầu tổng thể. |
 | Đầu vào provider không tin cậy | `crates/hook-bridge/tests/fail_open.rs::oversized_and_malformed_input_fail_open`; `crates/event-protocol/tests/schema.rs::rejects_invalid_values_in_known_event_fields`. |
@@ -21,6 +21,10 @@ Phạm vi: Plan v0.1 §6 và bảng Security §10, đối chiếu mã và test h
 | Backup cấu hình và rollback an toàn | `crates/setup/tests/cli.rs::install_rolls_back_provider_on_failure`, `status_marks_unsafe_and_malformed_configs_unchecked`; thiếu kiểm mọi cấu hình và rollback gói đã cài. |
 | Nhãn độc HTML, bidi, Unicode dài tới NoticeList; hiển thị chữ thô | thiếu: chờ T1/T2/T4 gộp và test đầu-cuối; không triển khai trong lane này. |
 | Không có đường dẫn đầy đủ, prompt, nhãn trong log/snapshot/tệp | `crates/event-protocol/tests/normalize.rs::never_leaks_raw_content` chỉ bao phủ event chuẩn hoá hiện tại; thiếu kịch bản log app với nhãn và kiểm snapshot/tệp sau khi T1/T2/T4 gộp. NoticeList được phép chứa nhãn, không phải đường dẫn đầy đủ. |
+
+## Bước 3 vẫn mở sau khi gộp
+
+Trên bản đã gộp T1/T2/T4, bổ sung và chạy test gửi nhãn giả độc (HTML, bidi và dài) qua luồng hook/socket thật tới `NoticeList`; xác nhận chính xác nhãn đã làm sạch. Trong cùng kịch bản thu **nguyên stdout và stderr của app**, không qua `perf.py states`, và xác nhận cả hai không chứa canary nhãn thô hoặc `/home`. Dùng HOME/XDG tạm và không ghi nội dung thử vào repo. Chỉ đóng Bước 3 khi cả hai phép kiểm thực sự chạy thành công; bản hiện tại còn stub `Core::notices` và chưa có luồng nhãn hoàn chỉnh.
 
 ## Phân loại và xử lý
 
