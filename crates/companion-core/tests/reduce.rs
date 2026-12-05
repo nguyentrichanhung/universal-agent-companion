@@ -28,6 +28,7 @@ fn event(kind: E, id: &str, category: Option<T>, session: &str) -> AgentEvent {
         payload: Payload {
             tool_category: category,
         },
+        session_label: None,
     }
 }
 fn apply(s: &mut Core, k: E, id: &str, c: Option<T>, session: &str, t: u64) {

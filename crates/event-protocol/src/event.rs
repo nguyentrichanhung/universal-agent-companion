@@ -67,6 +67,9 @@ pub struct AgentEvent {
     pub event: EventKind,
     pub occurred_at: String,
     pub payload: Payload,
+    /// Last component of the session's working directory (schema 1.1); never a full path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_label: Option<String>,
 }
 
 pub fn validate(event: &AgentEvent) -> Result<(), String> {

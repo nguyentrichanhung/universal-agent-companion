@@ -60,5 +60,6 @@ pub fn normalize(
         payload: Payload {
             tool_category: get("tool_name").map(|name| tool_category(provider, name)),
         },
+        session_label: None,
     })
 }
