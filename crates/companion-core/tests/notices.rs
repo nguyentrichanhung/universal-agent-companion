@@ -185,6 +185,26 @@ fn codex_end_of_animation_turn_preserves_another_turns_approval() {
 }
 
 #[test]
+fn codex_interrupt_preserves_another_turns_unattributed_approval() {
+    let trace: Vec<AgentEvent> = include_str!("../../../fixtures/codex/interactive-linux.jsonl")
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let mut core = Core::new(0);
+
+    // Replay trace lines 8 → 4 → 5 without the turn or tool starts.
+    assert!(core.apply(&trace[7], 0));
+    assert!(core.apply(&trace[3], 1));
+    assert!(core.apply(&trace[4], 2));
+    assert_eq!(items(&core.notices(2)), [(None, 1, NoticeKind::Approval)]);
+    assert_eq!(core.observe(2).pending_approvals, 1);
+
+    assert!(core.apply(&trace[9], 3)); // end the remaining turn
+    assert_eq!(core.notices(3), NoticeList::empty());
+    assert_eq!(core.observe(3).pending_approvals, 0);
+}
+
+#[test]
 fn codex_end_of_unobserved_turn_updates_the_session_label_without_done() {
     let (approval, mut end) = codex_interrupted_approval();
     end.event = E::TurnCompleted;
