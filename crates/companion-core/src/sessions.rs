@@ -438,10 +438,12 @@ impl Sessions {
                 if notice_matches {
                     s.end_notice_turn(ev.event, now_ms);
                 }
+                // An ID-less end closes the open turn, not approvals of other known turns.
+                let end_id = ev.turn_id.clone().or_else(|| s.turn.clone().flatten());
                 s.turn = None;
                 s.tools.clear();
                 s.approvals.retain(|key, _| {
-                    matches!((&ev.turn_id, &key.turn_id), (Some(end), Some(turn)) if end != turn)
+                    matches!((&end_id, &key.turn_id), (Some(end), Some(turn)) if end != turn)
                 });
                 s.completed_at = (ev.event == E::TurnCompleted).then_some(now_ms);
                 s.failed_at = (ev.event == E::TurnFailed).then_some(now_ms);

@@ -696,3 +696,20 @@ fn late_matched_done_lasts_ten_seconds_even_when_stale() {
     assert_eq!(core.observe(end + 9_999).state, P::Idle);
     assert_eq!(core.notices(end + 10_000), NoticeList::empty());
 }
+
+#[test]
+fn idless_codex_end_keeps_another_turns_approval() {
+    let mut core = Core::new(0);
+    codex_turn(&mut core, 0, E::TurnStarted, Some("000000000000000a"));
+    for (at, turn) in [(1, "000000000000000a"), (2, "000000000000000b")] {
+        let mut approval = event(E::ApprovalRequested, 1);
+        approval.provider = Provider::Codex;
+        approval.turn_id = Some(turn.into());
+        assert!(core.apply(&approval, at));
+    }
+    assert_eq!(core.observe(2).pending_approvals, 2);
+    // The ID-less end closes the open turn A only; B's approval must stay visible.
+    codex_turn(&mut core, 3, E::TurnInterrupted, None);
+    assert_eq!(core.observe(3).pending_approvals, 1);
+    assert_eq!(items(&core.notices(3)), [(None, 1, NoticeKind::Approval)]);
+}
