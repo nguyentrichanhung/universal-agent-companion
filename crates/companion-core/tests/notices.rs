@@ -545,13 +545,24 @@ fn late_matched_end_clears_approval_notice() {
         let mut approval = event(E::ApprovalRequested, 1);
         approval.provider = Provider::Codex;
         assert!(core.apply(&approval, 2));
-        let before = core.observe(2).pending_approvals;
+        assert_eq!(core.observe(2).pending_approvals, 1);
         assert_eq!(
             items(&codex_turn(&mut core, 3, kind, Some(TURN_A))),
             expected,
             "{kind:?}"
         );
-        assert!(core.observe(3).pending_approvals <= before);
+        // Legacy animation counts are untouched by the notice-side reset.
+        assert_eq!(core.observe(3).pending_approvals, 1);
+        // The stale approval must not come back once a later, distinct approval resolves.
+        let mut next = event(E::ApprovalRequested, 1);
+        next.provider = Provider::Codex;
+        next.tool_call_id = Some("000000000000000b".into());
+        assert!(core.apply(&next, 4));
+        let mut resolved = event(E::ToolCompleted, 1);
+        resolved.provider = Provider::Codex;
+        resolved.tool_call_id = next.tool_call_id.clone();
+        assert!(core.apply(&resolved, 5));
+        assert_eq!(core.notices(5), NoticeList::empty(), "{kind:?}");
     }
 }
 
