@@ -49,6 +49,44 @@ class PerformanceTests(unittest.TestCase):
         snapshots = [{10: (1, 100, n / 100, 'start', .01)} for n in range(61)]
         self.assertIn('CPU_verdict=inconclusive', self.run_samples(snapshots))
 
+    def linux_snapshot(self, missing):
+        ps = '10 1 100 00:00 Mon Jan  1 00:00:00 2024\n11 10 100 00:00 Mon Jan  1 00:00:00 2024'
+        stat = '10 (test) S 1 ' + ' '.join(['0'] * 20)
+        process = mock.Mock(pid=99, returncode=0)
+        process.communicate.return_value = (ps, '')
+        def fake_open(path, *args, **kwargs):
+            if path == f'/proc/{missing}/stat':
+                raise FileNotFoundError(path)
+            return mock.mock_open(read_data=stat)()
+        with patch.object(perf.sys, 'platform', 'linux'), \
+             patch.object(perf.subprocess, 'Popen', return_value=process), \
+             patch('builtins.open', side_effect=fake_open):
+            return perf.snapshot(10)
+
+    def test_child_exiting_after_ps_is_counted_as_lost(self):
+        before = perf.DROPPED
+        self.assertEqual(set(self.linux_snapshot(11)), {10})
+        self.assertEqual(perf.DROPPED, before + 1)
+
+    def test_root_exiting_after_ps_reports_not_running(self):
+        with self.assertRaisesRegex(RuntimeError, 'root process is not running'):
+            self.linux_snapshot(10)
+
+    def test_dropped_child_during_sampling_never_passes(self):
+        root = {10: (1, 100, 0, 'root', .0001)}
+        calls = iter(range(61))
+        def snap(_):
+            if next(calls) == 30:
+                perf.DROPPED += 1
+            return root
+        output = io.StringIO()
+        ticks = iter([0] + [x for n in range(1, 61) for x in (n - 1, n - 1, n)] + [60])
+        with patch.object(perf, 'snapshot', side_effect=snap), \
+             patch.object(perf.time, 'monotonic', side_effect=lambda: next(ticks)), \
+             patch.object(perf.time, 'sleep'), redirect_stdout(output):
+            perf.sample(10, 60, 1)
+        self.assertIn('CPU_verdict=inconclusive', output.getvalue())
+
     def test_exited_child_makes_pass_inconclusive(self):
         root = (1, 100, 0, 'root', .01)
         snapshots = [{10: root, 11: (10, 100, 0, 'child', .01)}] + [{10: root}] * 60

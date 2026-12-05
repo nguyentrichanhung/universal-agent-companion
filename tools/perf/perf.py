@@ -45,7 +45,11 @@ def state_line(line):
     return match.groups() if match and match[1] in STATES else None
 
 
+# Processes seen by `ps` that exited before their counters could be read.
+DROPPED = 0
+
 def snapshot(root):
+    global DROPPED
     command = ['ps', '-axo', 'pid=,ppid=,rss=,time=,lstart=']
     process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     output, error = process.communicate()
@@ -63,8 +67,11 @@ def snapshot(root):
                 with open(f'/proc/{pid}/stat') as f:
                     fields = f.read().rsplit(')', 1)[1].split()
             except (FileNotFoundError, ProcessLookupError):
-                # Exited after `ps`: drop it so the sampler counts it as gone.
+                if pid == root:
+                    raise RuntimeError('root process is not running')
+                # Exited after `ps`: its CPU time is unknown, so the sampler must not pass.
                 del tree[pid]
+                DROPPED += 1
                 continue
             tree[pid] = (int(fields[1]), row[1],
                          (int(fields[11]) + int(fields[12])) / hz,
@@ -77,6 +84,7 @@ def ram_verdict(mean_bytes):
 
 
 def sample(root, duration, interval, limit=1.0):
+    dropped = DROPPED
     previous = snapshot(root)
     start = last = time.monotonic()
     rss = [sum(row[1] for row in previous.values()) / 1024]
@@ -107,6 +115,7 @@ def sample(root, duration, interval, limit=1.0):
                 identities.add(identity)
         rss.append(sum(row[1] for row in current.values()) / 1024)
         previous, last = current, now
+    lost |= DROPPED != dropped
     elapsed = last - start
     low = 100 * max(0, cpu - uncertainty) / elapsed
     high = 100 * (cpu + uncertainty) / elapsed
