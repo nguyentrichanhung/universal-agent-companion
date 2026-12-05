@@ -133,3 +133,11 @@ it('preloads a shared core asset again after switching packs', async () => {
     await vi.waitFor(() => expect(idlePreloads()).toBe(2));
   } finally { vi.unstubAllGlobals(); }
 });
+
+it('settles the looping idle pose', async () => {
+  try {
+    const { layers } = await setupSwitch(false);
+    const idle = layers.find((layer) => !layer.hidden && layer.src === view.states.idle.asset_url);
+    expect(idle?.className).toBe(`anim-${view.states.idle.animation} anim-settle`);
+  } finally { vi.unstubAllGlobals(); }
+});
