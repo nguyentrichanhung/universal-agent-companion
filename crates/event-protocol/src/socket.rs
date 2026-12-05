@@ -25,11 +25,13 @@ pub fn private_dir_ok(dir: &Path) -> bool {
 
 /// Sender-side check: private parent dir and the endpoint is our own 0600 socket, not a symlink.
 pub fn private_socket_ok(path: &Path) -> bool {
+    private_socket_ok_for_uid(path, unsafe { libc::geteuid() })
+}
+
+fn private_socket_ok_for_uid(path: &Path, uid: u32) -> bool {
     private_dir_ok(parent_dir(path))
         && fs::symlink_metadata(path).is_ok_and(|meta| {
-            meta.file_type().is_socket()
-                && meta.uid() == unsafe { libc::geteuid() }
-                && meta.mode() & 0o077 == 0
+            meta.file_type().is_socket() && meta.uid() == uid && meta.mode() & 0o077 == 0
         })
 }
 
@@ -240,6 +242,22 @@ mod tests {
         } else {
             eprintln!("skipped: no foreign 0700 directory available");
         }
+    }
+
+    #[test]
+    fn socket_owner_must_match_expected_uid() {
+        let dir = std::env::temp_dir().join(format!("u2ac-owner-test-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        fs::set_permissions(&dir, Permissions::from_mode(0o700)).unwrap();
+        let path = dir.join("test.sock");
+        let _listener = UnixListener::bind(&path).unwrap();
+        fs::set_permissions(&path, Permissions::from_mode(0o600)).unwrap();
+        let uid = unsafe { libc::geteuid() };
+        assert!(private_socket_ok(&path));
+        assert!(private_socket_ok_for_uid(&path, uid));
+        assert!(!private_socket_ok_for_uid(&path, uid.wrapping_add(1)));
+        fs::remove_file(path).unwrap();
+        fs::remove_dir(dir).unwrap();
     }
 
     #[test]
