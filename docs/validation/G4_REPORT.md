@@ -61,7 +61,7 @@ Chi tiết theo nền tảng ở [ma trận tương thích](COMPATIBILITY.md). T
 
 - `v0.2.0-rc.1`: thử luồng phát hành, kiểm checksum, rồi xoá bản nháp và tag.
 - `v0.2.0-rc.2`: dùng cho phần cài, nâng cấp, gỡ, rollback; bản nháp còn trên GitHub.
-- `v0.2.0-rc.3`: bản cuối, có bản sửa CPU; bản nháp còn trên GitHub, đang cài trên cả hai máy. Một lần CI của tag `rc.2` lỗi do một test thời gian thực chập chờn trên macOS (có từ trước P4); chạy lại thì xanh.
+- `v0.2.0-rc.3`: có bản sửa CPU; bản nháp còn trên GitHub, đang cài trên cả hai máy. Các số đo và phần kiểm nhiều phiên dùng bản này. Từ `rc.3` tới bản cuối của nhánh chỉ đổi một tệp test Rust và tài liệu, nên mã sản phẩm trùng nhau. Một lần CI của tag `rc.2` lỗi do một test thời gian thực chập chờn trên macOS (có từ trước P4); chạy lại thì xanh.
 - Sau khi G4 được duyệt: gộp vào `main`, đặt tag `v0.2.0` để tạo Release nháp, chủ dự án công bố; xoá các bản nháp rc.
 
 ## 6. Build lại từ clone sạch
