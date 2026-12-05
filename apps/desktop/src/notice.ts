@@ -1,5 +1,5 @@
 import type { Notice, NoticeList } from '@u2ac/character-engine';
-import { watchValue } from './ipc';
+import { watchNotices } from './ipc';
 
 export function noticeText(notice: Notice): string {
   const provider = notice.provider === 'claude' ? 'Claude' : 'Codex';
@@ -21,6 +21,6 @@ export function renderNotices(root: HTMLElement, list: NoticeList): void {
 
 const root = globalThis.document?.getElementById('notices');
 if (root) {
-  void watchValue<NoticeList>('u2ac://notices', 'get_notices', list => renderNotices(root, list))
+  void watchNotices(list => renderNotices(root, list))
     .catch(() => console.error('Không tải được dòng tin'));
 }

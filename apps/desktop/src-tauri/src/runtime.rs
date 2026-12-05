@@ -261,7 +261,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "enabled after T2 merge"]
     fn notices_emit_only_on_change() {
         let (mut runtime, _) = runtime_with_clock();
         let script = demo_script();
@@ -283,7 +282,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "enabled after T2 merge"]
     fn notices_ignore_demo_and_preview() {
         let (mut runtime, clock) = runtime_with_clock();
         runtime.start_demo(0);
@@ -312,7 +310,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "enabled after T2 merge"]
     fn done_notice_expires_without_events() {
         let (mut runtime, clock) = runtime_with_clock();
         let script = demo_script();

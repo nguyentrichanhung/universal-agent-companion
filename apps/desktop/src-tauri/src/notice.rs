@@ -1,6 +1,6 @@
 use tauri::{
-    window::Color, AppHandle, LogicalSize, Manager, PhysicalPosition, PhysicalSize, WebviewUrl,
-    WebviewWindow, WebviewWindowBuilder,
+    window::Color, AppHandle, LogicalPosition, LogicalSize, Manager, PhysicalPosition,
+    PhysicalSize, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
 };
 use u2ac_companion_core::NoticeList;
 
@@ -43,6 +43,26 @@ pub fn notice_position(
         x.clamp(left, max_x).min(i64::from(i32::MAX)) as i32,
         i64::from(avatar.y).clamp(top, max_y) as i32,
     )
+}
+
+fn notice_geometry(
+    avatar: PhysicalPosition<i32>,
+    avatar_size: PhysicalSize<u32>,
+    work_pos: PhysicalPosition<i32>,
+    work_size: PhysicalSize<u32>,
+    rows: usize,
+    scale: f64,
+) -> (LogicalSize<f64>, LogicalPosition<f64>) {
+    let size = LogicalSize::new(WIDTH, notice_height(rows));
+    let position = notice_position(
+        avatar,
+        avatar_size,
+        work_pos,
+        work_size,
+        size.to_physical(scale),
+        (GAP * scale).round() as i32,
+    );
+    (size, position.to_logical(scale))
 }
 
 pub fn create_notice_window(main: &WebviewWindow) -> tauri::Result<()> {
@@ -119,25 +139,24 @@ fn place_notice(main: &WebviewWindow, window: &WebviewWindow, rows: usize) -> ta
     };
     let work = monitor.work_area();
     let scale = monitor.scale_factor();
-    let size = LogicalSize::new(WIDTH, notice_height(rows));
-    let position = notice_position(
+    let (size, position) = notice_geometry(
         main.outer_position()?,
         main.outer_size()?,
         work.position,
         work.size,
-        size.to_physical(scale),
-        (GAP * scale).round() as i32,
+        rows,
+        scale,
     );
     window.set_size(size)?;
     // The notice can still be on the old monitor; use the avatar monitor's scale.
-    window.set_position(position.to_logical::<f64>(scale))?;
+    window.set_position(position)?;
     Ok(true)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{notice_height, notice_position, visible_rows};
-    use tauri::{PhysicalPosition as Pos, PhysicalSize as Size};
+    use super::{notice_geometry, notice_height, visible_rows};
+    use tauri::{LogicalPosition, LogicalSize, PhysicalPosition as Pos, PhysicalSize as Size};
     use u2ac_companion_core::{Notice, NoticeKind, NoticeList};
     use u2ac_event_protocol::event::Provider;
 
@@ -176,45 +195,68 @@ mod tests {
     #[test]
     fn notice_right_of_avatar_top_aligned() {
         assert_eq!(
-            notice_position(
+            notice_geometry(
                 Pos::new(240, 100),
                 Size::new(320, 320),
                 Pos::new(0, 30),
                 Size::new(1920, 1050),
-                Size::new(360, 44),
-                8
+                1,
+                1.0,
             ),
-            Pos::new(568, 100)
+            (
+                LogicalSize::new(360.0, 44.0),
+                LogicalPosition::new(568.0, 100.0)
+            )
         );
     }
 
     #[test]
     fn notice_flips_left_at_right_edge() {
         assert_eq!(
-            notice_position(
+            notice_geometry(
                 Pos::new(1600, 100),
                 Size::new(320, 320),
                 Pos::new(0, 30),
                 Size::new(1920, 1050),
-                Size::new(360, 44),
-                8
+                1,
+                1.0,
             ),
-            Pos::new(1232, 100)
+            (
+                LogicalSize::new(360.0, 44.0),
+                LogicalPosition::new(1232.0, 100.0)
+            )
         );
     }
 
     #[test]
     fn notice_stays_on_avatar_monitor() {
         assert_eq!(
-            notice_position(
+            notice_geometry(
                 Pos::new(2110, 980),
                 Size::new(320, 320),
                 Pos::new(1920, 75),
                 Size::new(800, 925),
-                Size::new(360, 128),
-                8
+                4,
+                1.0,
             ),
-            Pos::new(1920, 872)
+            (
+                LogicalSize::new(360.0, 128.0),
+                LogicalPosition::new(1920.0, 872.0)
+            )
         );
+    }
+
+    #[test]
+    fn notice_flips_left_at_double_scale() {
+        let (size, position) = notice_geometry(
+            Pos::new(3300, 200),
+            Size::new(540, 540),
+            Pos::new(0, 60),
+            Size::new(3840, 2100),
+            2,
+            2.0,
+        );
+        assert_eq!(size.to_physical::<u32>(2.0), Size::new(720, 144));
+        assert_eq!(position.to_physical::<i32>(2.0), Pos::new(2564, 200));
     }
 }

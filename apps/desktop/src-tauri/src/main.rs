@@ -221,6 +221,11 @@ fn get_notices(
     Ok(shell.current_notices())
 }
 
+fn notice_change_event(change: Option<NoticeList>) -> Option<(&'static str, &'static str, ())> {
+    // Tauri also delivers targeted events to wildcard listeners in other windows.
+    change.map(|_| (NOTICE_WINDOW, NOTICES_EVENT, ()))
+}
+
 fn sync_notices(app: &AppHandle) {
     if let Some(shell) = app.try_state::<Shell>() {
         notice::sync_notice_window(app, &shell.current_notices());
@@ -898,8 +903,8 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
             log_snapshot(&snapshot);
             let _ = handle.emit_to("main", SNAPSHOT_EVENT, snapshot);
         }
-        if let Some(notices) = notices {
-            let _ = handle.emit_to(NOTICE_WINDOW, NOTICES_EVENT, notices);
+        if let Some((target, name, payload)) = notice_change_event(notices) {
+            let _ = handle.emit_to(target, name, payload);
             let app = handle.clone();
             let _ = handle.run_on_main_thread(move || sync_notices(&app));
         }
@@ -973,6 +978,30 @@ mod common;
 mod tests {
     use super::{common::TestDir, Settings};
     use std::fs;
+
+    #[test]
+    fn wildcard_listener_in_another_window_receives_no_notice_label() {
+        use super::notice_change_event;
+        use u2ac_companion_core::{Notice, NoticeKind, NoticeList};
+        use u2ac_event_protocol::event::Provider;
+
+        let notices = NoticeList {
+            items: vec![Notice {
+                provider: Provider::Claude,
+                label: Some("private-project".into()),
+                ordinal: 1,
+                kind: NoticeKind::Approval,
+            }],
+            ..NoticeList::empty()
+        };
+        let (target, name, payload) = notice_change_event(Some(notices)).unwrap();
+        assert_eq!((target, name), ("notice", "u2ac://notices"));
+        // Tauri also forwards the same wire payload to wildcard listeners in main/preview.
+        assert_eq!(
+            serde_json::to_value(payload).unwrap(),
+            serde_json::Value::Null
+        );
+    }
 
     #[test]
     fn recovery_waits_for_import_and_warns_on_timeout() {
