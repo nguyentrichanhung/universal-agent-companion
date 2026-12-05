@@ -377,3 +377,38 @@ fn hook_sends_only_cwd_basename() {
     assert!(!line.contains("SECRET_PATH"));
     fs::remove_dir_all(d).unwrap();
 }
+
+#[test]
+fn capture_omits_session_label_and_parent_path() {
+    let d = dir();
+    let path = d.join("private/socket");
+    let out = d.join("out.jsonl");
+    let listener = Capture(
+        Command::new(env!("CARGO_BIN_EXE_u2ac-listen"))
+            .arg(&out)
+            .env("U2AC_SOCKET", &path)
+            .spawn()
+            .unwrap(),
+    );
+    let start = Instant::now();
+    while !path.exists() && start.elapsed() < Duration::from_secs(3) {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let mut input: serde_json::Value = serde_json::from_slice(PAYLOAD).unwrap();
+    input["cwd"] = "/home/SECRET_PARENT/PRIVATE_PROJECT".into();
+    hook(&path, &serde_json::to_vec(&input).unwrap());
+    let start = Instant::now();
+    while !fs::read_to_string(&out).unwrap_or_default().ends_with('\n')
+        && start.elapsed() < Duration::from_secs(3)
+    {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    drop(listener);
+    let captured = fs::read_to_string(&out).unwrap();
+    let event: AgentEvent = serde_json::from_str(&captured).unwrap();
+    assert!(u2ac_event_protocol::event::validate(&event).is_ok());
+    assert_eq!(event.session_label, None);
+    assert!(!captured.contains("PRIVATE_PROJECT"));
+    assert!(!captured.contains("SECRET_PARENT"));
+    fs::remove_dir_all(d).unwrap();
+}

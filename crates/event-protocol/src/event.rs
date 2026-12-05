@@ -68,8 +68,18 @@ pub struct AgentEvent {
     pub occurred_at: String,
     pub payload: Payload,
     /// Last component of the session's working directory (schema 1.1); never a full path.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_label",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub session_label: Option<String>,
+}
+
+fn deserialize_label<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<String>, D::Error> {
+    String::deserialize(deserializer).map(Some)
 }
 
 pub(crate) fn label_char_ok(c: char) -> bool {

@@ -146,3 +146,26 @@ fn versions_and_labels_match_schema_and_validation() {
         assert_eq!(validator.is_valid(&value), valid, "schema: {value}");
     }
 }
+
+#[test]
+fn explicit_null_label_is_rejected_by_rust_and_schema() {
+    use u2ac_event_protocol::event::AgentEvent;
+    let schema = schema();
+    let validator = jsonschema::validator_for(&schema).unwrap();
+    let mut value: serde_json::Value = serde_json::from_str(
+        include_str!("../../../fixtures/synthetic/lifecycle.jsonl")
+            .lines()
+            .next()
+            .unwrap(),
+    )
+    .unwrap();
+    for version in ["1.0", "1.1"] {
+        value["schema_version"] = version.into();
+        value["session_label"] = serde_json::Value::Null;
+        assert!(!validator.is_valid(&value), "schema: {version}");
+        assert!(
+            serde_json::from_value::<AgentEvent>(value.clone()).is_err(),
+            "Rust: {version}"
+        );
+    }
+}

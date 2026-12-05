@@ -235,6 +235,10 @@ fn session_label_sanitizes_hostile_names() {
         session_label(&format!("/x/{}", "é".repeat(200))),
         Some("é".repeat(48))
     );
+    assert_eq!(
+        session_label(&format!("/x/{}👩‍💻", "a".repeat(47))),
+        Some(format!("{}👩", "a".repeat(47)))
+    );
     let html = "<img src=x onerror=alert(1)>";
     assert_eq!(session_label(html).as_deref(), Some(html));
     assert_eq!(session_label("/x/\u{202e}"), None);
