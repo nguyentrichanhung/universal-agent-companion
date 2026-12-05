@@ -37,9 +37,9 @@ Quyền đọc và tín hiệu IPC có test riêng trong `apps/desktop/src-tauri
 
 ## Phân loại và xử lý
 
-- **Cao — chưa xác minh:** cách ly IPC với peer và socket thuộc user khác; kiểm riêng bằng user thứ hai trong môi trường cách ly trước G4. Test owner hiện có phụ thuộc môi trường và có thể bỏ qua.
+- **Cao — đã kiểm trên Linux (05/12/2026), chưa kiểm trên macOS:** cách ly IPC với user khác. Dùng user hệ thống `nobody` qua `sudo` trên máy Ubuntu, app `0.2.0-rc.3` chạy với HOME/XDG tạm: (1) `nobody` kết nối tới socket của app bị từ chối `EACCES` (thư mục 0700, socket 0600, chủ là user chạy app); (2) đặt `U2AC_SOCKET` trỏ tới socket do `nobody` tạo (quyền 0777, thư mục 0755) rồi chạy `u2ac-hook`: listener của `nobody` không nhận kết nối nào, hook thoát 0 (fail-open). Kiểm tra `peer_uid` của ingress chỉ chạm tới được khi quyền thư mục bị vượt (root), nên không kiểm riêng. Nhãn: verified (Linux).
 - **Nhãn và log trên luồng đã kiểm — không phát hiện vi phạm:** nhãn được làm sạch tới `NoticeList`, hiển thị dưới dạng chữ thô và không xuất hiện trong log của kịch bản trên. Kết quả không bao phủ mọi nguồn log và tệp của app.
 - **Trung bình — thiếu bằng chứng:** kiểm kết nối ngoài, tốc độ tổng thể, capability/CSP, backup/rollback, dependency và build sạch như bảng trên.
 - Các relay và MCP chưa triển khai là điều kiện bắt buộc trước khi bật, không phải phát hiện trong MVP hiện tại.
 
-Không xác nhận lỗi nghiêm trọng/cao đã được sửa trong rà soát này; các mục cao chưa xác minh là chặn nghiệm thu cho tới khi có bằng chứng hoặc tắt tính năng liên quan. Không dùng dữ liệu hay cấu hình thật để kiểm.
+Không phát hiện lỗi nghiêm trọng/cao trong rà soát này. Mục cao duy nhất chưa xác minh trước đó (cách ly IPC giữa các user) đã có bằng chứng trên Linux; trên macOS vẫn chưa kiểm. Không dùng dữ liệu hay cấu hình thật để kiểm.
