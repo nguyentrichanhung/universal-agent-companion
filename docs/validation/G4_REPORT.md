@@ -11,7 +11,7 @@ Máy Linux: Ubuntu 22.04.5, GNOME trên Xorg, NVIDIA RTX A5000, WebKitGTK 2.50.4
 | Tiêu chí | Kết quả | Nhãn |
 |---|---|---|
 | Test Rust toàn workspace, clippy `--all-targets -D warnings`, fmt | trên bản trước bản sửa hoạt ảnh (bản sửa chỉ đổi mã TS/CSS): 321 test đạt, 0 lỗi, 2 bỏ qua có chủ ý (cần CLI thật hoặc Xvfb). Từ clone sạch, sau bản sửa test: 321 đạt, 0 lỗi, 2 bỏ qua (mục 6) | verified (Linux) |
-| Test TS (Vitest) trên bản cuối | 43 test đạt (8 tệp) | verified (Linux) |
+| Test TS (Vitest), typecheck | 43 test đạt (8 tệp), typecheck đạt: trên clone sạch ở bản cuối của nhánh (sau bản sửa test) | verified (Linux) |
 | CI Linux + macOS, gói `.deb` và `.dmg` | xanh trên bản cuối có thay đổi mã; tag `v0.2.0-rc.3` tạo Release nháp có `.deb`, `.dmg`, `SHA256SUMS`, tải về khớp checksum | verified (GitHub Actions) |
 | Một nhân vật gộp mọi phiên; dòng tin "cần duyệt"/"xong" có nhãn thư mục, tối đa 3 dòng + "+N", "xong" 10 s | có test tự động cho từng quy tắc (reducer, runtime, cửa sổ dòng tin, 12 phiên hai provider qua socket thật). Linux: dòng "Claude · beta — xong" hiện cạnh Rose sau một prompt Claude thật. Mac: 4 phiên Codex thật song song; lấy mẫu cửa sổ dòng tin ghi được chiều cao 44, 72, 100 và 128 px (khớp 1 đến 4 dòng). Nội dung chữ, "+N", nhãn trùng tên, thời gian tắt 10 s và vị trí so với nhân vật trên Mac chưa kiểm | verified (test; chiều cao cửa sổ Mac); observed (Linux); untested (phần còn lại trên Mac) |
 | Đồng thời và phục hồi | 12 phiên tổng hợp; listener mất socket rồi dựng lại vẫn giữ các dòng tin đã biết; trạng thái mất kết nối không bị xem thử hay kịch bản mẫu che | verified (test) |
@@ -69,7 +69,7 @@ Chi tiết theo nền tảng ở [ma trận tương thích](COMPATIBILITY.md). T
 Clone mới nhánh từ GitHub vào thư mục trống trên máy Linux, chạy đúng các lệnh trong README (`npm ci`, build frontend, `cargo test --workspace`, `npm test`, `npx tauri build --no-bundle`).
 
 - **Lượt 1** (bản trước bản sửa test): build app đạt; 43 test TS đạt; Rust 320 test đạt, **1 lỗi**, 2 bỏ qua có chủ ý. Test lỗi là test của script cài Rose: nó giả lập "chưa có `u2ac-pack`" nhưng vẫn để `/usr/bin` trong PATH, mà gói `.deb` vừa cài đã đặt `u2ac-pack` ở đó. Lỗi nằm ở test, không ở sản phẩm (script dùng bản đã cài là đúng ý). Bản sửa: PATH của test chỉ chứa các lệnh script cần.
-- **Lượt 2** (cùng thư mục clone, kéo thêm bản sửa test và bản cập nhật tài liệu): Rust 321 test đạt, 0 lỗi, 2 bỏ qua có chủ ý; clippy `--workspace --all-targets -D warnings` và fmt sạch. Lượt 2 không build lại app và không chạy lại test TS; bản sửa chỉ đổi một tệp test Rust.
+- **Lượt 2** (cùng thư mục clone, kéo thêm bản sửa test và bản cập nhật tài liệu): Rust 321 test đạt, 0 lỗi, 2 bỏ qua có chủ ý; clippy `--workspace --all-targets -D warnings` và fmt sạch. Sau đó, trên cùng thư mục ở bản cuối của nhánh: 43 test TS đạt, typecheck đạt. Lượt 2 không build lại app; từ lượt 1 tới bản cuối chỉ đổi một tệp test Rust và tài liệu.
 
 Nhãn: verified (Linux). Chưa build lại từ clone sạch trên Mac; CI macOS build từ checkout mới ở mỗi lần chạy, và chạy test của script trên macOS.
 
