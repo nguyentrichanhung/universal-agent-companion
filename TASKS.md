@@ -1,6 +1,6 @@
 # Backlog U2AC — P1 đến P4
 
-**Trạng thái: P1.1–P1.5 đã hoàn thành; G1 đã được chủ dự án duyệt ngày 03/12/2026 (xem docs/validation/G1_REPORT.md).** Chủ nhiệm theo Plan §8: A0 kiến trúc, A1 nền tảng, A2 provider, A3 renderer/pack, A4 trạng thái, A5 art, A6 QA/bảo mật. Mỗi hàng `proposed` là việc dự kiến; tiêu chí không phải kết quả kiểm. Remote/MCP (P5) nằm ngoài backlog này.
+**Trạng thái: P1–P2 đã hoàn thành; G1 và G2 đã được chủ dự án duyệt (03/12 và 04/12/2026). P3.1–P3.3 đã hoàn thành; G3 đề xuất, chờ duyệt (xem docs/validation/G3_REPORT.md).** Chủ nhiệm theo Plan §8: A0 kiến trúc, A1 nền tảng, A2 provider, A3 renderer/pack, A4 trạng thái, A5 art, A6 QA/bảo mật. Mỗi hàng `proposed` là việc dự kiến; tiêu chí không phải kết quả kiểm. Remote/MCP (P5) nằm ngoài backlog này.
 
 ## WBS và tiêu chí chấp nhận
 
@@ -16,13 +16,13 @@
 | P2.2 Installer/uninstaller an toàn | A2 | P2.1 | Trust chính thức; idempotent, preserve cấu hình/quyền, backup/rollback và gỡ đúng phần quản lý; test config hỏng, sửa đồng thời, từ chối quyền. | `done` | docs/validation/G2_REPORT.md (Task 7) |
 | P2.3 E2E và năng lực Desktop | A6 | P2.1–P2.2 | Cả hai CLI nối thẳng tới nhân vật khi chạy thật; test có tool, kết thúc, lỗi/ngắt nơi quan sát được và chạy khi companion tắt. Desktop kiểm riêng từng app hoặc ghi `untested` kèm giới hạn. | `done` | docs/validation/G2_REPORT.md (Task 7) |
 | G2 Tích hợp local | A0 | P2.3 | Nhận trace thật hai CLI và xác nhận không tác động luồng agent hoặc cấu hình không liên quan. | `approved` | docs/validation/G2_REPORT.md |
-| P3.1 Duyệt art và quyền sử dụng | A5 | G2, chọn hướng art | Có quyền dùng/phân phối bằng văn bản hoặc chọn art khác; duyệt mẫu neo/tỉ lệ trước sản xuất. | `proposed` | — |
-| P3.2 Pose và animation | A5 | P3.1 | Bộ mục tiêu 21 pose theo Plan, nén phù hợp, alpha/neo/tỉ lệ đồng nhất, ánh xạ alias có tài liệu. | `proposed` | — |
-| P3.3 Import/switch và validator | A3 | G2, P3.1 | Import nguyên tử; reject traversal/symlink/format/kích thước/decode quá giới hạn; preview, fallback, cache có giới hạn, không flash, reduced motion. | `proposed` | — |
-| G3 Visual QA và validation | A6 | P3.2–P3.3 | Pack hợp lệ; thử chuyển pack, malformed input, neo/scale và reduced motion trên WebView đích. | `proposed` | — |
+| P3.1 Duyệt art và quyền sử dụng | A5 | G2, chọn hướng art | Có quyền dùng/phân phối bằng văn bản hoặc chọn art khác; duyệt mẫu neo/tỉ lệ trước sản xuất. | `done` | ADR-005 (Rose riêng, không phân phối; app chỉ phát hành gói CC0) |
+| P3.2 Pose và animation | A5 | P3.1 | Bộ mục tiêu 21 pose theo Plan, nén phù hợp, alpha/neo/tỉ lệ đồng nhất, ánh xạ alias có tài liệu. | `done` | manifest mẫu Rose: 18 trạng thái, 18 pose riêng theo bảng đã duyệt; docs/validation/G3_REPORT.md |
+| P3.3 Import/switch và validator | A3 | G2, P3.1 | Import nguyên tử; reject traversal/symlink/format/kích thước/decode quá giới hạn; preview, fallback, cache có giới hạn, không flash, reduced motion. | `done` | docs/validation/G3_REPORT.md |
+| G3 Visual QA và validation | A6 | P3.2–P3.3 | Pack hợp lệ; thử chuyển pack, malformed input, neo/scale và reduced motion trên WebView đích. | `proposed` | docs/validation/G3_REPORT.md |
 | P4.1 Chọn phiên/tổng hợp/nhiều nhân vật | A3 | G3, P1.3 | Settings chọn phiên/mode, ưu tiên và tie-break ổn định, số nhân vật hiển thị có giới hạn; approval/lỗi không bị che. | `proposed` | — |
 | P4.2 Đồng thời và phục hồi | A4 | G3, P4.1 (giao diện) | ≥10 phiên tổng hợp, xen kẽ hai provider, không lẫn trạng thái hoặc idle sớm; restart renderer/listener phân biệt disconnect/stale. | `proposed` | — |
-| P4.3 Packaging và tương thích | A1 | G3, P4.1 | Build sạch, smoke cài/chạy/gỡ/rollback; thử Mac Retina/Spaces/fullscreen, GNOME Xorg, Wayland và thay màn hình nếu có; ghi trạng thái ký/notarize và giới hạn. | `proposed` | — |
+| P4.3 Packaging và tương thích | A1 | G3, P4.1 | Build sạch, smoke cài/chạy/gỡ/rollback; thử Mac Retina/Spaces/fullscreen, GNOME Xorg, Wayland và thay màn hình nếu có; ghi trạng thái ký/notarize và giới hạn. | `proposed` | Gồm cả lỗi bóng ma WebKitGTK trên Linux (G3_REPORT mục 3) |
 | P4.4 Hiệu năng, bảo mật và tài liệu | A6 | P4.1–P4.3 | Đo CPU/RAM cả cây process, p95 event-to-frame và switch cache theo Plan §10; test IPC trái phép, dữ liệu thừa, pack/config xấu; không raw prompt, không mạng hay inference bắt buộc. Ghi chỉ tiêu chưa đạt. | `proposed` | — |
 | G4 Nghiệm thu MVP | A0 | P4.4 | Có hướng dẫn tái lập, ma trận và báo cáo phân phối; lỗi bảo mật nghiêm trọng/cao đã khắc phục hoặc tính năng bị tắt; trình người dùng nghiệm thu. | `proposed` | — |
 
