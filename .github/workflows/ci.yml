@@ -83,10 +83,26 @@ jobs:
         run: |
           set -- target/release/bundle/dmg/*.dmg
           test "$#" -eq 1
+          quietly() {
+            local message=$1 status
+            shift
+            "$@" >/dev/null 2>&1 || {
+              status=$?
+              echo "$message" >&2
+              return "$status"
+            }
+          }
+          cleanup_mount() {
+            if (( mounted )); then
+              quietly 'Không tháo được ảnh đĩa DMG.' hdiutil detach "$mount_dir" || return "$?"
+            fi
+            quietly 'Không dọn được thư mục gắn DMG.' rmdir "$mount_dir"
+          }
           mount_dir=$(mktemp -d)
-          trap 'rmdir "$mount_dir"' EXIT
-          hdiutil attach -readonly -nobrowse -mountpoint "$mount_dir" "$1"
-          trap 'hdiutil detach "$mount_dir" && rmdir "$mount_dir"' EXIT
+          mounted=0
+          trap 'status=$?; cleanup_status=0; cleanup_mount || cleanup_status=$?; exit "$((status != 0 ? status : cleanup_status))"' EXIT
+          quietly 'Không gắn được ảnh đĩa DMG.' hdiutil attach -readonly -nobrowse -mountpoint "$mount_dir" "$1"
+          mounted=1
           tools/package/check-layout.sh mac "$mount_dir"
           app="$mount_dir/U2AC.app"
           codesign --verify --deep --strict "$app"
@@ -112,7 +128,11 @@ jobs:
           check_dir=$(mktemp -d)
           trap 'rm -rf "$check_dir"' EXIT
           tar -xzf u2ac-companion-macos-arm64.tar.gz -C "$check_dir"
-          diff -r integrations/plugin "$check_dir/share/u2ac/plugin"
+          diff -r integrations/plugin "$check_dir/share/u2ac/plugin" >/dev/null 2>&1 || {
+            status=$?
+            echo 'Không xác minh được plugin trong gói nén macOS.' >&2
+            exit "$status"
+          }
           test -x "$check_dir/bin/u2ac-setup"
           test -x "$check_dir/bin/u2ac-hook"
       - uses: actions/upload-artifact@v4
