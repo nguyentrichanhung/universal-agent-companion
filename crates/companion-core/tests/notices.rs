@@ -121,6 +121,119 @@ fn codex_turn(core: &mut Core, at: u64, kind: E, id: Option<&str>) -> NoticeList
     core.notices(at)
 }
 
+fn codex_interrupted_approval() -> (AgentEvent, AgentEvent) {
+    let mut trace = include_str!("../../../fixtures/codex/interactive-linux.jsonl")
+        .lines()
+        .map(|line| serde_json::from_str::<AgentEvent>(line).unwrap());
+    let approval = trace.find(|ev| ev.event == E::ApprovalRequested).unwrap();
+    let interrupted = trace
+        .find(|ev| ev.event == E::TurnInterrupted && ev.turn_id == approval.turn_id)
+        .unwrap();
+    assert!(approval.turn_id.is_some());
+    (approval, interrupted)
+}
+
+#[test]
+fn codex_mid_turn_approval_clears_on_matching_end_without_done() {
+    let (approval, mut end) = codex_interrupted_approval();
+    for kind in [E::TurnInterrupted, E::TurnCompleted, E::TurnFailed] {
+        let mut core = Core::new(0);
+        end.event = kind;
+        assert!(core.apply(&approval, 0));
+        assert_eq!(items(&core.notices(0)), [(None, 1, NoticeKind::Approval)]);
+
+        let mut other_end = event(kind, 1);
+        other_end.provider = Provider::Codex;
+        other_end.session_id.clone_from(&approval.session_id);
+        other_end.host_id.clone_from(&approval.host_id);
+        other_end.turn_id = Some(TURN_A.into());
+        core.apply(&other_end, 1);
+        assert_eq!(items(&core.notices(1)), [(None, 1, NoticeKind::Approval)]);
+
+        core.apply(&end, 2);
+        assert_eq!(core.notices(2), NoticeList::empty(), "matched {kind:?}");
+        assert_eq!(core.observe(2).pending_approvals, 0);
+    }
+}
+
+#[test]
+fn codex_end_of_animation_turn_preserves_another_turns_approval() {
+    let (approval, end) = codex_interrupted_approval();
+    let mut start = approval.clone();
+    start.event = E::TurnStarted;
+    start.event_id = event(E::TurnStarted, 1).event_id;
+    start.turn_id = Some(TURN_A.into());
+    let mut old_end = end.clone();
+    old_end.event_id = event(E::TurnInterrupted, 1).event_id;
+    old_end.turn_id.clone_from(&start.turn_id);
+    let mut legacy_approval = approval.clone();
+    legacy_approval.event_id = event(E::ApprovalRequested, 1).event_id;
+    legacy_approval.turn_id = None;
+    legacy_approval.tool_call_id = Some(TURN_A.into());
+
+    let mut core = Core::new(0);
+    assert!(core.apply(&start, 0));
+    assert!(core.apply(&legacy_approval, 1));
+    assert!(core.apply(&approval, 2));
+    assert_eq!(core.observe(2).pending_approvals, 2);
+    assert!(core.apply(&old_end, 3));
+    assert_eq!(items(&core.notices(3)), [(None, 1, NoticeKind::Approval)]);
+    assert_eq!(core.observe(3).pending_approvals, 1);
+    assert!(core.apply(&end, 4));
+    assert_eq!(core.notices(4), NoticeList::empty());
+    assert_eq!(core.observe(4).pending_approvals, 0);
+}
+
+#[test]
+fn codex_interrupt_preserves_another_turns_unattributed_approval() {
+    let trace: Vec<AgentEvent> = include_str!("../../../fixtures/codex/interactive-linux.jsonl")
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let mut core = Core::new(0);
+
+    // Replay trace lines 8 → 4 → 5 without the turn or tool starts.
+    assert!(core.apply(&trace[7], 0));
+    assert!(core.apply(&trace[3], 1));
+    assert!(core.apply(&trace[4], 2));
+    assert_eq!(items(&core.notices(2)), [(None, 1, NoticeKind::Approval)]);
+    assert_eq!(core.observe(2).pending_approvals, 1);
+
+    assert!(core.apply(&trace[9], 3)); // end the remaining turn
+    assert_eq!(core.notices(3), NoticeList::empty());
+    assert_eq!(core.observe(3).pending_approvals, 0);
+}
+
+#[test]
+fn codex_end_of_unobserved_turn_updates_the_session_label_without_done() {
+    let (approval, mut end) = codex_interrupted_approval();
+    end.event = E::TurnCompleted;
+    let mut next_approval = approval.clone();
+    next_approval.event_id = event(E::ApprovalRequested, 1).event_id;
+    next_approval.turn_id = Some(TURN_A.into());
+
+    let mut core = Core::new(0);
+    assert!(core.apply(&with_label(approval, "old"), 0));
+    assert!(core.apply(&with_label(end, "new"), 1));
+    assert_eq!(core.notices(1), NoticeList::empty());
+    assert!(core.apply(&next_approval, 2));
+    assert_eq!(
+        items(&core.notices(2)),
+        [(Some("new"), 1, NoticeKind::Approval)]
+    );
+}
+
+#[test]
+fn codex_end_before_approval_rejects_the_late_request() {
+    let (approval, interrupted) = codex_interrupted_approval();
+    let mut core = Core::new(0);
+    core.apply(&interrupted, 0);
+    assert_eq!(core.notices(0), NoticeList::empty());
+    assert!(!core.apply(&approval, 1));
+    assert_eq!(core.notices(1), NoticeList::empty());
+    assert_eq!(core.observe(1).pending_approvals, 0);
+}
+
 #[test]
 fn codex_done_requires_present_turn_ids() {
     let mut core = Core::new(0);
@@ -582,4 +695,21 @@ fn late_matched_done_lasts_ten_seconds_even_when_stale() {
     );
     assert_eq!(core.observe(end + 9_999).state, P::Idle);
     assert_eq!(core.notices(end + 10_000), NoticeList::empty());
+}
+
+#[test]
+fn idless_codex_end_keeps_another_turns_approval() {
+    let mut core = Core::new(0);
+    codex_turn(&mut core, 0, E::TurnStarted, Some("000000000000000a"));
+    for (at, turn) in [(1, "000000000000000a"), (2, "000000000000000b")] {
+        let mut approval = event(E::ApprovalRequested, 1);
+        approval.provider = Provider::Codex;
+        approval.turn_id = Some(turn.into());
+        assert!(core.apply(&approval, at));
+    }
+    assert_eq!(core.observe(2).pending_approvals, 2);
+    // The ID-less end closes the open turn A only; B's approval must stay visible.
+    codex_turn(&mut core, 3, E::TurnInterrupted, None);
+    assert_eq!(core.observe(3).pending_approvals, 1);
+    assert_eq!(items(&core.notices(3)), [(None, 1, NoticeKind::Approval)]);
 }
