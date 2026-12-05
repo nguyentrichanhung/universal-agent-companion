@@ -12,7 +12,7 @@ pub fn present(live: &UiSnapshot, ov: Option<&Override>, now_ms: u64) -> (UiSnap
     if let Some(ov) = ov.filter(|ov| now_ms < ov.until_ms) {
         if !matches!(
             live.state,
-            PresentationState::Waiting | PresentationState::Error
+            PresentationState::Waiting | PresentationState::Error | PresentationState::Disconnected
         ) {
             return (
                 UiSnapshot {

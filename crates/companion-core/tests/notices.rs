@@ -121,6 +121,52 @@ fn codex_turn(core: &mut Core, at: u64, kind: E, id: Option<&str>) -> NoticeList
     core.notices(at)
 }
 
+fn codex_interrupted_approval() -> (AgentEvent, AgentEvent) {
+    let mut trace = include_str!("../../../fixtures/codex/interactive-linux.jsonl")
+        .lines()
+        .map(|line| serde_json::from_str::<AgentEvent>(line).unwrap());
+    let approval = trace.find(|ev| ev.event == E::ApprovalRequested).unwrap();
+    let interrupted = trace
+        .find(|ev| ev.event == E::TurnInterrupted && ev.turn_id == approval.turn_id)
+        .unwrap();
+    assert!(approval.turn_id.is_some());
+    (approval, interrupted)
+}
+
+#[test]
+fn codex_mid_turn_approval_clears_on_matching_end_without_done() {
+    let (approval, mut end) = codex_interrupted_approval();
+    for kind in [E::TurnInterrupted, E::TurnCompleted, E::TurnFailed] {
+        let mut core = Core::new(0);
+        end.event = kind;
+        assert!(core.apply(&approval, 0));
+        assert_eq!(items(&core.notices(0)), [(None, 1, NoticeKind::Approval)]);
+
+        let mut other_end = event(kind, 1);
+        other_end.provider = Provider::Codex;
+        other_end.session_id.clone_from(&approval.session_id);
+        other_end.host_id.clone_from(&approval.host_id);
+        other_end.turn_id = Some(TURN_A.into());
+        core.apply(&other_end, 1);
+        assert_eq!(items(&core.notices(1)), [(None, 1, NoticeKind::Approval)]);
+
+        core.apply(&end, 2);
+        assert_eq!(core.notices(2), NoticeList::empty(), "matched {kind:?}");
+        assert_eq!(core.observe(2).pending_approvals, 0);
+    }
+}
+
+#[test]
+fn codex_end_before_approval_rejects_the_late_request() {
+    let (approval, interrupted) = codex_interrupted_approval();
+    let mut core = Core::new(0);
+    core.apply(&interrupted, 0);
+    assert_eq!(core.notices(0), NoticeList::empty());
+    assert!(!core.apply(&approval, 1));
+    assert_eq!(core.notices(1), NoticeList::empty());
+    assert_eq!(core.observe(1).pending_approvals, 0);
+}
+
 #[test]
 fn codex_done_requires_present_turn_ids() {
     let mut core = Core::new(0);

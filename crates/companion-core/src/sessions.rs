@@ -1,8 +1,8 @@
 use crate::{
-    Notice, NoticeKind, NoticeList, COMPLETED_MS, ERROR_MS, INTERRUPTED_MS, MAX_NOTICES,
-    MAX_SESSIONS, NOTICE_DONE_MS, STALE_MS,
+    Notice, NoticeKind, NoticeList, COMPLETED_MS, DEDUP_WINDOW, ERROR_MS, INTERRUPTED_MS,
+    MAX_NOTICES, MAX_SESSIONS, NOTICE_DONE_MS, STALE_MS,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use u2ac_event_protocol::{
     event::{AgentEvent, EventKind as E, Provider, ToolCategory as T},
     presentation::PresentationState as P,
@@ -20,14 +20,20 @@ struct Done {
     ended_identity: Option<Identity>,
 }
 
+struct Approval {
+    // Codex can supply this even when we missed the start of the turn.
+    turn_id: Option<String>,
+    // Stale requests remain in the legacy animation counts but no longer produce notices.
+    fresh: bool,
+}
+
 #[derive(Default)]
 struct SessionState {
     ended: bool,
     // An open turn may have no ID (e.g. Claude).
     turn: Option<Option<String>>,
     tools: Vec<(String, T)>,
-    // Stale requests remain in the legacy animation counts but no longer produce notices.
-    approvals: HashMap<String, bool>,
+    approvals: HashMap<String, Approval>,
     identity: Option<Identity>,
     waiting_since: Option<u64>,
     // Kept independently of animation: only Claude can open an ID-less notice turn.
@@ -56,6 +62,12 @@ impl SessionState {
     fn waiting_since(&self, now_ms: u64) -> Option<u64> {
         self.waiting_since
             .filter(|_| !self.ended && !self.stale(now_ms))
+    }
+
+    fn clear_waiting_if_resolved(&mut self) {
+        if self.waiting_since.is_some() && !self.approvals.values().any(|approval| approval.fresh) {
+            self.waiting_since = None;
+        }
     }
 
     fn end_notice_turn(&mut self, kind: E, now_ms: u64) {
@@ -146,6 +158,8 @@ fn stable_key((provider, host, id): &SessionKey) -> (&'static str, &str, &str) {
 #[derive(Default)]
 pub(crate) struct Sessions {
     sessions: HashMap<SessionKey, SessionState>,
+    // Keep a bounded history even when an end arrives before we know the session.
+    ended_codex_turns: VecDeque<(SessionKey, String)>,
 }
 
 impl Sessions {
@@ -228,6 +242,26 @@ impl Sessions {
     pub(crate) fn apply(&mut self, ev: &AgentEvent, now_ms: u64) -> bool {
         self.prune(now_ms);
         let key = (ev.provider, ev.host_id.clone(), ev.session_id.clone());
+        if let (Provider::Codex, Some(turn_id)) = (ev.provider, &ev.turn_id) {
+            match ev.event {
+                E::ApprovalRequested
+                    if self
+                        .ended_codex_turns
+                        .iter()
+                        .any(|(session, turn)| session == &key && turn == turn_id) =>
+                {
+                    return false;
+                }
+                E::TurnCompleted | E::TurnFailed | E::TurnInterrupted => {
+                    if self.ended_codex_turns.len() == DEDUP_WINDOW {
+                        self.ended_codex_turns.pop_front();
+                    }
+                    self.ended_codex_turns
+                        .push_back((key.clone(), turn_id.clone()));
+                }
+                _ => (),
+            }
+        }
         if let Some(s) = self.sessions.get_mut(&key).filter(|s| s.ended) {
             if s.done.is_some() {
                 // Keep the notice, but start fresh animation on the next accepted event.
@@ -282,16 +316,25 @@ impl Sessions {
                             }
                         }
                 });
-                // A matching Codex end may update notices after the legacy animation closed.
                 if !animation_matches {
+                    let approvals_removed = existing.is_some_and(|s| {
+                        let before = s.approvals.len();
+                        s.approvals
+                            .retain(|_, approval| approval.turn_id.as_ref() != id);
+                        s.clear_waiting_if_resolved();
+                        s.approvals.len() != before
+                    });
+                    // A matching Codex end may update notices after the legacy animation closed.
                     if notice_matches {
                         let s = self.labeled_session(key, ev.session_label.as_deref(), now_ms);
                         s.end_notice_turn(ev.event, now_ms);
-                        // The turn is over, so its approvals are too; keep the legacy counts.
-                        s.waiting_since = None;
-                        s.approvals.values_mut().for_each(|fresh| *fresh = false);
+                        // For ID-less approvals, keep legacy counts but stop showing the notices.
+                        for approval in s.approvals.values_mut().filter(|a| a.turn_id.is_none()) {
+                            approval.fresh = false;
+                        }
+                        s.clear_waiting_if_resolved();
                     }
-                    return notice_matches;
+                    return notice_matches || approvals_removed;
                 }
                 notice_matches
             }
@@ -313,7 +356,9 @@ impl Sessions {
         };
         if s.stale(now_ms) {
             s.waiting_since = None;
-            s.approvals.values_mut().for_each(|fresh| *fresh = false);
+            s.approvals
+                .values_mut()
+                .for_each(|approval| approval.fresh = false);
             s.notice_turn = None;
         }
         s.ended = false;
@@ -364,7 +409,16 @@ impl Sessions {
                         candidates.next().is_none().then_some(id.as_str())
                     })
                     .unwrap_or("__unattributed__");
-                s.approvals.insert(id.to_owned(), true);
+                s.approvals.insert(
+                    id.to_owned(),
+                    Approval {
+                        turn_id: match ev.provider {
+                            Provider::Codex => ev.turn_id.clone(),
+                            Provider::Claude => None,
+                        },
+                        fresh: true,
+                    },
+                );
                 s.waiting_since.get_or_insert(now_ms);
                 s.done = None;
             }
@@ -388,9 +442,7 @@ impl Sessions {
             E::SubagentEnded => s.children = s.children.saturating_sub(1),
             E::SessionStarted | E::SessionEnded => (),
         }
-        if s.waiting_since.is_some() && !s.approvals.values().any(|&fresh| fresh) {
-            s.waiting_since = None;
-        }
+        s.clear_waiting_if_resolved();
         true
     }
 

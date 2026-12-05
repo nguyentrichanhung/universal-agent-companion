@@ -405,6 +405,49 @@ mod tests {
         assert_eq!(runtime.last_error(), None);
     }
 
+    fn assert_disconnect_hides_override_and_notice(source: Source) {
+        let (mut runtime, _) = runtime_with_clock();
+        let script = demo_script();
+        for index in [0, 1, 11] {
+            runtime.on_event(script[index].1.clone());
+        }
+        match source {
+            Source::Preview => runtime.preview(P::Working, 10_000, 0),
+            Source::Demo => runtime.start_demo(0),
+            Source::Live => unreachable!(),
+        }
+        assert_eq!(runtime.tick(0).unwrap().source, source);
+        let notices = runtime.notices(0).unwrap();
+        assert_eq!(notices.items.len(), 1);
+        assert_eq!(notices.items[0].kind, NoticeKind::Done);
+
+        runtime.on_status(IngressStatus::Error("không có quyền".into()));
+        let failed = runtime.tick(1).unwrap();
+        assert_eq!(runtime.notices(1), Some(NoticeList::empty()));
+        assert_eq!(failed.connection, Connection::Error);
+        assert_eq!(failed.state, P::Disconnected);
+        assert_eq!(failed.source, Source::Live);
+        assert_eq!(failed.transient_until_ms, None);
+
+        runtime.on_status(IngressStatus::Listening);
+        let reconnected = runtime.tick(2).unwrap();
+        assert_eq!(
+            (reconnected.state, reconnected.source),
+            (P::Completed, Source::Live)
+        );
+        assert_eq!(runtime.notices(2), Some(notices));
+    }
+
+    #[test]
+    fn disconnect_hides_preview_and_notice() {
+        assert_disconnect_hides_override_and_notice(Source::Preview);
+    }
+
+    #[test]
+    fn disconnect_hides_demo_and_notice() {
+        assert_disconnect_hides_override_and_notice(Source::Demo);
+    }
+
     #[test]
     fn queue_overflow_counts_drops() {
         let (mut runtime, _) = runtime_with_clock();
