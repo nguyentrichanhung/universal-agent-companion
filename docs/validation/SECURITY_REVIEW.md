@@ -20,11 +20,20 @@ Phạm vi: Plan v0.1 §6 và bảng Security §10, đối chiếu mã và test c
 | Dependency/license, lockfile, build tái lập | thiếu bằng chứng review dependency/license và tái lập build sạch; lockfile không tự chứng minh tái lập. |
 | Backup cấu hình và rollback an toàn | `crates/setup/tests/cli.rs::install_rolls_back_provider_on_failure`, `status_marks_unsafe_and_malformed_configs_unchecked`; thiếu kiểm mọi cấu hình và rollback gói đã cài. |
 | Nhãn độc HTML, bidi, Unicode dài tới NoticeList; hiển thị chữ thô | `apps/desktop/src-tauri/tests/ingress.rs::hostile_hook_label_reaches_notice_without_logging` chạy `u2ac-hook` thật qua socket tới `Runtime`, kiểm chính xác nhãn 48 code point (giữ HTML thô và dấu nhận biết, bỏ bidi). `apps/desktop/test/notice.test.ts::notice_text_is_not_html` kiểm bộ kết xuất dùng chữ thô. |
-| Không có đường dẫn đầy đủ, prompt, nhãn trong log/snapshot/tệp | `crates/event-protocol/tests/normalize.rs::never_leaks_raw_content` kiểm event chuẩn hoá. `apps/desktop/src-tauri/tests/ingress.rs::hostile_hook_label_reaches_notice_without_logging` kiểm riêng stdout, stderr và snapshot nhân vật; không có `/home`, `SECRET_PATH`, dấu nhận biết của nhãn, prompt hay mã phiên thô của mẫu thử. `NoticeList` chỉ có nhãn đã làm sạch. Chưa kiểm toàn bộ tệp và log của app có giao diện. |
+| Không có đường dẫn đầy đủ, prompt, nhãn trong log/snapshot/tệp | `crates/event-protocol/tests/normalize.rs::never_leaks_raw_content` kiểm event chuẩn hoá. `hostile_hook_label_reaches_notice_without_logging` kiểm snapshot nhân vật và log của luồng hook → ingress → `Runtime`; `companion_notice_dispatch_does_not_log_private_data` kiểm stdout và stderr của app Tauri thật. Không thấy `/home`, `SECRET_PATH`, dấu nhận biết của nhãn, prompt hay mã phiên thô của mẫu thử. Chưa kiểm toàn bộ tệp được lưu hay các luồng khác. |
 
 ## Phạm vi kiểm log đầu-cuối
 
-`hostile_hook_label_reaches_notice_without_logging` dùng HOME/XDG tạm và thu nguyên stdout/stderr của tiến trình thử gồm ingress, `Runtime` và hàm ghi snapshot mà app dùng. Không chạy Tauri/WebView, không lọc log theo dòng `STATE`, và không kiểm tệp lưu của app có giao diện. Quyền đọc và tín hiệu IPC có test riêng trong `apps/desktop/src-tauri/src/main.rs`: `notice_command_only_answers_the_notice_window` và `wildcard_listener_in_another_window_receives_no_notice_label`.
+Hai test trên dùng HOME/XDG tạm và cùng mẫu hook. Test app thật chờ `STATE waiting source=live`, rồi gửi `SessionEnd` và chờ `STATE idle source=live` để lượt gửi thông báo trước đó đã chạy. Sau đó test kiểm riêng toàn bộ stdout và stderr, không lọc theo dòng `STATE`. Đã đạt trên Linux/Xvfb (1 test); thử tạm ghi nhãn tại điểm gửi thông báo làm test thất bại với từng luồng, stdout và stderr. Chưa chạy trên macOS và chưa kiểm các tệp app lưu.
+
+Chạy lại trên Linux với Xvfb (không dùng màn hình thật):
+
+```sh
+xvfb-run -a dbus-run-session -- nice -n 19 cargo test --locked -j 6 -p u2ac-desktop \
+  --test ingress companion_notice_dispatch_does_not_log_private_data -- --ignored --exact
+```
+
+Quyền đọc và tín hiệu IPC có test riêng trong `apps/desktop/src-tauri/src/main.rs`: `notice_command_only_answers_the_notice_window` và `wildcard_listener_in_another_window_receives_no_notice_label`.
 
 ## Phân loại và xử lý
 

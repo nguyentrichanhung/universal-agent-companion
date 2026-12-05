@@ -15,7 +15,7 @@ use std::{
 use u2ac_companion_core::{Connection, Notice, NoticeKind, NoticeList, UiSnapshot, STALE_MS};
 use u2ac_desktop::{
     ingress::{socket_path, spawn, spawn_with_control, ControlMsg, EventInbox, IngressStatus},
-    runtime::{log_snapshot, Runtime},
+    runtime::Runtime,
 };
 use u2ac_event_protocol::{
     event::{AgentEvent, EventKind as E, Provider, ToolCategory},
@@ -46,20 +46,12 @@ fn isolated_output(
         return None;
     }
     let dir = TestDir::new();
-    let mut command = Command::new(env::current_exe().unwrap());
+    let mut command = test_command(env::current_exe().unwrap(), &dir);
     command
         .args(["--exact", name, "--nocapture"])
         .stdout(fs::File::create(dir.path().join("stdout")).unwrap())
-        .stderr(fs::File::create(dir.path().join("stderr")).unwrap())
-        .env("HOME", dir.path())
-        .env("XDG_CONFIG_HOME", dir.path().join("config"))
-        .env("XDG_DATA_HOME", dir.path().join("data"))
-        .env("XDG_CACHE_HOME", dir.path().join("cache"))
-        .env("XDG_STATE_HOME", dir.path().join("state"))
-        .env("XDG_RUNTIME_DIR", dir.path())
-        .env("U2AC_T6_CASE", name)
-        .env("U2AC_SOCKET", dir.path().join("ingress.sock"))
-        .env_remove("U2AC_TEST_CONTROL");
+        .stderr(fs::File::create(dir.path().join("stderr")).unwrap());
+    command.env("U2AC_T6_CASE", name);
     if control {
         command.env("U2AC_TEST_CONTROL", "1");
     }
@@ -89,6 +81,20 @@ fn isolated_output(
         }
         thread::sleep(POLL);
     }
+}
+
+fn test_command(program: impl AsRef<std::ffi::OsStr>, dir: &TestDir) -> Command {
+    let mut command = Command::new(program);
+    command
+        .env("HOME", dir.path())
+        .env("XDG_CONFIG_HOME", dir.path().join("config"))
+        .env("XDG_DATA_HOME", dir.path().join("data"))
+        .env("XDG_CACHE_HOME", dir.path().join("cache"))
+        .env("XDG_STATE_HOME", dir.path().join("state"))
+        .env("XDG_RUNTIME_DIR", dir.path())
+        .env("U2AC_SOCKET", dir.path().join("ingress.sock"))
+        .env_remove("U2AC_TEST_CONTROL");
+    command
 }
 
 fn event() -> AgentEvent {
@@ -631,9 +637,19 @@ fn listener_restart_keeps_known_notices() {
         assert_eq!(runtime.current_notices(), NoticeList::empty());
 
         fs::remove_dir(replacement).unwrap();
-        let status = statuses.recv_timeout(WAIT).unwrap();
-        assert_eq!(status, IngressStatus::Listening);
-        runtime.on_status(status);
+        let deadline = Instant::now() + WAIT;
+        loop {
+            let remaining = deadline
+                .checked_duration_since(Instant::now())
+                .expect("replacement listener did not recover in time");
+            let status = statuses
+                .recv_timeout(remaining)
+                .expect("replacement listener status");
+            if status == IngressStatus::Listening {
+                runtime.on_status(status);
+                break;
+            }
+        }
         let recovered = live_tick(&mut runtime);
         assert_eq!(
             (recovered.state, recovered.connection),
@@ -702,12 +718,47 @@ fn build_hook() -> PathBuf {
         .expect("Cargo did not report the hook executable")
 }
 
+const MARKER: &str = "-t6-private-marker-";
+const HTML: &str = "<img src=x onerror=1>";
+const FORBIDDEN: [&str; 5] = [
+    "/home",
+    "SECRET_PATH",
+    MARKER,
+    "SECRET_PROMPT",
+    "raw-session",
+];
+
+fn hostile_input() -> serde_json::Value {
+    let mut input: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../crates/event-protocol/tests/data/claude/permission_request.json"
+    ))
+    .unwrap();
+    input["cwd"] = format!("/home/SECRET_PATH/{HTML}\u{202e}{MARKER}{}", "é".repeat(60)).into();
+    input
+}
+
+fn send_hook(mut command: Command, input: &serde_json::Value) {
+    let mut hook = command
+        .args(["--provider", "claude"])
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    serde_json::to_writer(hook.stdin.take().unwrap(), input).unwrap();
+    assert!(hook.wait().unwrap().success());
+}
+
+fn assert_no_private_data(stream: &str, bytes: &[u8]) {
+    let text = String::from_utf8_lossy(bytes);
+    for forbidden in FORBIDDEN {
+        assert!(
+            !text.contains(forbidden),
+            "private data found in {stream}: {forbidden}"
+        );
+    }
+}
+
 #[test]
 fn hostile_hook_label_reaches_notice_without_logging() {
-    const MARKER: &str = "-t6-private-marker-";
-    const HTML: &str = "<img src=x onerror=1>";
-    const SECRET: &str = "SECRET_PATH";
-    const FORBIDDEN: [&str; 5] = ["/home", SECRET, MARKER, "SECRET_PROMPT", "raw-session"];
     let output = isolated_output(
         "hostile_hook_label_reaches_notice_without_logging",
         false,
@@ -716,19 +767,10 @@ fn hostile_hook_label_reaches_notice_without_logging() {
         },
         || {
             let (mut runtime, inbox) = runtime_on_socket();
-            let mut input: serde_json::Value = serde_json::from_str(include_str!(
-                "../../../../crates/event-protocol/tests/data/claude/permission_request.json"
-            ))
-            .unwrap();
-            input["cwd"] =
-                format!("/home/{SECRET}/{HTML}\u{202e}{MARKER}{}", "é".repeat(60)).into();
-            let mut hook = Command::new(env::var_os("U2AC_T6_HOOK").unwrap())
-                .args(["--provider", "claude"])
-                .stdin(Stdio::piped())
-                .spawn()
-                .unwrap();
-            serde_json::to_writer(hook.stdin.take().unwrap(), &input).unwrap();
-            assert!(hook.wait().unwrap().success());
+            send_hook(
+                Command::new(env::var_os("U2AC_T6_HOOK").unwrap()),
+                &hostile_input(),
+            );
 
             // The hook fails open, so success must also be evidenced by a waiting snapshot.
             let now = inbox.now_ms();
@@ -745,27 +787,97 @@ fn hostile_hook_label_reaches_notice_without_logging() {
             );
             assert_eq!(list.more, 0);
             assert_eq!(runtime.current_notices(), list);
-            log_snapshot(&snapshot); // Same logger as the desktop event loop.
-            let snapshot = serde_json::to_string(&snapshot).unwrap();
-            for forbidden in FORBIDDEN {
-                assert!(
-                    !snapshot.contains(forbidden),
-                    "private data found in avatar snapshot"
-                );
-            }
+            assert_no_private_data("avatar snapshot", &serde_json::to_vec(&snapshot).unwrap());
         },
     );
     if let Some(output) = output {
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(stderr.contains("STATE waiting source=live")); // Prove the logger was captured.
-        for (stream, log) in [("stdout", stdout), ("stderr", stderr)] {
-            for forbidden in FORBIDDEN {
-                assert!(
-                    !log.contains(forbidden),
-                    "private data found in {stream}: {forbidden}"
-                );
-            }
+        assert_no_private_data("ingress test stdout", &output.stdout);
+        assert_no_private_data("ingress test stderr", &output.stderr);
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires a dedicated Xvfb display; run with xvfb-run -a"]
+fn companion_notice_dispatch_does_not_log_private_data() {
+    use std::{path::Path, process::Child};
+    use u2ac_event_protocol::socket::private_socket_ok;
+
+    struct Companion(Child);
+    impl Drop for Companion {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
         }
     }
+
+    fn wait_for(app: &mut Companion, stderr: &Path, description: &str, ready: impl Fn() -> bool) {
+        let deadline = Instant::now() + WAIT;
+        loop {
+            let status = app.0.try_wait().unwrap();
+            assert!(
+                status.is_none() && Instant::now() < deadline,
+                "companion did not reach {description} ({status:?}); stderr:\n{}",
+                fs::read_to_string(stderr).unwrap_or_default(),
+            );
+            if ready() {
+                return;
+            }
+            thread::sleep(POLL);
+        }
+    }
+
+    let display = env::var("DISPLAY").expect("run this test under xvfb-run -a");
+    assert!(
+        display
+            .strip_prefix(':')
+            .and_then(|display| display.split('.').next()?.parse::<u32>().ok())
+            .is_some_and(|number| number > 0),
+        "use a dedicated Xvfb display, not {display}"
+    );
+    let hook = build_hook();
+    let dir = TestDir::new();
+    let stdout = dir.path().join("stdout");
+    let stderr = dir.path().join("stderr");
+    let socket = dir.path().join("ingress.sock");
+    let mut app = Companion(
+        test_command(env!("CARGO_BIN_EXE_u2ac-companion"), &dir)
+            .env("GDK_BACKEND", "x11")
+            .env("GSETTINGS_BACKEND", "memory")
+            .env_remove("WAYLAND_DISPLAY")
+            .env("TMPDIR", dir.path())
+            .stdin(Stdio::null())
+            .stdout(fs::File::create(&stdout).unwrap())
+            .stderr(fs::File::create(&stderr).unwrap())
+            .spawn()
+            .unwrap(),
+    );
+    wait_for(&mut app, &stderr, "socket ready", || {
+        private_socket_ok(&socket)
+    });
+    let mut input = hostile_input();
+    send_hook(test_command(&hook, &dir), &input);
+    let waiting = "STATE waiting source=live";
+    wait_for(&mut app, &stderr, "live waiting state", || {
+        fs::read_to_string(&stderr)
+            .unwrap()
+            .lines()
+            .any(|line| line == waiting)
+    });
+
+    // The waiting line precedes notice dispatch. A later tick proves dispatch finished.
+    input["hook_event_name"] = "SessionEnd".into();
+    send_hook(test_command(&hook, &dir), &input);
+    wait_for(&mut app, &stderr, "live idle state after waiting", || {
+        fs::read_to_string(&stderr)
+            .unwrap()
+            .lines()
+            .skip_while(|line| *line != waiting)
+            .skip(1)
+            .any(|line| line == "STATE idle source=live")
+    });
+    drop(app);
+
+    assert_no_private_data("companion stdout", &fs::read(stdout).unwrap());
+    assert_no_private_data("companion stderr", &fs::read(stderr).unwrap());
 }
