@@ -71,7 +71,7 @@ def ram_verdict(mean_bytes):
     return 'pass' if mean_bytes < 150_000_000 else 'fail'
 
 
-def sample(root, duration, interval):
+def sample(root, duration, interval, limit=1.0):
     previous = snapshot(root)
     start = last = time.monotonic()
     rss = [sum(row[1] for row in previous.values()) / 1024]
@@ -79,12 +79,15 @@ def sample(root, duration, interval):
     uncertainty = sum(row[4] if len(row) > 4 else 1 for row in previous.values())
     identities = {(pid, row[3]) for pid, row in previous.items()}
     root_identity = previous[root][3]
+    lost = False
     while time.monotonic() - start < duration:
         time.sleep(min(interval, max(0, duration - (time.monotonic() - start))))
         current = snapshot(root)
         now = time.monotonic()
         if current[root][3] != root_identity:
             raise RuntimeError('root process identity changed')
+        # A child that exits between samples takes its unseen CPU time with it.
+        lost |= any(pid not in current or current[pid][3] != old[3] for pid, old in previous.items())
         for pid, row in current.items():
             old = previous.get(pid)
             identity = (pid, row[3])
@@ -102,8 +105,8 @@ def sample(root, duration, interval):
     elapsed = last - start
     low = 100 * max(0, cpu - uncertainty) / elapsed
     high = 100 * (cpu + uncertainty) / elapsed
-    idle = 'pass' if high < 1 else 'fail' if low >= 1 else 'inconclusive'
-    print(f'samples={len(rss)} seconds={elapsed:.2f} RSS_MiB_mean={statistics.mean(rss):.2f} RSS_MiB_min={min(rss):.2f} RSS_MiB_max={max(rss):.2f} RAM_mean={ram_verdict(statistics.mean(rss) * 1024 * 1024)} CPU_percent={100*cpu/elapsed:.2f} CPU_percent_range=[{low:.2f},{high:.2f}] CPU_idle={idle}')
+    verdict = 'fail' if low >= limit else 'inconclusive' if lost or high >= limit else 'pass'
+    print(f'samples={len(rss)} seconds={elapsed:.2f} RSS_MiB_mean={statistics.mean(rss):.2f} RSS_MiB_min={min(rss):.2f} RSS_MiB_max={max(rss):.2f} RAM_mean={ram_verdict(statistics.mean(rss) * 1024 * 1024)} CPU_percent={100*cpu/elapsed:.2f} CPU_percent_range=[{low:.2f},{high:.2f}] CPU_limit={limit:g} CPU_verdict={verdict} child_exited={str(lost).lower()}')
 
 
 def main():
@@ -113,12 +116,13 @@ def main():
     tree.add_argument('pid', type=int)
     tree.add_argument('--duration', type=float, default=60)
     tree.add_argument('--interval', type=float, default=1)
+    tree.add_argument('--workload', choices=['idle', 'animation'], required=True, help='CPU target: idle < 1%%, animation < 5%%')
     sub.add_parser('states')
     args = parser.parse_args()
     if args.command == 'tree':
         if args.pid <= 0 or args.duration <= 0 or args.interval <= 0:
             parser.error('pid, duration and interval must be positive')
-        sample(args.pid, args.duration, args.interval)
+        sample(args.pid, args.duration, args.interval, 1.0 if args.workload == 'idle' else 5.0)
     else:
         print('STATE lines are not ingress or visible-frame timestamps; latency cannot be computed.', file=sys.stderr)
         for line in sys.stdin:

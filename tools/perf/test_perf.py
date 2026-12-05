@@ -29,24 +29,37 @@ class PerformanceTests(unittest.TestCase):
              patch.object(perf.time, 'monotonic', side_effect=[0, 0, 0, 60, 60]), \
              patch.object(perf.time, 'sleep'), redirect_stdout(output):
             perf.sample(10, 60, 60)
-        self.assertIn('CPU_idle=inconclusive', output.getvalue())
+        self.assertIn('CPU_verdict=inconclusive', output.getvalue())
 
-    def run_samples(self, snapshots):
+    def run_samples(self, snapshots, limit=1.0):
         output = io.StringIO()
         ticks = iter([0] + [x for n in range(1, len(snapshots)) for x in (n - 1, n - 1, n)] + [len(snapshots) - 1])
         with patch.object(perf, 'snapshot', side_effect=snapshots), \
              patch.object(perf.time, 'monotonic', side_effect=lambda: next(ticks)), \
              patch.object(perf.time, 'sleep'), redirect_stdout(output):
-            perf.sample(10, len(snapshots) - 1, 1)
+            perf.sample(10, len(snapshots) - 1, 1, limit)
         return output.getvalue()
 
     def test_idle_one_second_samples_pass(self):
         output = self.run_samples([{10: (1, 100, 0, 'start', .01)}] * 61)
-        self.assertIn('CPU_idle=pass', output)
+        self.assertIn('CPU_verdict=pass', output)
 
     def test_borderline_one_second_samples_inconclusive(self):
         snapshots = [{10: (1, 100, n / 100, 'start', .01)} for n in range(61)]
-        self.assertIn('CPU_idle=inconclusive', self.run_samples(snapshots))
+        self.assertIn('CPU_verdict=inconclusive', self.run_samples(snapshots))
+
+    def test_exited_child_makes_pass_inconclusive(self):
+        root = (1, 100, 0, 'root', .01)
+        snapshots = [{10: root, 11: (10, 100, 0, 'child', .01)}] + [{10: root}] * 60
+        output = self.run_samples(snapshots)
+        self.assertIn('CPU_verdict=inconclusive', output)
+        self.assertIn('child_exited=true', output)
+
+    def test_animation_limit_is_five_percent(self):
+        steady = lambda pct: [{10: (1, 100, n * pct / 100, 'start', .0001)} for n in range(61)]
+        self.assertIn('CPU_verdict=pass', self.run_samples(steady(3), 5.0))
+        self.assertIn('CPU_verdict=fail', self.run_samples(steady(3), 1.0))
+        self.assertIn('CPU_verdict=fail', self.run_samples(steady(5.5), 5.0))
 
     def test_reused_child_is_counted(self):
         output = self.run_samples([
