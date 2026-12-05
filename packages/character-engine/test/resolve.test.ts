@@ -41,3 +41,18 @@ describe('presentation', () => {
     expect(gate.accept({ ...snapshot, seq: 3 })).toBe(true);
   });
 });
+
+describe('idle cost', () => {
+  it('settles only resting poses', () => {
+    for (const state of ['idle', 'sleeping', 'unknown', 'disconnected'] as const) expect(pose(state).settle).toBe(true);
+    for (const state of ['working', 'coding', 'waiting', 'error', 'completed', 'processing', 'planning'] as const) expect(pose(state).settle).toBe(false);
+  });
+  it('loops repaint in steps and resting loops are finite', async () => {
+    const { readFileSync } = await import('node:fs');
+    const css = readFileSync(new URL('../src/animations.css', import.meta.url), 'utf8');
+    const loops = [...css.matchAll(/animation:[^;]*infinite[^;]*;/g)].map((m) => m[0]);
+    expect(loops.length).toBeGreaterThan(0);
+    for (const loop of loops) expect(loop).toMatch(/steps\(\d+/);
+    expect(css).toMatch(/\.anim-settle\.anim-breathe-soft, \.anim-settle\.anim-sway-soft \{ animation-iteration-count: 2; \}/);
+  });
+});

@@ -45,7 +45,8 @@ function render() {
   mode.textContent = modeText;
   mode.hidden = !modeText;
   if (!pose) return;
-  const animation = `anim-${pose.animation}`;
+  const settle = pose.settle && pose.animation !== 'none' ? ' anim-settle' : '';
+  const animation = `anim-${pose.animation}${settle}`;
   const visible = layers[active];
   if (visible.getAttribute('src') === pose.asset && !visible.hidden) {
     showBadge(pose.badge);
