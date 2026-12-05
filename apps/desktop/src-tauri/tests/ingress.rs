@@ -972,3 +972,44 @@ fn companion_notice_dispatch_does_not_log_private_data() {
     assert_no_private_data("companion stdout", &fs::read(stdout).unwrap());
     assert_no_private_data("companion stderr", &fs::read(stderr).unwrap());
 }
+
+#[test]
+fn rebind_after_path_loss_keeps_an_occupied_path() {
+    isolated(
+        "rebind_after_path_loss_keeps_an_occupied_path",
+        false,
+        || {
+            use std::os::unix::fs::MetadataExt;
+
+            let path = socket_path();
+            let (events, statuses) = launch(path.clone());
+            listening(&statuses);
+
+            // Another owner takes the path; its socket refuses connections (as a full
+            // macOS backlog can), but it is not ours to remove.
+            let other_path = path.with_file_name("other.sock");
+            drop(UnixListener::bind(&other_path).unwrap());
+            let inode = fs::metadata(&other_path).unwrap().ino();
+            fs::rename(other_path, &path).unwrap();
+            for _ in 0..2 {
+                assert!(matches!(
+                    statuses
+                        .recv_timeout(RETRY_LIMIT)
+                        .expect("occupied path status"),
+                    IngressStatus::Error(_)
+                ));
+            }
+            assert_eq!(fs::metadata(&path).unwrap().ino(), inode);
+
+            fs::remove_file(&path).unwrap();
+            let deadline = Instant::now() + WAIT;
+            while statuses
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .expect("rebound socket status")
+                != IngressStatus::Listening
+            {}
+            send_batch(&[event()]);
+            assert_eq!(receive(&events, 1), [event()]);
+        },
+    );
+}

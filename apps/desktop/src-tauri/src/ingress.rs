@@ -226,10 +226,15 @@ pub fn spawn_with_control(
     let controls = controls.filter(|_| env::var("U2AC_TEST_CONTROL").as_deref() == Ok("1"));
     thread::spawn(move || {
         let slots = Arc::new(PeerSlots::default());
+        // After we have owned the path once, a socket found there belongs to someone else:
+        // macOS may refuse connections to a live listener with a full backlog.
+        let mut owned_once = false;
         loop {
-            let bound = bind_listener(&path).and_then(|listener| prepare_listener(listener, &path));
+            let bound = bind_impl(&path, !owned_once)
+                .and_then(|listener| prepare_listener(listener, &path));
             let error = match bound {
                 Ok(bound) => {
+                    owned_once = true;
                     if status.send(IngressStatus::Listening).is_err() {
                         return;
                     }
@@ -256,6 +261,10 @@ pub fn spawn_with_control(
 }
 
 fn bind_listener(path: &Path) -> io::Result<UnixListener> {
+    bind_impl(path, true)
+}
+
+fn bind_impl(path: &Path, remove_refused: bool) -> io::Result<UnixListener> {
     let dir = parent_dir(path);
     fs::DirBuilder::new()
         .recursive(true)
@@ -271,6 +280,9 @@ fn bind_listener(path: &Path) -> io::Result<UnixListener> {
                 return Err(io::ErrorKind::AddrInUse.into());
             }
             Err(err) if err.kind() == io::ErrorKind::ConnectionRefused => {
+                if !remove_refused {
+                    return Err(io::ErrorKind::AddrInUse.into());
+                }
                 if socket_identity(path)? != identity {
                     return Err(io::ErrorKind::AddrNotAvailable.into());
                 }
