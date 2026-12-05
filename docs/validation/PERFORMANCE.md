@@ -17,22 +17,20 @@ Viết trước khi đo; bảng dưới không phải kết quả. Đo bản rel
 
 ## Kết quả (05/12/2026)
 
-Bản đo: `0.2.0-rc.3` (gói CI), sau bản sửa hoạt ảnh (vòng lặp vẽ theo bước, tư thế nghỉ dừng sau 2 chu kỳ). Linux: Xeon Gold 6230 (40 lõi), 125 GiB, Ubuntu 22.04.5, GNOME Xorg `:0`, NVIDIA RTX A5000, tải nền 18–33 (máy dùng chung). Mac: M1, macOS 15.7.7. Lệnh và đầu ra lưu ngoài repo (`~/u2ac-local/p4/` trên máy Linux).
+Máy Linux: Xeon Gold 6230 (20 lõi vật lý, 40 CPU logic), 125 GiB, Ubuntu 22.04.5, GNOME Xorg, NVIDIA RTX A5000, tải nền 18–33 (máy dùng chung). Mac: M1, macOS 15.7.7. Mỗi lượt đo 60 s, lấy mẫu mỗi giây; số trong bảng là trung bình của từng lượt, theo thứ tự chạy.
 
 | Chỉ số | Mục tiêu | Linux | Mac |
 |---|---:|---|---|
-| RAM toàn cây, một nhân vật | < 150 MB | **không đạt:** RSS cộng dồn 324–327 MiB (pack thử), 335 MiB (Rose); PSS app Rose 159 MiB | chưa kết luận (xem dưới) |
-| CPU idle | < 1% một lõi | **đạt:** 0,18 / 0,38 / 0,47% (pack thử, 3×60 s); Rose cấu hình thật 0,32% (1×60 s) | chưa kết luận |
-| CPU animation | < 5% một lõi | **đạt:** 2,91 / 3,37 / 3,34% (đang chờ duyệt, dòng tin hiện, 3×60 s) | chưa đo |
-| Sự kiện đến khung hình p95 | < 100 ms | **proxy ≥ 100 ms theo phương pháp** (96/100 bỏ sót do bóng ma); chỉ tiêu chưa kết luận | chưa đo |
+| RAM toàn cây, một nhân vật | < 150 MB | **không đạt:** RSS cộng dồn 323,6 MiB (pack thử, rảnh), 327,0 MiB (pack thử, đang chờ duyệt), 334,6 MiB (Rose, gói `rc.3`) | chưa kết luận (xem dưới) |
+| CPU idle | < 1% một lõi | **đạt:** 0,47 / 0,38 / 0,18% (pack thử, bản build có bản sửa hoạt ảnh, trước khi đóng gói `rc.3`); 0,32% (Rose, gói `rc.3`) | chưa kết luận |
+| CPU animation | < 5% một lõi | **đạt:** 2,91 / 3,37 / 3,34% (đang chờ duyệt, dòng tin hiện; cùng bản build) | chưa đo |
+| Sự kiện đến khung hình p95 | < 100 ms | **chưa kết luận:** phương pháp đo cho 96/100 lần bỏ sót, p95 = +∞ (xem dưới) | chưa đo |
 | Đổi pack cache nóng | < 1 s | chưa đo | chưa đo |
-| Phiên đồng thời | ≥ 10 | 12 phiên tổng hợp qua socket thật (test `twelve_sessions_two_providers_over_socket`) | 4 phiên Codex thật song song |
-| Lời gọi model/API bổ sung; mạng ngoài bắt buộc | 0; 0 | không thấy kết nối TCP/UDP của cây app tại một thời điểm (`ss`); không có mã gọi mạng | chưa đo |
+| Phiên đồng thời | ≥ 10 | 12 phiên tổng hợp qua socket thật (test tự động) | 4 phiên Codex thật song song |
+| Lời gọi model/API bổ sung; mạng ngoài bắt buộc | 0; 0 | không có mã gọi mạng; app chạy cục bộ, không cần dịch vụ ngoài. Một lần chụp `ss` không thấy kết nối TCP/UDP nào của cây app. Chưa theo dõi mạng suốt thời gian chạy | chưa đo |
 
-**Trước bản sửa hoạt ảnh** (`0.2.0-rc.2`, cùng phương pháp): CPU idle 51–53%, khi chờ duyệt 36–53%; bật giảm chuyển động thì idle 0,35–0,43%. Nguyên nhân: pack gán vòng lặp CSS vô hạn (`breathe-soft`, `sway-soft`) cho gần mọi trạng thái, và cửa sổ trong suốt của WebKitGTK vẽ lại bằng phần mềm ở mỗi khung. Chỉ đổi sang vẽ theo bước đã giảm idle còn 3,26% (một lượt); thêm việc dừng tư thế nghỉ sau 2 chu kỳ thì đạt.
+**Trước bản sửa hoạt ảnh** (`0.2.0-rc.2`, cùng phương pháp): CPU idle 51–53%, khi chờ duyệt 36–53%; bật giảm chuyển động thì idle 0,35–0,43%. Nguyên nhân có thể: pack gán vòng lặp CSS vô hạn (`breathe-soft`, `sway-soft`) cho gần mọi trạng thái, và cửa sổ trong suốt của WebKitGTK vẽ lại toàn bộ ở mỗi khung. Bản sửa: vòng lặp vẽ theo bước, tư thế nghỉ dừng sau 2 chu kỳ. Phần đo trước/sau cho thấy mức cải thiện; nguyên nhân chưa được chứng minh riêng.
 
-**RAM:** WebKitGTK chiếm phần lớn (tiến trình app ~140 MiB RSS, WebKitWebProcess ~150 MiB, WebKitNetworkProcess ~50 MiB). Chưa có cách giảm trong P4.
+**Độ trễ (Linux):** 100 sự kiện xen kẽ hai pose Rose khác nhau 22% điểm ảnh, giảm chuyển động bật, hiệu chỉnh 74 ms (trong khoảng 0–1 s), timestamp ffmpeg là giây epoch. Theo phương pháp (khớp ảnh tham chiếu ≤ 2%): 96/100 bỏ sót, p95 = +∞. Lý do có thể: lỗi bóng ma của WebKitGTK để lại vết ảnh cũ nên khung mới không khớp ảnh tham chiếu ([báo lỗi](../upstream/webkitgtk-transparent-ghost.md)). Phép tính bổ sung **không thuộc phương pháp** (khung đầu tiên khác > 10% so với khung trước khi gửi) cho 0 bỏ sót, p50 21,5 ms, p95 33,0 ms, max 38,0 ms. Phép này không chứng minh khung đó là pose đích. Script đo chưa được review độc lập.
 
-**Độ trễ (Linux):** 100 sự kiện xen kẽ hai pose Rose khác nhau 22% điểm ảnh, giảm chuyển động bật, hiệu chỉnh 74 ms (trong khoảng 0–1 s), timestamp ffmpeg là giây epoch. Theo phương pháp (khớp khung tham chiếu ≤ 2%): 96 bỏ sót, p95 = +∞. Lý do: lỗi bóng ma của WebKitGTK để lại vết ảnh cũ nên khung mới không khớp khung tham chiếu ([báo lỗi](../upstream/webkitgtk-transparent-ghost.md)). Phép bổ sung **không thuộc phương pháp** (khung đầu tiên khác > 10% so với khung trước khi gửi): 0 bỏ sót, p50 21,5 ms, p95 33,0 ms, max 38,0 ms; phép này không chứng minh khung đó là pose đích, chỉ ghi làm thông tin (`observed`).
-
-**Mac:** đo cây tiến trình của app cho CPU 0,07–0,40% và RSS 9–26 MiB, nhưng không kết luận được: trên macOS các tiến trình WebKit (WebContent, GPU, Networking) là con của `launchd`, không thuộc cây của app, nên script bỏ sót chúng; lúc đo màn hình có thể đang khoá (RSS giảm dần giữa các lượt). Cần công cụ gắn tiến trình XPC với app và một phiên đã mở khoá.
+**Mac:** đo cây tiến trình của app được CPU trung bình 0,07–0,40% và RSS trung bình 9–26 MiB mỗi lượt (mẫu đơn lẻ 8,75–32,03 MiB). Không kết luận được, vì trên macOS các tiến trình WebKit (WebContent, GPU, Networking) không thuộc cây tiến trình của app nên script bỏ sót chúng. Lúc đo, màn hình có thể đang khoá (RSS giảm dần giữa các lượt).

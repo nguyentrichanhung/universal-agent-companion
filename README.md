@@ -1,10 +1,10 @@
 # Universal Agent Companion
 
-U2AC là ứng dụng desktop cục bộ hiển thị **một** nhân vật 2D phản ứng với sự kiện hook của mọi phiên Codex và Claude Code đang chạy. Nhân vật diễn trạng thái gộp của các phiên; một cửa sổ dòng tin nhỏ bên cạnh báo phiên nào **cần duyệt** hoặc vừa **xong**, kèm tên thư mục (tối đa 3 dòng, dòng "xong" tự tắt sau 10 giây; xem [ADR-007](docs/adr/ADR-007-single-character-notices.md)). Có thể mở **Xem trước nhân vật** từ khay để thử trạng thái và kịch bản mẫu mà không chạy agent. Dữ liệu thô không được lưu; không có telemetry hay kết nối mạng.
+U2AC là ứng dụng desktop cục bộ hiển thị **một** nhân vật 2D phản ứng với sự kiện hook của mọi phiên Codex và Claude Code đang chạy. Nhân vật diễn trạng thái gộp của các phiên; một cửa sổ dòng tin nhỏ bên cạnh báo phiên nào **cần duyệt** hoặc vừa **xong**, kèm tên thư mục (tối đa 3 dòng, dòng "xong" tự tắt sau 10 giây; xem [ADR-007](docs/adr/ADR-007-single-character-notices.md)). Có thể mở **Xem trước nhân vật** từ khay để thử trạng thái và kịch bản mẫu mà không chạy agent. Dữ liệu thô không được lưu; không có telemetry; app chạy cục bộ, không cần dịch vụ mạng.
 
 ## Cài đặt
 
-Tải `.dmg` (macOS Apple Silicon) hoặc `.deb` (Ubuntu 22.04 x86_64) từ trang Release và làm theo [hướng dẫn cài đặt](docs/INSTALL.md): cài app, chạy `u2ac-setup install`, duyệt hook Codex qua `/hooks`. Hướng dẫn có cả nâng cấp, gỡ và quay về bản trước.
+Khi bản phát hành được công bố, tải `.dmg` (macOS Apple Silicon) hoặc `.deb` (Ubuntu 22.04 x86_64) từ trang Release và làm theo [hướng dẫn cài đặt](docs/INSTALL.md): cài app, chạy `u2ac-setup install`, duyệt hook Codex qua `/hooks`. Hướng dẫn có cả nâng cấp, gỡ và quay về bản trước.
 
 ## Build từ mã nguồn
 
@@ -25,7 +25,7 @@ Trên Linux chạy `target/release/u2ac-companion` từ gốc repo; trên macOS 
 
 ## Tích hợp hook
 
-Cài plugin cấp user bằng `u2ac-setup install`, kiểm tra bằng `u2ac-setup status` và gỡ bằng `u2ac-setup uninstall`. Cần duyệt hook Codex theo luồng chính thức. Xem [hướng dẫn cài đặt và xử lý sự cố](docs/integration/HOOK_INSTALLATION.md). Sau mỗi lần nâng cấp plugin, Codex cần duyệt lại hook.
+Cài plugin cấp user bằng `u2ac-setup install`, kiểm tra bằng `u2ac-setup status` và gỡ bằng `u2ac-setup uninstall`. Cần duyệt hook Codex theo luồng chính thức. Xem [hướng dẫn cài đặt và xử lý sự cố](docs/integration/HOOK_INSTALLATION.md). Sau khi nâng cấp plugin, mở `codex` và kiểm `/hooks`: trong lần kiểm trên Mac, Codex không gửi sự kiện cho tới khi hook được duyệt lại.
 
 ## Rose Chibi
 
@@ -40,7 +40,7 @@ Script kiểm tra pack, cài vào thư mục dữ liệu user và chọn pack tr
 
 ## Giới hạn hiện tại
 
-- Gói macOS chưa ký Developer ID và chưa công chứng; Linux chỉ có `.deb`, chỉ hỗ trợ X11/XWayland.
+- Gói macOS chỉ ký ad-hoc, không ký Developer ID và chưa công chứng; Linux chỉ có `.deb`, chỉ hỗ trợ X11/XWayland.
 - Trên Linux (WebKitGTK), cửa sổ nhân vật trong suốt có thể để lại bóng ảnh cũ ([báo lỗi upstream](docs/upstream/webkitgtk-transparent-ghost.md)).
 - RAM cả cây tiến trình trên Linux khoảng 325 MiB, vượt mục tiêu 150 MB ([đo hiệu năng](docs/validation/PERFORMANCE.md)).
 - Dòng "cần duyệt" có thể còn sau khi bạn từ chối, tới khi phiên làm tiếp hoặc quá hạn 10 phút; không có chế độ nhiều nhân vật hay chọn phiên.
