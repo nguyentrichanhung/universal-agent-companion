@@ -19,7 +19,8 @@ struct SessionState {
     label: Option<String>,
     ordinal: u32,
     waiting_since: Option<u64>,
-    notice_turn_open: bool,
+    // Kept independently of animation: only Claude can open an ID-less notice turn.
+    notice_turn: Option<Option<String>>,
     done_at: Option<u64>,
     children: u32,
     completed_at: Option<u64>,
@@ -71,12 +72,6 @@ impl SessionState {
                 .filter(|&until| now_ms < until)
                 .map(|until| (priority, state, until))
         })
-    }
-
-    fn set_end_transient(&mut self, event: Option<E>, now_ms: u64) {
-        self.completed_at = (event == Some(E::TurnCompleted)).then_some(now_ms);
-        self.failed_at = (event == Some(E::TurnFailed)).then_some(now_ms);
-        self.interrupted_at = (event == Some(E::TurnInterrupted)).then_some(now_ms);
     }
 
     fn presentation(&self, now_ms: u64) -> (u8, P, Option<u64>) {
@@ -192,24 +187,25 @@ impl Sessions {
         self.prune(now_ms);
         let key = (ev.provider, ev.host_id.clone(), ev.session_id.clone());
         if let Some(s) = self.sessions.get_mut(&key).filter(|s| s.ended) {
-            if s.done_at(now_ms).is_some()
-                && matches!(
-                    ev.event,
-                    E::SessionEnded | E::TurnCompleted | E::TurnFailed | E::TurnInterrupted
-                )
-            {
-                // Late terminal events cannot replace Done. For animation, these
-                // are still handled as if there were no prior session state.
-                let event =
-                    (ev.event != E::SessionEnded && ev.turn_id.is_none()).then_some(ev.event);
-                s.set_end_transient(event, now_ms);
-                return event.is_some();
+            if s.done_at(now_ms).is_some() {
+                // Keep the notice, but start fresh animation on the next accepted event.
+                *s = SessionState {
+                    ended: true,
+                    label: s.label.take(),
+                    ordinal: s.ordinal,
+                    done_at: s.done_at,
+                    ..SessionState::default()
+                };
+            } else {
+                self.sessions.remove(&key);
             }
-            self.sessions.remove(&key);
         }
-        let existing = self.sessions.get(&key);
+        let existing = self.sessions.get_mut(&key);
         match ev.event {
             E::SessionEnded => {
+                if existing.as_ref().is_some_and(|s| s.ended) {
+                    return false;
+                }
                 if existing
                     .is_some_and(|s| s.transient(now_ms).is_some() || s.done_at(now_ms).is_some())
                 {
@@ -217,16 +213,32 @@ impl Sessions {
                     s.ended = true;
                     s.approvals.clear();
                     s.waiting_since = None;
+                    s.notice_turn = None;
                     return true;
                 }
                 return self.sessions.remove(&key).is_some();
             }
             E::TurnCompleted | E::TurnFailed | E::TurnInterrupted => {
-                if let Some(id) = &ev.turn_id {
-                    let open_id = existing.and_then(|s| s.turn.as_ref()?.as_ref());
-                    if open_id != Some(id) {
-                        return false;
+                let id = ev.turn_id.as_ref();
+                let animation_matches =
+                    id.is_none() || existing.as_ref().and_then(|s| s.turn.as_ref()?.as_ref()) == id;
+                if let Some(s) = existing {
+                    let notice_matches = match ev.provider {
+                        Provider::Claude => animation_matches && s.notice_turn.is_some(),
+                        Provider::Codex => {
+                            id.is_some() && s.notice_turn.as_ref().and_then(Option::as_ref) == id
+                        }
+                    };
+                    if notice_matches && !s.stale(now_ms) {
+                        s.notice_turn = None;
+                        if ev.event == E::TurnCompleted {
+                            s.done_at = Some(now_ms);
+                        }
                     }
+                }
+                // A matching Codex end may update notices after the legacy animation closed.
+                if !animation_matches {
+                    return false;
                 }
             }
             _ => (),
@@ -237,8 +249,9 @@ impl Sessions {
         if s.stale(now_ms) {
             s.waiting_since = None;
             s.approvals.values_mut().for_each(|fresh| *fresh = false);
-            s.notice_turn_open = false;
+            s.notice_turn = None;
         }
+        s.ended = false;
         s.last_seen_ms = s.last_seen_ms.max(now_ms);
         match ev.event {
             E::TurnStarted => {
@@ -246,7 +259,10 @@ impl Sessions {
                 s.tools.clear();
                 s.approvals.clear();
                 s.turn = Some(ev.turn_id.clone());
-                s.notice_turn_open = true;
+                s.notice_turn = match ev.provider {
+                    Provider::Claude => Some(None),
+                    Provider::Codex => ev.turn_id.clone().map(Some),
+                };
                 s.done_at = None;
                 s.completed_at = None;
                 s.failed_at = None;
@@ -293,18 +309,12 @@ impl Sessions {
                 }
             }
             E::TurnCompleted | E::TurnFailed | E::TurnInterrupted => {
-                // The animation accepts ID-less ends, but Codex notices require a matching turn.
-                if ev.event == E::TurnCompleted
-                    && s.notice_turn_open
-                    && (ev.provider == Provider::Claude || s.turn.as_ref() == Some(&ev.turn_id))
-                {
-                    s.done_at = Some(now_ms);
-                }
-                s.notice_turn_open = false;
                 s.turn = None;
                 s.tools.clear();
                 s.approvals.clear();
-                s.set_end_transient(Some(ev.event), now_ms);
+                s.completed_at = (ev.event == E::TurnCompleted).then_some(now_ms);
+                s.failed_at = (ev.event == E::TurnFailed).then_some(now_ms);
+                s.interrupted_at = (ev.event == E::TurnInterrupted).then_some(now_ms);
             }
             E::SubagentStarted => s.children = s.children.saturating_add(1),
             E::SubagentEnded => s.children = s.children.saturating_sub(1),

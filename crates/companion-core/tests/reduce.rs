@@ -583,6 +583,26 @@ fn session_end_keeps_completed_transient() {
     assert_ended_transient(E::TurnCompleted, P::Completed, 2000);
 }
 #[test]
+fn session_end_keeps_refreshed_completed_transient_after_duplicate_completion() {
+    let mut core = Core::new(0);
+    for (at, kind) in [
+        (0, E::TurnStarted),
+        (10, E::TurnCompleted),
+        (11, E::SessionEnded),
+        (12, E::TurnCompleted),
+        (13, E::SessionEnded),
+    ] {
+        assert!(core.apply(&event(kind, "", None, "s"), at), "{kind:?}");
+    }
+    let snapshot = core.observe(2011);
+    assert_eq!(snapshot.state, P::Completed);
+    assert_eq!(snapshot.transient_until_ms, Some(2012));
+    assert_eq!(core.observe(2012).state, P::Idle);
+    assert_eq!(core.notices(10_009).items.len(), 1);
+    assert!(core.notices(10_010).items.is_empty());
+}
+
+#[test]
 fn session_end_keeps_error_transient() {
     assert_ended_transient(E::TurnFailed, P::Error, 4000);
 }

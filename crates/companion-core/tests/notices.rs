@@ -95,13 +95,7 @@ fn done_needs_open_turn() {
 #[test]
 fn codex_done_matches_the_open_turn() {
     let mut core = Core::new(0);
-    let mut send = |at, kind, id: Option<&str>| {
-        let mut ev = event(kind, 1);
-        ev.provider = Provider::Codex;
-        ev.turn_id = id.map(String::from);
-        core.apply(&ev, at);
-        core.notices(at)
-    };
+    let mut send = |at, kind, id| codex_turn(&mut core, at, kind, id);
     send(0, E::TurnStarted, Some("old"));
     send(1, E::TurnStarted, Some("current"));
     assert_eq!(send(2, E::TurnCompleted, Some("old")), NoticeList::empty());
@@ -110,7 +104,41 @@ fn codex_done_matches_the_open_turn() {
         [(None, 1, NoticeKind::Done)]
     );
     assert_eq!(send(4, E::TurnStarted, Some("third")), NoticeList::empty());
-    assert_eq!(send(5, E::TurnCompleted, None), NoticeList::empty());
+}
+
+fn codex_turn(core: &mut Core, at: u64, kind: E, id: Option<&str>) -> NoticeList {
+    let mut ev = event(kind, 1);
+    ev.provider = Provider::Codex;
+    ev.turn_id = id.map(String::from);
+    core.apply(&ev, at);
+    core.notices(at)
+}
+
+#[test]
+fn codex_done_requires_present_turn_ids() {
+    let mut core = Core::new(0);
+    codex_turn(&mut core, 0, E::TurnStarted, None);
+    assert_eq!(
+        codex_turn(&mut core, 1, E::TurnCompleted, None),
+        NoticeList::empty()
+    );
+}
+
+#[test]
+fn codex_idless_completion_does_not_consume_open_notice_turn() {
+    let mut core = Core::new(0);
+    codex_turn(&mut core, 0, E::TurnStarted, Some("current"));
+    assert_eq!(
+        codex_turn(&mut core, 1, E::TurnCompleted, None),
+        NoticeList::empty()
+    );
+    let completed = core.observe(1);
+    assert_eq!(completed.transient_until_ms, Some(2001));
+    assert_eq!(
+        items(&codex_turn(&mut core, 2, E::TurnCompleted, Some("current"))),
+        [(None, 1, NoticeKind::Done)]
+    );
+    assert_eq!(core.observe(2), completed);
 }
 
 #[test]
@@ -177,6 +205,22 @@ fn done_survives_session_end() {
         items(&core.notices(10_011)),
         [(Some("demo"), 1, NoticeKind::Approval)]
     );
+}
+
+#[test]
+fn late_tool_completion_preserves_ended_done_until_original_expiry() {
+    let mut core = Core::new(0);
+    labeled(&mut core, 0, 1, E::SessionStarted, "demo");
+    done(&mut core, 10, 2, "demo");
+    apply(&mut core, 11, 2, E::SessionEnded);
+    let mut late_tool = event(E::ToolCompleted, 2);
+    late_tool.tool_call_id = Some("late-tool".into());
+    assert!(core.apply(&late_tool, 12));
+    assert_eq!(
+        items(&core.notices(10_009)),
+        [(Some("demo"), 2, NoticeKind::Done)]
+    );
+    assert_eq!(core.notices(10_010), NoticeList::empty());
 }
 
 #[test]
