@@ -130,6 +130,7 @@ fn versions_and_labels_match_schema_and_validation() {
         ("1.1", None, true),
         ("1.1", Some("project".to_string()), true),
         ("1.1", Some(String::new()), false),
+        ("1.1", Some("é".repeat(48)), true),
         ("1.1", Some("é".repeat(49)), false),
         ("1.1", Some("a/b".to_string()), false),
         ("1.1", Some("a\\b".to_string()), false),
