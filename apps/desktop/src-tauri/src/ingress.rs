@@ -1,10 +1,17 @@
 use serde::Deserialize;
 use std::{
     collections::{BTreeMap, VecDeque},
-    env,
+    env, fs,
     io::{self, BufReader, Write},
-    os::unix::net::{UnixListener, UnixStream},
-    path::PathBuf,
+    os::{
+        fd::{AsRawFd, FromRawFd},
+        unix::{
+            ffi::OsStrExt,
+            fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt},
+            net::{UnixListener, UnixStream},
+        },
+    },
+    path::{Path, PathBuf},
     sync::{mpsc::Sender, Arc, Condvar, Mutex},
     thread::{self, JoinHandle},
     time::{Duration, Instant},
@@ -12,7 +19,7 @@ use std::{
 use u2ac_companion_core::QUEUE_CAP;
 use u2ac_event_protocol::{
     event::{validate, AgentEvent, Provider},
-    socket::{bind, peer_uid, try_read_lines, DeadlineReader},
+    socket::{parent_dir, peer_uid, private_dir_ok, try_read_lines, DeadlineReader},
 };
 
 #[cfg(test)]
@@ -25,6 +32,7 @@ const ADMISSION_GRACE: Duration = Duration::from_millis(250);
 const PEER_DEADLINE: Duration = Duration::from_secs(5);
 const ORDER_HOLD_MS: u64 = 250;
 const BIND_RETRY: Duration = Duration::from_secs(5);
+const PATH_CHECK_MS: libc::c_int = 250;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum IngressStatus {
@@ -218,13 +226,19 @@ pub fn spawn_with_control(
     let controls = controls.filter(|_| env::var("U2AC_TEST_CONTROL").as_deref() == Ok("1"));
     thread::spawn(move || {
         let slots = Arc::new(PeerSlots::default());
+        // After we have owned the path once, a socket found there belongs to someone else:
+        // macOS may refuse connections to a live listener with a full backlog.
+        let mut owned_once = false;
         loop {
-            let error = match bind(&path) {
-                Ok(listener) => {
+            let bound = bind_impl(&path, !owned_once)
+                .and_then(|listener| prepare_listener(listener, &path));
+            let error = match bound {
+                Ok(bound) => {
+                    owned_once = true;
                     if status.send(IngressStatus::Listening).is_err() {
                         return;
                     }
-                    accept_peers(listener, &slots, &events, |stream, until, peer| {
+                    accept_peers(bound, &path, &slots, &events, |stream, until, peer| {
                         let controls = controls.clone();
                         thread::Builder::new()
                             .spawn(move || {
@@ -246,21 +260,199 @@ pub fn spawn_with_control(
     })
 }
 
-fn accept_peers(
+fn bind_listener(path: &Path) -> io::Result<UnixListener> {
+    bind_impl(path, true)
+}
+
+fn bind_impl(path: &Path, remove_refused: bool) -> io::Result<UnixListener> {
+    let dir = parent_dir(path);
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)?;
+    if !private_dir_ok(dir) {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    match socket_identity(path) {
+        Ok(identity) => match connect_probe(path) {
+            Ok(_) => return Err(io::ErrorKind::AddrInUse.into()),
+            Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
+                return Err(io::ErrorKind::AddrInUse.into());
+            }
+            Err(err) if err.kind() == io::ErrorKind::ConnectionRefused => {
+                if !remove_refused {
+                    return Err(io::ErrorKind::AddrInUse.into());
+                }
+                if socket_identity(path)? != identity {
+                    return Err(io::ErrorKind::AddrNotAvailable.into());
+                }
+                fs::remove_file(path)?;
+            }
+            Err(err) => return Err(err),
+        },
+        Err(err) if err.kind() == io::ErrorKind::NotFound => (),
+        Err(err) => return Err(err),
+    }
+    let listener = UnixListener::bind(path)?;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+    Ok(listener)
+}
+
+struct BoundListener {
     listener: UnixListener,
+    identity: (u64, u64),
+    early_peers: VecDeque<UnixStream>,
+}
+
+fn prepare_listener(listener: UnixListener, path: &Path) -> io::Result<BoundListener> {
+    listener.set_nonblocking(true)?;
+    let identity = socket_identity(path)?;
+    let mut probe = connect_probe(path)?;
+    let token = *uuid::Uuid::new_v4().as_bytes();
+    probe.write_all(&token)?;
+
+    // The probe is already queued. Keep the first peers in order, but discard excess
+    // peers without stopping the search for the probe.
+    let mut early_peers = VecDeque::new();
+    loop {
+        let (stream, _) = match listener.accept() {
+            Ok(peer) => peer,
+            Err(err) if err.kind() == io::ErrorKind::WouldBlock => break,
+            Err(err) => return Err(err),
+        };
+        let mut received = [0; 16];
+        // SAFETY: the accepted fd is open and received is writable for the supplied length.
+        let len = unsafe {
+            libc::recv(
+                stream.as_raw_fd(),
+                received.as_mut_ptr().cast(),
+                received.len(),
+                libc::MSG_PEEK | libc::MSG_DONTWAIT,
+            )
+        };
+        if len == token.len() as isize && received == token {
+            if socket_identity(path)? != identity {
+                break;
+            }
+            return Ok(BoundListener {
+                listener,
+                identity,
+                early_peers,
+            });
+        }
+        if early_peers.len() < MAX_CONNECTIONS {
+            early_peers.push_back(stream);
+        }
+    }
+    Err(io::ErrorKind::AddrNotAvailable.into())
+}
+
+fn connect_probe(path: &Path) -> io::Result<UnixStream> {
+    // Unlike UnixStream::connect, this won't block on a replacement's full backlog.
+    // SAFETY: zero is valid for sockaddr_un's integer and byte-array fields.
+    let mut addr: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+    let bytes = path.as_os_str().as_bytes();
+    if bytes.is_empty() || bytes.len() >= addr.sun_path.len() || bytes.contains(&0) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    addr.sun_family = libc::AF_UNIX as libc::sa_family_t;
+    for (dest, &byte) in addr.sun_path.iter_mut().zip(bytes) {
+        *dest = byte as libc::c_char;
+    }
+    let len =
+        (std::mem::offset_of!(libc::sockaddr_un, sun_path) + bytes.len() + 1) as libc::socklen_t;
+    #[cfg(target_os = "macos")]
+    {
+        addr.sun_len = len as u8;
+    }
+    #[cfg(target_os = "linux")]
+    let kind = libc::SOCK_STREAM | libc::SOCK_CLOEXEC;
+    #[cfg(not(target_os = "linux"))]
+    let kind = libc::SOCK_STREAM;
+    // SAFETY: the constants specify a local stream socket, with no pointer arguments.
+    let fd = unsafe { libc::socket(libc::AF_UNIX, kind, 0) };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: socket returned a new owned stream fd.
+    let stream = unsafe { UnixStream::from_raw_fd(fd) };
+    // SAFETY: the stream owns fd and fcntl takes an integer argument for F_SETFD.
+    #[cfg(not(target_os = "linux"))]
+    if unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    stream.set_nonblocking(true)?;
+    // SAFETY: addr holds an initialized sockaddr_un and len is within its size.
+    if unsafe { libc::connect(fd, (&addr as *const libc::sockaddr_un).cast(), len) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(stream)
+}
+
+fn socket_identity(path: &Path) -> io::Result<(u64, u64)> {
+    let entry = fs::symlink_metadata(path)?;
+    if !entry.file_type().is_socket() {
+        return Err(io::ErrorKind::AlreadyExists.into());
+    }
+    Ok((entry.dev(), entry.ino()))
+}
+
+fn accept_peers(
+    bound: BoundListener,
+    path: &Path,
     slots: &Arc<PeerSlots>,
     events: &EventInbox,
     mut start_worker: impl FnMut(UnixStream, Instant, PeerConnection) -> io::Result<()>,
 ) -> io::Error {
+    let BoundListener {
+        listener,
+        identity,
+        mut early_peers,
+    } = bound;
     // SAFETY: geteuid has no pointer arguments or preconditions.
     let uid = unsafe { libc::geteuid() };
+    let mut ready = libc::pollfd {
+        fd: listener.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
     loop {
+        // An unlinked or replaced path leaves the listening fd valid, even when no hooks can reach it.
+        match socket_identity(path) {
+            Ok(current) if current == identity => (),
+            Ok(_) => return io::ErrorKind::AddrNotAvailable.into(),
+            Err(err) => return err,
+        }
+        if early_peers.is_empty() {
+            // SAFETY: ready is one initialized pollfd and listener keeps the fd open.
+            match unsafe { libc::poll(&mut ready, 1, PATH_CHECK_MS) } {
+                0 => continue,
+                n if n < 0 => {
+                    let err = io::Error::last_os_error();
+                    if err.kind() == io::ErrorKind::Interrupted {
+                        continue;
+                    }
+                    return err;
+                }
+                _ => (),
+            }
+        }
         // Let transient bursts queue in the listener backlog without adding a worker.
         // After a bounded wait, reject excess peers if all slots are still occupied.
         slots.wait_for_capacity();
-        let stream = match listener.accept() {
-            Ok((stream, _)) => stream,
-            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+        let stream = match early_peers
+            .pop_front()
+            .map_or_else(|| listener.accept().map(|(stream, _)| stream), Ok)
+        {
+            Ok(stream) => stream,
+            Err(err)
+                if matches!(
+                    err.kind(),
+                    io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock
+                ) =>
+            {
+                continue;
+            }
             Err(err) => return err,
         };
         let until = Instant::now() + PEER_DEADLINE;
@@ -272,7 +464,11 @@ fn accept_peers(
             seq: events.open_connection(),
             events: events.clone(),
         };
-        if let Err(err) = start_worker(stream, until, peer) {
+        // Keep deadline-based reads blocking even on platforms that inherit O_NONBLOCK.
+        if let Err(err) = stream
+            .set_nonblocking(false)
+            .and_then(|()| start_worker(stream, until, peer))
+        {
             return err;
         }
     }
@@ -383,6 +579,7 @@ fn reason(error: &io::Error) -> &'static str {
             "không có quyền truy cập hoặc thư mục không có quyền 0700"
         }
         io::ErrorKind::AddrInUse => "cổng sự kiện đang được sử dụng",
+        io::ErrorKind::AddrNotAvailable => "cổng sự kiện không còn ở đường dẫn đã gắn",
         io::ErrorKind::AlreadyExists => "đường dẫn cổng sự kiện đã có tệp khác",
         io::ErrorKind::NotFound => "không tìm thấy đường dẫn cổng sự kiện",
         _ => "lỗi vào ra tại cổng sự kiện",
@@ -506,15 +703,66 @@ mod tests {
     }
 
     #[test]
+    fn rejects_socket_replaced_before_identity_capture() {
+        let dir = crate::test_dir::TestDir::new();
+        let path = dir.path().join("ingress.sock");
+        let listener = bind_listener(&path).unwrap();
+        // Even a readable original listener cannot prove where a new connection goes.
+        let _early_peer = UnixStream::connect(&path).unwrap();
+        let other_path = dir.path().join("other.sock");
+        let _replacement = bind_listener(&other_path).unwrap();
+        fs::rename(other_path, &path).unwrap();
+
+        let error = match prepare_listener(listener, &path) {
+            Ok(_) => panic!("replacement passed startup check"),
+            Err(error) => error,
+        };
+        assert_eq!(error.kind(), io::ErrorKind::AddrNotAvailable);
+    }
+
+    #[test]
+    fn startup_probe_survives_seventeen_queued_peers() {
+        use std::io::Read;
+
+        let dir = crate::test_dir::TestDir::new();
+        let path = dir.path().join("ingress.sock");
+        let listener = bind_listener(&path).unwrap();
+        let _clients: Vec<_> = (0..17)
+            .map(|id| {
+                let mut client = connect_probe(&path).unwrap();
+                client.write_all(&[id]).unwrap();
+                client
+            })
+            .collect();
+
+        let bound = prepare_listener(listener, &path).expect("listener reachable during burst");
+        assert_eq!(bound.early_peers.len(), 16);
+        for (id, mut stream) in (0..16).zip(bound.early_peers) {
+            stream
+                .set_read_timeout(Some(Duration::from_secs(1)))
+                .unwrap();
+            let mut message = [0];
+            stream.read_exact(&mut message).unwrap();
+            assert_eq!(message, [id]);
+        }
+    }
+
+    #[test]
     fn worker_start_failure_leaves_accept_loop_and_releases_slot() {
         let dir = crate::test_dir::TestDir::new();
         let path = dir.path().join("ingress.sock");
-        let listener = bind(&path).unwrap();
-        let _peer = UnixStream::connect(path).unwrap();
-        listener.set_nonblocking(true).unwrap();
+        let listener = bind_listener(&path).unwrap();
+        let mut early_peer = UnixStream::connect(&path).unwrap();
+        early_peer.write_all(b"early data").unwrap();
+        let bound = prepare_listener(listener, &path).unwrap();
         let slots = Arc::new(PeerSlots::default());
         let (inbox, _) = EventInbox::test_clock(0);
-        let error = accept_peers(listener, &slots, &inbox, |_, _, _| {
+        let error = accept_peers(bound, &path, &slots, &inbox, |mut stream, _, _| {
+            use std::io::Read;
+            stream.set_read_timeout(Some(Duration::from_secs(1)))?;
+            let mut message = [0; 10];
+            stream.read_exact(&mut message)?;
+            assert_eq!(&message, b"early data");
             assert_eq!(*slots.live.lock().unwrap(), 1);
             Err(io::ErrorKind::OutOfMemory.into())
         });

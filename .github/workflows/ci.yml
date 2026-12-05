@@ -26,10 +26,12 @@ jobs:
       - run: npm ci
       - run: npm run build -w apps/desktop
       - run: cargo fmt --check
-      - run: cargo clippy --workspace -- -D warnings
+      - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
       - run: npm test
+      - run: npx --no-install vitest run apps/desktop/src/notice.test.ts
       - run: npm run typecheck
+      - run: python3 -m unittest discover -s tools/perf -p test_perf.py
       - name: Build .deb
         run: |
           nice -n 19 cargo build --locked --release -j 6 -p u2ac-hook-bridge -p u2ac-character-pack -p u2ac-setup
@@ -67,9 +69,10 @@ jobs:
       - run: npm ci
       - run: npm run build -w apps/desktop
       - run: cargo fmt --check
-      - run: cargo clippy --workspace -- -D warnings
+      - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
       - run: npm test
+      - run: npx --no-install vitest run apps/desktop/src/notice.test.ts
       - run: npm run typecheck
       - name: Build .app and .dmg
         run: |

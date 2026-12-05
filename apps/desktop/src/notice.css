@@ -16,8 +16,13 @@ body {
 }
 
 #notices li {
+  display: flex;
   line-height: 28px;
+  white-space: pre;
+}
+
+#notices li > span {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
-  white-space: nowrap;
 }

@@ -5,7 +5,10 @@ use std::{
     env, fs,
     io::{self, BufRead, BufReader, Read, Write},
     net::Shutdown,
-    os::unix::{fs::PermissionsExt, net::UnixStream},
+    os::unix::{
+        fs::PermissionsExt,
+        net::{UnixListener, UnixStream},
+    },
     path::PathBuf,
     process::{Command, Output, Stdio},
     sync::mpsc::{self, Receiver, TryRecvError},
@@ -469,7 +472,7 @@ fn send_batch(records: &[AgentEvent]) {
     assert_eq!(peer.read(&mut [0]).unwrap(), 0);
 }
 
-fn runtime_on_socket() -> (Runtime, EventInbox) {
+fn runtime_on_socket() -> (Runtime, EventInbox, Receiver<IngressStatus>) {
     let mut runtime = Runtime::new(0);
     let inbox = runtime.event_inbox();
     let (tx, statuses) = mpsc::channel();
@@ -477,7 +480,7 @@ fn runtime_on_socket() -> (Runtime, EventInbox) {
     let status = statuses.recv_timeout(WAIT).unwrap();
     assert_eq!(status, IngressStatus::Listening);
     runtime.on_status(status);
-    (runtime, inbox)
+    (runtime, inbox, statuses)
 }
 
 fn live_tick(runtime: &mut Runtime) -> UiSnapshot {
@@ -523,7 +526,7 @@ fn notice(provider: Provider, label: &str, ordinal: u32, kind: NoticeKind) -> No
 #[test]
 fn twelve_sessions_two_providers_over_socket() {
     isolated("twelve_sessions_two_providers_over_socket", false, || {
-        let (mut runtime, inbox) = runtime_on_socket();
+        let (mut runtime, inbox, _statuses) = runtime_on_socket();
 
         let mut records: Vec<_> = (0..12)
             .map(|n| session_event(n, n, E::TurnStarted))
@@ -611,21 +614,19 @@ fn twelve_sessions_two_providers_over_socket() {
 #[test]
 fn listener_restart_keeps_known_notices() {
     isolated("listener_restart_keeps_known_notices", false, || {
-        let (mut runtime, inbox) = runtime_on_socket();
-        send_batch(&[session_event(0, 0, E::ApprovalRequested)]);
+        let (mut runtime, inbox, statuses) = runtime_on_socket();
+        let approval = session_event(0, 0, E::ApprovalRequested);
+        send_batch(std::slice::from_ref(&approval));
         assert_eq!(live_tick(&mut runtime).state, P::Waiting);
         let saved = runtime.notices(inbox.now_ms()).unwrap();
         let expected = notice(Provider::Claude, "claude-shared", 1, NoticeKind::Approval);
         assert_eq!(saved.items, [expected]);
         assert_eq!(saved.more, 0);
 
-        // The listener is process-lifetime. A replacement bind on a second path
-        // lets us drive its real Error/Listening statuses without a stop hook.
-        let replacement = socket_path().with_file_name("replacement");
-        fs::create_dir(&replacement).unwrap();
-        let (tx, statuses) = mpsc::channel();
-        spawn(replacement.clone(), inbox.clone(), tx);
-        let error = statuses.recv_timeout(WAIT).unwrap();
+        fs::remove_file(socket_path()).unwrap();
+        let error = statuses
+            .recv_timeout(RETRY_LIMIT)
+            .expect("lost socket status");
         assert!(matches!(error, IngressStatus::Error(_)));
         runtime.on_status(error);
         let disconnected = live_tick(&mut runtime);
@@ -636,20 +637,9 @@ fn listener_restart_keeps_known_notices() {
         assert_eq!(runtime.notices(inbox.now_ms()), Some(NoticeList::empty()));
         assert_eq!(runtime.current_notices(), NoticeList::empty());
 
-        fs::remove_dir(replacement).unwrap();
-        let deadline = Instant::now() + WAIT;
-        loop {
-            let remaining = deadline
-                .checked_duration_since(Instant::now())
-                .expect("replacement listener did not recover in time");
-            let status = statuses
-                .recv_timeout(remaining)
-                .expect("replacement listener status");
-            if status == IngressStatus::Listening {
-                runtime.on_status(status);
-                break;
-            }
-        }
+        let status = statuses.recv_timeout(WAIT).expect("rebound socket status");
+        assert_eq!(status, IngressStatus::Listening);
+        runtime.on_status(status);
         let recovered = live_tick(&mut runtime);
         assert_eq!(
             (recovered.state, recovered.connection),
@@ -657,6 +647,10 @@ fn listener_restart_keeps_known_notices() {
         );
         assert_eq!(runtime.notices(inbox.now_ms()), Some(saved.clone()));
         assert_eq!(runtime.current_notices(), saved);
+
+        // Replay on the original path: the new endpoint must actually accept events.
+        send_batch(&[approval]);
+        assert_eq!(inbox.provider_stats().claude.unwrap().0, 2);
 
         let restarted_at = inbox.now_ms();
         let mut restarted = Runtime::new(restarted_at);
@@ -672,6 +666,86 @@ fn listener_restart_keeps_known_notices() {
         );
         assert_eq!(runtime.notices(stale_at), Some(NoticeList::empty()));
     });
+}
+
+#[test]
+fn listener_detects_socket_replaced_in_place() {
+    isolated("listener_detects_socket_replaced_in_place", false, || {
+        let path = socket_path();
+        let (events, statuses) = launch(path.clone());
+        listening(&statuses);
+
+        let other_path = path.with_file_name("other.sock");
+        let other = UnixListener::bind(&other_path).unwrap();
+        // The path never goes missing: only its identity changes.
+        fs::rename(other_path, &path).unwrap();
+        assert!(matches!(
+            statuses
+                .recv_timeout(RETRY_LIMIT)
+                .expect("replaced socket status"),
+            IngressStatus::Error(_)
+        ));
+        assert!(UnixStream::connect(&path).is_ok());
+        fs::remove_file(&path).unwrap();
+        drop(other);
+
+        // A retry may have seen the other listener before we released the path.
+        let deadline = Instant::now() + WAIT;
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if statuses
+                .recv_timeout(remaining)
+                .expect("rebound socket status")
+                == IngressStatus::Listening
+            {
+                break;
+            }
+        }
+        send_batch(&[event()]);
+        assert_eq!(receive(&events, 1), [event()]);
+    });
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn listener_recovers_after_unlinking_replacement_with_full_backlog() {
+    isolated(
+        "listener_recovers_after_unlinking_replacement_with_full_backlog",
+        false,
+        || {
+            use std::os::fd::AsRawFd;
+
+            let path = socket_path();
+            let (events, statuses) = launch(path.clone());
+            listening(&statuses);
+
+            let other_path = path.with_file_name("other.sock");
+            let other = UnixListener::bind(&other_path).unwrap();
+            // Linux allows exactly one queued connection with a backlog of zero.
+            // SAFETY: other keeps the listening socket fd open.
+            assert_eq!(unsafe { libc::listen(other.as_raw_fd(), 0) }, 0);
+            let _queued_peer = UnixStream::connect(&other_path).unwrap();
+            fs::rename(other_path, &path).unwrap();
+            assert!(matches!(
+                statuses
+                    .recv_timeout(RETRY_LIMIT)
+                    .expect("replaced socket status"),
+                IngressStatus::Error(_)
+            ));
+            assert!(matches!(
+                statuses
+                    .recv_timeout(WAIT)
+                    .expect("retry must not block on the full backlog"),
+                IngressStatus::Error(_)
+            ));
+
+            fs::remove_file(&path).unwrap();
+            listening(&statuses);
+            send_batch(&[event()]);
+            assert_eq!(receive(&events, 1), [event()]);
+            drop(other);
+        },
+    );
 }
 
 fn build_hook() -> PathBuf {
@@ -766,7 +840,7 @@ fn hostile_hook_label_reaches_notice_without_logging() {
             command.env("U2AC_T6_HOOK", build_hook());
         },
         || {
-            let (mut runtime, inbox) = runtime_on_socket();
+            let (mut runtime, inbox, _statuses) = runtime_on_socket();
             send_hook(
                 Command::new(env::var_os("U2AC_T6_HOOK").unwrap()),
                 &hostile_input(),
@@ -897,4 +971,45 @@ fn companion_notice_dispatch_does_not_log_private_data() {
 
     assert_no_private_data("companion stdout", &fs::read(stdout).unwrap());
     assert_no_private_data("companion stderr", &fs::read(stderr).unwrap());
+}
+
+#[test]
+fn rebind_after_path_loss_keeps_an_occupied_path() {
+    isolated(
+        "rebind_after_path_loss_keeps_an_occupied_path",
+        false,
+        || {
+            use std::os::unix::fs::MetadataExt;
+
+            let path = socket_path();
+            let (events, statuses) = launch(path.clone());
+            listening(&statuses);
+
+            // Another owner takes the path; its socket refuses connections (as a full
+            // macOS backlog can), but it is not ours to remove.
+            let other_path = path.with_file_name("other.sock");
+            drop(UnixListener::bind(&other_path).unwrap());
+            let inode = fs::metadata(&other_path).unwrap().ino();
+            fs::rename(other_path, &path).unwrap();
+            for _ in 0..2 {
+                assert!(matches!(
+                    statuses
+                        .recv_timeout(RETRY_LIMIT)
+                        .expect("occupied path status"),
+                    IngressStatus::Error(_)
+                ));
+            }
+            assert_eq!(fs::metadata(&path).unwrap().ino(), inode);
+
+            fs::remove_file(&path).unwrap();
+            let deadline = Instant::now() + WAIT;
+            while statuses
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .expect("rebound socket status")
+                != IngressStatus::Listening
+            {}
+            send_batch(&[event()]);
+            assert_eq!(receive(&events, 1), [event()]);
+        },
+    );
 }
