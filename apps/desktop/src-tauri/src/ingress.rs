@@ -7,7 +7,7 @@ use std::{
         fd::{AsRawFd, FromRawFd},
         unix::{
             ffi::OsStrExt,
-            fs::{FileTypeExt, MetadataExt},
+            fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt},
             net::{UnixListener, UnixStream},
         },
     },
@@ -19,7 +19,7 @@ use std::{
 use u2ac_companion_core::QUEUE_CAP;
 use u2ac_event_protocol::{
     event::{validate, AgentEvent, Provider},
-    socket::{bind, peer_uid, try_read_lines, DeadlineReader},
+    socket::{parent_dir, peer_uid, private_dir_ok, try_read_lines, DeadlineReader},
 };
 
 #[cfg(test)]
@@ -227,7 +227,7 @@ pub fn spawn_with_control(
     thread::spawn(move || {
         let slots = Arc::new(PeerSlots::default());
         loop {
-            let bound = bind(&path).and_then(|listener| prepare_listener(listener, &path));
+            let bound = bind_listener(&path).and_then(|listener| prepare_listener(listener, &path));
             let error = match bound {
                 Ok(bound) => {
                     if status.send(IngressStatus::Listening).is_err() {
@@ -255,6 +255,37 @@ pub fn spawn_with_control(
     })
 }
 
+fn bind_listener(path: &Path) -> io::Result<UnixListener> {
+    let dir = parent_dir(path);
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)?;
+    if !private_dir_ok(dir) {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    match socket_identity(path) {
+        Ok(identity) => match connect_probe(path) {
+            Ok(_) => return Err(io::ErrorKind::AddrInUse.into()),
+            Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
+                return Err(io::ErrorKind::AddrInUse.into());
+            }
+            Err(err) if err.kind() == io::ErrorKind::ConnectionRefused => {
+                if socket_identity(path)? != identity {
+                    return Err(io::ErrorKind::AddrNotAvailable.into());
+                }
+                fs::remove_file(path)?;
+            }
+            Err(err) => return Err(err),
+        },
+        Err(err) if err.kind() == io::ErrorKind::NotFound => (),
+        Err(err) => return Err(err),
+    }
+    let listener = UnixListener::bind(path)?;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+    Ok(listener)
+}
+
 struct BoundListener {
     listener: UnixListener,
     identity: (u64, u64),
@@ -268,9 +299,10 @@ fn prepare_listener(listener: UnixListener, path: &Path) -> io::Result<BoundList
     let token = *uuid::Uuid::new_v4().as_bytes();
     probe.write_all(&token)?;
 
-    // A racing hook may have connected first; keep its bytes and arrival order intact.
+    // The probe is already queued. Keep the first peers in order, but discard excess
+    // peers without stopping the search for the probe.
     let mut early_peers = VecDeque::new();
-    for _ in 0..=MAX_CONNECTIONS {
+    loop {
         let (stream, _) = match listener.accept() {
             Ok(peer) => peer,
             Err(err) if err.kind() == io::ErrorKind::WouldBlock => break,
@@ -296,7 +328,9 @@ fn prepare_listener(listener: UnixListener, path: &Path) -> io::Result<BoundList
                 early_peers,
             });
         }
-        early_peers.push_back(stream);
+        if early_peers.len() < MAX_CONNECTIONS {
+            early_peers.push_back(stream);
+        }
     }
     Err(io::ErrorKind::AddrNotAvailable.into())
 }
@@ -660,11 +694,11 @@ mod tests {
     fn rejects_socket_replaced_before_identity_capture() {
         let dir = crate::test_dir::TestDir::new();
         let path = dir.path().join("ingress.sock");
-        let listener = bind(&path).unwrap();
+        let listener = bind_listener(&path).unwrap();
         // Even a readable original listener cannot prove where a new connection goes.
         let _early_peer = UnixStream::connect(&path).unwrap();
         let other_path = dir.path().join("other.sock");
-        let _replacement = bind(&other_path).unwrap();
+        let _replacement = bind_listener(&other_path).unwrap();
         fs::rename(other_path, &path).unwrap();
 
         let error = match prepare_listener(listener, &path) {
@@ -675,10 +709,37 @@ mod tests {
     }
 
     #[test]
+    fn startup_probe_survives_seventeen_queued_peers() {
+        use std::io::Read;
+
+        let dir = crate::test_dir::TestDir::new();
+        let path = dir.path().join("ingress.sock");
+        let listener = bind_listener(&path).unwrap();
+        let _clients: Vec<_> = (0..17)
+            .map(|id| {
+                let mut client = connect_probe(&path).unwrap();
+                client.write_all(&[id]).unwrap();
+                client
+            })
+            .collect();
+
+        let bound = prepare_listener(listener, &path).expect("listener reachable during burst");
+        assert_eq!(bound.early_peers.len(), 16);
+        for (id, mut stream) in (0..16).zip(bound.early_peers) {
+            stream
+                .set_read_timeout(Some(Duration::from_secs(1)))
+                .unwrap();
+            let mut message = [0];
+            stream.read_exact(&mut message).unwrap();
+            assert_eq!(message, [id]);
+        }
+    }
+
+    #[test]
     fn worker_start_failure_leaves_accept_loop_and_releases_slot() {
         let dir = crate::test_dir::TestDir::new();
         let path = dir.path().join("ingress.sock");
-        let listener = bind(&path).unwrap();
+        let listener = bind_listener(&path).unwrap();
         let mut early_peer = UnixStream::connect(&path).unwrap();
         early_peer.write_all(b"early data").unwrap();
         let bound = prepare_listener(listener, &path).unwrap();

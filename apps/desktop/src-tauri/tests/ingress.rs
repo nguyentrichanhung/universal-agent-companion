@@ -706,6 +706,48 @@ fn listener_detects_socket_replaced_in_place() {
     });
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn listener_recovers_after_unlinking_replacement_with_full_backlog() {
+    isolated(
+        "listener_recovers_after_unlinking_replacement_with_full_backlog",
+        false,
+        || {
+            use std::os::fd::AsRawFd;
+
+            let path = socket_path();
+            let (events, statuses) = launch(path.clone());
+            listening(&statuses);
+
+            let other_path = path.with_file_name("other.sock");
+            let other = UnixListener::bind(&other_path).unwrap();
+            // Linux allows exactly one queued connection with a backlog of zero.
+            // SAFETY: other keeps the listening socket fd open.
+            assert_eq!(unsafe { libc::listen(other.as_raw_fd(), 0) }, 0);
+            let _queued_peer = UnixStream::connect(&other_path).unwrap();
+            fs::rename(other_path, &path).unwrap();
+            assert!(matches!(
+                statuses
+                    .recv_timeout(RETRY_LIMIT)
+                    .expect("replaced socket status"),
+                IngressStatus::Error(_)
+            ));
+            assert!(matches!(
+                statuses
+                    .recv_timeout(WAIT)
+                    .expect("retry must not block on the full backlog"),
+                IngressStatus::Error(_)
+            ));
+
+            fs::remove_file(&path).unwrap();
+            listening(&statuses);
+            send_batch(&[event()]);
+            assert_eq!(receive(&events, 1), [event()]);
+            drop(other);
+        },
+    );
+}
+
 fn build_hook() -> PathBuf {
     // A separate target directory avoids competing for the running test's Cargo lock.
     let target =
