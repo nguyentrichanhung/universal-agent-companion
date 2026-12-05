@@ -58,9 +58,14 @@ def snapshot(root):
     tree = {pid: rows[pid] for pid in descendants(rows, root)}
     if sys.platform.startswith('linux'):
         hz = os.sysconf('SC_CLK_TCK')
-        for pid, row in tree.items():
-            with open(f'/proc/{pid}/stat') as f:
-                fields = f.read().rsplit(')', 1)[1].split()
+        for pid, row in list(tree.items()):
+            try:
+                with open(f'/proc/{pid}/stat') as f:
+                    fields = f.read().rsplit(')', 1)[1].split()
+            except (FileNotFoundError, ProcessLookupError):
+                # Exited after `ps`: drop it so the sampler counts it as gone.
+                del tree[pid]
+                continue
             tree[pid] = (int(fields[1]), row[1],
                          (int(fields[11]) + int(fields[12])) / hz,
                          fields[19], 2 / hz)

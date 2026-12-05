@@ -2,6 +2,7 @@ import unittest
 import perf
 import io
 from contextlib import redirect_stdout
+from unittest import mock
 from unittest.mock import patch
 
 
@@ -56,7 +57,8 @@ class PerformanceTests(unittest.TestCase):
         self.assertIn('child_exited=true', output)
 
     def test_animation_limit_is_five_percent(self):
-        steady = lambda pct: [{10: (1, 100, n * pct / 100, 'start', .0001)} for n in range(61)]
+        def steady(pct):
+            return [{10: (1, 100, n * pct / 100, 'start', .0001)} for n in range(61)]
         self.assertIn('CPU_verdict=pass', self.run_samples(steady(3), 5.0))
         self.assertIn('CPU_verdict=fail', self.run_samples(steady(3), 1.0))
         self.assertIn('CPU_verdict=fail', self.run_samples(steady(5.5), 5.0))
@@ -83,11 +85,11 @@ class PerformanceTests(unittest.TestCase):
     def test_snapshot_excludes_its_own_ps_process(self):
         ps = '10 1 100 00:00 Mon Jan  1 00:00:00 2024\n11 10 100 00:00 Mon Jan  1 00:00:00 2024'
         stat = '10 (test) S 1 ' + ' '.join(['0'] * 20)
-        process = unittest.mock.Mock(pid=11, returncode=0)
+        process = mock.Mock(pid=11, returncode=0)
         process.communicate.return_value = (ps, '')
         with patch.object(perf.sys, 'platform', 'linux'), \
              patch.object(perf.subprocess, 'Popen', return_value=process), \
-             patch('builtins.open', unittest.mock.mock_open(read_data=stat)):
+             patch('builtins.open', mock.mock_open(read_data=stat)):
             self.assertEqual(set(perf.snapshot(10)), {10})
 
     def test_ram_strict_decimal_byte_boundary(self):
