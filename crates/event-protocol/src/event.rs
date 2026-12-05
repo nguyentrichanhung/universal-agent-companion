@@ -72,6 +72,16 @@ pub struct AgentEvent {
     pub session_label: Option<String>,
 }
 
+pub(crate) fn label_char_ok(c: char) -> bool {
+    !c.is_control()
+        && !matches!(c, '/' | '\\' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+}
+
+pub fn label_ok(label: &str) -> bool {
+    let count = label.chars().count();
+    (1..=48).contains(&count) && label.chars().all(label_char_ok)
+}
+
 pub fn validate(event: &AgentEvent) -> Result<(), String> {
     fn hashed(id: &str) -> bool {
         id.len() == 16
@@ -82,7 +92,17 @@ pub fn validate(event: &AgentEvent) -> Result<(), String> {
     let host = &event.host_id;
     let stamp = &event.occurred_at;
     let fields = [
-        ("schema_version", event.schema_version == "1.0"),
+        (
+            "schema_version",
+            matches!(event.schema_version.as_str(), "1.0" | "1.1"),
+        ),
+        (
+            "session_label",
+            event
+                .session_label
+                .as_deref()
+                .is_none_or(|label| event.schema_version == "1.1" && label_ok(label)),
+        ),
         (
             "event_id",
             event.event_id.len() == 36 && uuid::Uuid::parse_str(&event.event_id).is_ok(),

@@ -18,6 +18,22 @@ pub fn tool_category(provider: Provider, name: &str) -> T {
         _ => T::Other,
     }
 }
+pub fn session_label(cwd: &str) -> Option<String> {
+    let component = cwd
+        .trim_end_matches(['/', '\\'])
+        .rsplit(['/', '\\'])
+        .next()?;
+    let label: String = component
+        .chars()
+        .filter(|&c| crate::event::label_char_ok(c))
+        .take(48)
+        .collect();
+    if label.is_empty() || label == "." || label == ".." {
+        None
+    } else {
+        Some(label)
+    }
+}
 pub fn normalize(
     provider: Provider,
     raw: &serde_json::Value,
@@ -40,7 +56,7 @@ pub fn normalize(
         _ => return None,
     };
     Some(AgentEvent {
-        schema_version: "1.0".into(),
+        schema_version: "1.1".into(),
         event_id: uuid::Uuid::new_v4().to_string(),
         provider,
         host_id: "local".into(),
@@ -60,6 +76,6 @@ pub fn normalize(
         payload: Payload {
             tool_category: get("tool_name").map(|name| tool_category(provider, name)),
         },
-        session_label: None,
+        session_label: get("cwd").and_then(session_label),
     })
 }

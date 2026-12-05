@@ -96,7 +96,7 @@ fn delivers_normalized_event() {
     let event: AgentEvent = serde_json::from_str(&line).unwrap();
     assert_eq!(event.provider, u2ac_event_protocol::event::Provider::Claude);
     assert_eq!(line.lines().count(), 1);
-    assert!(!line.contains("SECRET_"));
+    assert!(!line.contains("/home"));
     fs::remove_dir_all(d).unwrap();
 }
 #[test]
@@ -359,4 +359,21 @@ fn paced_replay_sends_one_event_per_deadline_bound_connection() {
             .map(|line| vec![line])
             .collect::<Vec<_>>()
     );
+}
+
+#[test]
+fn hook_sends_only_cwd_basename() {
+    let d = dir();
+    let path = d.join("socket");
+    let listener = bind_private(&path);
+    let mut input: serde_json::Value = serde_json::from_slice(PAYLOAD).unwrap();
+    input["cwd"] = "/home/SECRET_PATH/proj".into();
+    hook(&path, &serde_json::to_vec(&input).unwrap());
+    let (mut stream, _) = listener.accept().unwrap();
+    let mut line = String::new();
+    stream.read_to_string(&mut line).unwrap();
+    let event: AgentEvent = serde_json::from_str(&line).unwrap();
+    assert_eq!(event.session_label.as_deref(), Some("proj"));
+    assert!(!line.contains("SECRET_PATH"));
+    fs::remove_dir_all(d).unwrap();
 }
