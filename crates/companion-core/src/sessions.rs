@@ -324,9 +324,12 @@ impl Sessions {
                         s.clear_waiting_if_resolved();
                         s.approvals.len() != before
                     });
+                    if !notice_matches && !approvals_removed {
+                        return false;
+                    }
+                    let s = self.labeled_session(key, ev.session_label.as_deref(), now_ms);
                     // A matching Codex end may update notices after the legacy animation closed.
                     if notice_matches {
-                        let s = self.labeled_session(key, ev.session_label.as_deref(), now_ms);
                         s.end_notice_turn(ev.event, now_ms);
                         // For ID-less approvals, keep legacy counts but stop showing the notices.
                         for approval in s.approvals.values_mut().filter(|a| a.turn_id.is_none()) {
@@ -334,7 +337,7 @@ impl Sessions {
                         }
                         s.clear_waiting_if_resolved();
                     }
-                    return notice_matches || approvals_removed;
+                    return true;
                 }
                 notice_matches
             }
@@ -433,7 +436,9 @@ impl Sessions {
                 }
                 s.turn = None;
                 s.tools.clear();
-                s.approvals.clear();
+                s.approvals.retain(|_, approval| {
+                    matches!((&ev.turn_id, &approval.turn_id), (Some(end), Some(turn)) if end != turn)
+                });
                 s.completed_at = (ev.event == E::TurnCompleted).then_some(now_ms);
                 s.failed_at = (ev.event == E::TurnFailed).then_some(now_ms);
                 s.interrupted_at = (ev.event == E::TurnInterrupted).then_some(now_ms);

@@ -157,6 +157,53 @@ fn codex_mid_turn_approval_clears_on_matching_end_without_done() {
 }
 
 #[test]
+fn codex_end_of_animation_turn_preserves_another_turns_approval() {
+    let (approval, end) = codex_interrupted_approval();
+    let mut start = approval.clone();
+    start.event = E::TurnStarted;
+    start.event_id = event(E::TurnStarted, 1).event_id;
+    start.turn_id = Some(TURN_A.into());
+    let mut old_end = end.clone();
+    old_end.event_id = event(E::TurnInterrupted, 1).event_id;
+    old_end.turn_id.clone_from(&start.turn_id);
+    let mut legacy_approval = approval.clone();
+    legacy_approval.event_id = event(E::ApprovalRequested, 1).event_id;
+    legacy_approval.turn_id = None;
+    legacy_approval.tool_call_id = Some(TURN_A.into());
+
+    let mut core = Core::new(0);
+    assert!(core.apply(&start, 0));
+    assert!(core.apply(&legacy_approval, 1));
+    assert!(core.apply(&approval, 2));
+    assert_eq!(core.observe(2).pending_approvals, 2);
+    assert!(core.apply(&old_end, 3));
+    assert_eq!(items(&core.notices(3)), [(None, 1, NoticeKind::Approval)]);
+    assert_eq!(core.observe(3).pending_approvals, 1);
+    assert!(core.apply(&end, 4));
+    assert_eq!(core.notices(4), NoticeList::empty());
+    assert_eq!(core.observe(4).pending_approvals, 0);
+}
+
+#[test]
+fn codex_end_of_unobserved_turn_updates_the_session_label_without_done() {
+    let (approval, mut end) = codex_interrupted_approval();
+    end.event = E::TurnCompleted;
+    let mut next_approval = approval.clone();
+    next_approval.event_id = event(E::ApprovalRequested, 1).event_id;
+    next_approval.turn_id = Some(TURN_A.into());
+
+    let mut core = Core::new(0);
+    assert!(core.apply(&with_label(approval, "old"), 0));
+    assert!(core.apply(&with_label(end, "new"), 1));
+    assert_eq!(core.notices(1), NoticeList::empty());
+    assert!(core.apply(&next_approval, 2));
+    assert_eq!(
+        items(&core.notices(2)),
+        [(Some("new"), 1, NoticeKind::Approval)]
+    );
+}
+
+#[test]
 fn codex_end_before_approval_rejects_the_late_request() {
     let (approval, interrupted) = codex_interrupted_approval();
     let mut core = Core::new(0);
