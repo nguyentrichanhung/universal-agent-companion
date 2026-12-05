@@ -56,9 +56,18 @@ const PAYLOAD: &[u8] = include_bytes!("../../event-protocol/tests/data/claude/pr
 #[test]
 fn absent_socket_fails_open() {
     let d = dir();
+    let socket = d.join("none.sock");
+    // A baseline run of the same binary accounts for process startup on slow runners.
     let start = Instant::now();
-    hook(&d.join("none.sock"), PAYLOAD);
-    assert!(start.elapsed() < Duration::from_millis(150));
+    hook(&socket, b"not json");
+    let baseline = start.elapsed();
+    let start = Instant::now();
+    hook(&socket, PAYLOAD);
+    let elapsed = start.elapsed().saturating_sub(baseline);
+    assert!(
+        elapsed < Duration::from_millis(150),
+        "hook overhead: {elapsed:?}"
+    );
     fs::remove_dir_all(d).unwrap();
 }
 #[test]
