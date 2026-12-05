@@ -1,0 +1,96 @@
+#!/usr/bin/env python3
+"""Sample an existing process tree or timestamp the app's STATE lines."""
+import argparse
+import re
+import statistics
+import subprocess
+import sys
+import time
+
+
+def cpu_seconds(value):
+    days, sep, clock = value.partition('-')
+    if not sep:
+        clock, days = days, '0'
+    acc = 0.0
+    for part in clock.split(':'):
+        acc = acc * 60 + float(part)
+    return int(days) * 86400 + acc
+
+
+def parse_ps(text):
+    result = {}
+    for line in text.splitlines():
+        pid, parent, rss, cpu, started = line.split(None, 4)
+        result[int(pid)] = (int(parent), int(rss), cpu_seconds(cpu), started)
+    return result
+
+
+def descendants(rows, root):
+    found = {root} if root in rows else set()
+    while True:
+        more = {pid for pid, row in rows.items() if row[0] in found} - found
+        if not more:
+            return found
+        found.update(more)
+
+
+def state_line(line):
+    match = re.fullmatch(r'STATE ([a-z_]+) source=(live|preview|demo)', line.strip())
+    return match.groups() if match else None
+
+
+def snapshot(root):
+    rows = parse_ps(subprocess.check_output(
+        ['ps', '-axo', 'pid=,ppid=,rss=,time=,lstart='], text=True))
+    if root not in rows:
+        raise RuntimeError('root process is not running')
+    return {pid: rows[pid] for pid in descendants(rows, root)}
+
+
+def sample(root, duration, interval):
+    previous = snapshot(root)
+    start = last = time.monotonic()
+    rss = [sum(row[1] for row in previous.values()) / 1024]
+    cpu = 0.0
+    while time.monotonic() - start < duration:
+        time.sleep(min(interval, max(0, duration - (time.monotonic() - start))))
+        current = snapshot(root)
+        now = time.monotonic()
+        for pid, row in current.items():
+            old = previous.get(pid)
+            if old and old[3] == row[3]:
+                cpu += max(0, row[2] - old[2])
+            elif not old:
+                cpu += row[2]
+        rss.append(sum(row[1] for row in current.values()) / 1024)
+        previous, last = current, now
+    print(f'samples={len(rss)} seconds={last-start:.2f} RSS_MiB_mean={statistics.mean(rss):.2f} RSS_MiB_min={min(rss):.2f} RSS_MiB_max={max(rss):.2f} CPU_percent={100*cpu/(last-start):.2f}')
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    sub = parser.add_subparsers(dest='command', required=True)
+    tree = sub.add_parser('tree')
+    tree.add_argument('pid', type=int)
+    tree.add_argument('--duration', type=float, default=60)
+    tree.add_argument('--interval', type=float, default=1)
+    sub.add_parser('states')
+    args = parser.parse_args()
+    if args.command == 'tree':
+        if args.pid <= 0 or args.duration <= 0 or args.interval <= 0:
+            parser.error('pid, duration and interval must be positive')
+        sample(args.pid, args.duration, args.interval)
+    else:
+        print('STATE lines are not ingress or visible-frame timestamps; latency cannot be computed.', file=sys.stderr)
+        for line in sys.stdin:
+            state = state_line(line)
+            if state:
+                print(f'{time.monotonic_ns()} STATE {state[0]} source={state[1]}', flush=True)
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except (OSError, subprocess.CalledProcessError, RuntimeError, ValueError) as error:
+        sys.exit(str(error))

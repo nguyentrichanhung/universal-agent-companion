@@ -1,0 +1,32 @@
+# Rà soát bảo mật P4
+
+Phạm vi: Plan v0.1 §6 và bảng Security §10, đối chiếu mã và test hiện tại của nhánh T8 trước khi gộp. `thiếu` nghĩa là chưa tìm thấy bằng chứng đủ, không chứng minh có lỗ hổng. Các test được nêu là bằng chứng theo phạm vi của chính test, không bảo đảm toàn bộ hệ thống.
+
+| Yêu cầu | Bằng chứng / khoảng trống |
+|---|---|
+| Không telemetry, dịch vụ ngoài mặc định | thiếu test chặn mọi kết nối ngoài; cần kiểm trên bản gộp. |
+| Input hook chỉ cục bộ, allowlist, không log nội dung thô | `crates/event-protocol/tests/normalize.rs::never_leaks_raw_content`; thiếu kiểm toàn bộ log/tệp. |
+| IPC chỉ user hiện tại, kiểm peer | `crates/event-protocol/tests/new_contract.rs::peer_uid_matches_own_uid`; thiếu test từ peer UID khác. |
+| Quyền socket/thư mục và chủ sở hữu | `crates/hook-bridge/tests/fail_open.rs::sender_rejects_socket_open_to_others`, `sender_and_listener_reject_existing_unsafe_directory`; `crates/event-protocol/src/socket.rs::tests::rejects_existing_private_directory_owned_by_another_user` có thể tự bỏ qua khi không có thư mục phù hợp. Thiếu test socket thực do user khác sở hữu. |
+| Xác thực thông điệp, giới hạn kích thước | `apps/desktop/src-tauri/tests/ingress.rs::drops_invalid_and_oversized_lines` gửi JSON sai, sự kiện sai và dòng > MAX_LINE rồi xác nhận sự kiện hợp lệ tiếp theo; `crates/event-protocol/src/socket.rs::tests::read_lines_caps_and_drains_oversized_lines`. |
+| Giới hạn bộ nhớ, hàng đợi, kết nối và tốc độ | `apps/desktop/src-tauri/tests/ingress.rs::ingress_bounds_connections`, `ingress_bounds_slow_peer`, `ingress_drops_oldest_during_paused_consumer_burst`; thiếu test giới hạn tốc độ yêu cầu tổng thể. |
+| Đầu vào provider không tin cậy | `crates/hook-bridge/tests/fail_open.rs::oversized_and_malformed_input_fail_open`; `crates/event-protocol/tests/schema.rs::rejects_invalid_values_in_known_event_fields`. |
+| Pack không tin cậy: traversal, symlink, ảnh quá lớn/sai | `crates/character-pack/tests/view.rs::rejects_parent_traversal`, `rejects_symlink_asset`, `rejects_oversized_file`; `crates/character-pack/tests/pack.rs::check_assets_rejects_missing_oversized_and_symlink_components`, `truncated_png_is_rejected`. |
+| Capability tối thiểu, CSP và asset, không cấp filesystem/shell tuỳ ý cho WebView | thiếu test chính sách tự động; cấu hình hiện khai báo listen/unlisten và CSP trong `apps/desktop/src-tauri/capabilities/default.json`, `tauri.conf.json`. Cần rà bản gộp, đặc biệt cửa sổ notice. |
+| Remote relay xác thực host, nguồn, mã hoá, schema, thu hồi, replay/reconnect; không listener công khai | Ngoài phạm vi MVP local; thiếu test, bắt buộc trước khi thêm relay. |
+| Không vượt sandbox/network hoặc thay đổi quyền duyệt provider | `crates/setup/tests/cli.rs::status_reads_codex_approval_without_editing_it` chỉ kiểm status; thiếu test tổng thể cài đặt/luồng chạy. Tính năng cloud ngoài phạm vi. |
+| MCP visual không shell, duyệt, đọc source hoặc sửa cấu hình; kiểm tham số, độ dài, render an toàn | MCP visual ngoài phạm vi MVP; thiếu test, bắt buộc trước khi bật. |
+| Companion dừng/hỏng không chặn hoặc kết thúc agent | `crates/hook-bridge/tests/fail_open.rs::absent_socket_fails_open`, `stale_socket_fails_open`, `open_stdin_exits_successfully_without_sending`; thiếu test với agent thật trong mọi tình huống. |
+| Dependency/license, lockfile, build tái lập | thiếu bằng chứng review dependency/license và tái lập build sạch; lockfile không tự chứng minh tái lập. |
+| Backup cấu hình và rollback an toàn | `crates/setup/tests/cli.rs::install_rolls_back_provider_on_failure`, `status_marks_unsafe_and_malformed_configs_unchecked`; thiếu kiểm mọi cấu hình và rollback gói đã cài. |
+| Nhãn độc HTML, bidi, Unicode dài tới NoticeList; hiển thị chữ thô | thiếu: chờ T1/T2/T4 gộp và test đầu-cuối; không triển khai trong lane này. |
+| Không có đường dẫn đầy đủ, prompt, nhãn trong log/snapshot/tệp | `crates/event-protocol/tests/normalize.rs::never_leaks_raw_content` chỉ bao phủ event chuẩn hoá hiện tại; thiếu kịch bản log app với nhãn và kiểm snapshot/tệp sau khi T1/T2/T4 gộp. NoticeList được phép chứa nhãn, không phải đường dẫn đầy đủ. |
+
+## Phân loại và xử lý
+
+- **Cao — chưa xác minh:** cách ly IPC với peer và socket thuộc user khác; kiểm riêng bằng user thứ hai trong môi trường cách ly trước G4. Test owner hiện có phụ thuộc môi trường và có thể bỏ qua.
+- **Cao — chờ lane khác:** an toàn nhãn tới NoticeList/DOM và không lọt nhãn vào log; T1/T2/T4 phải bổ sung test sau gộp. Chưa có bằng chứng hoàn chỉnh không đồng nghĩa đã xác nhận khai thác được.
+- **Trung bình — thiếu bằng chứng:** kiểm kết nối ngoài, tốc độ tổng thể, capability/CSP, backup/rollback, dependency và build sạch như bảng trên.
+- Các relay và MCP chưa triển khai là điều kiện bắt buộc trước khi bật, không phải phát hiện trong MVP hiện tại.
+
+Không xác nhận lỗi nghiêm trọng/cao đã được sửa trong rà soát này; các mục cao chưa xác minh là chặn nghiệm thu cho tới khi có bằng chứng hoặc tắt tính năng liên quan. Không dùng dữ liệu hay cấu hình thật để kiểm.
