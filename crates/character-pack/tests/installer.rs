@@ -50,7 +50,22 @@ fn cargo_fallback_is_locked_and_offline() {
         &d.join("bin/cargo"),
         "printf '%s\\n' \"$@\" > \"$TEST_DIR/args\"; exit 1",
     );
-    let output = command(&d, &src).output().unwrap();
+    // An installed u2ac-pack (e.g. from the .deb in /usr/bin) would bypass the fallback,
+    // so expose only the tools the script needs.
+    for tool in [
+        "dirname", "id", "uname", "mkdir", "rm", "mktemp", "cp", "python3",
+    ] {
+        let found = ["/usr/bin", "/bin", "/usr/local/bin", "/opt/homebrew/bin"]
+            .iter()
+            .map(|dir| Path::new(dir).join(tool))
+            .find(|p| p.exists())
+            .unwrap_or_else(|| panic!("{tool} not found"));
+        std::os::unix::fs::symlink(found, d.join("bin").join(tool)).unwrap();
+    }
+    let output = command(&d, &src)
+        .env("PATH", d.join("bin"))
+        .output()
+        .unwrap();
     assert!(!output.status.success());
     let args = fs::read_to_string(d.join("args")).unwrap();
     assert!(args.lines().any(|s| s == "--locked"), "{args}");
