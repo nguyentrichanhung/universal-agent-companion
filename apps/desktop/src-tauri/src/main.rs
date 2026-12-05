@@ -254,7 +254,11 @@ fn get_prefs(shell: tauri::State<'_, Shell>) -> Prefs {
 }
 
 fn require_window(window: &WebviewWindow, label: &str) -> Result<(), &'static str> {
-    if window.label() == label {
+    require_label(window.label(), label)
+}
+
+fn require_label(caller: &str, label: &str) -> Result<(), &'static str> {
+    if caller == label {
         Ok(())
     } else {
         Err("Lệnh không khả dụng trong cửa sổ này")
@@ -978,6 +982,15 @@ mod common;
 mod tests {
     use super::{common::TestDir, Settings};
     use std::fs;
+
+    #[test]
+    fn notice_command_only_answers_the_notice_window() {
+        use super::{require_label, NOTICE_WINDOW};
+        assert!(require_label("notice", NOTICE_WINDOW).is_ok());
+        for caller in ["main", "preview", "", "notice2"] {
+            assert!(require_label(caller, NOTICE_WINDOW).is_err(), "{caller}");
+        }
+    }
 
     #[test]
     fn wildcard_listener_in_another_window_receives_no_notice_label() {
