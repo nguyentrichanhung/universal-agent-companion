@@ -21,7 +21,7 @@ Ngày: 05/12/2026. Bản kiểm: `0.2.0-rc.2` (cài, nâng cấp, gỡ, rollback
 | Cờ cách ly và chữ ký | bản chép qua `scp` không có cờ cách ly; `codesign --verify` đạt; `spctl` từ chối. Chưa thử bản tải bằng trình duyệt | — | verified |
 | `u2ac-setup install` cho Claude Code và Codex | danh sách plugin của cả hai CLI báo 0.2.0 | như macOS | verified |
 | Sự kiện thật sau nâng cấp | Codex: ngay sau nâng cấp, chạy `codex exec` thì `status` báo chưa nhận sự kiện. Chủ dự án báo đã duyệt lại hook qua `/hooks`; sau đó `codex exec` tạo sự kiện | Claude: có sự kiện; dòng "Claude · beta — xong" hiện cạnh Rose | verified (`status`); reported (duyệt `/hooks`); observed (dòng tin Linux) |
-| Thoát app | lệnh gỡ dừng app (`app-quit`) | dừng bằng tín hiệu; thoát từ khay chưa kiểm trong lượt này | verified (Mac); untested (Linux) |
+| Thoát app | app được dừng trước khi gỡ; thoát từ khay chưa kiểm | dừng bằng tín hiệu; thoát từ khay chưa kiểm | verified (dừng app); untested (thoát từ khay) |
 | Gỡ (`u2ac-setup uninstall`, Linux thêm `apt remove`) | 2 tệp cấu hình Claude/Codex được so đều trùng bản sao lưu | 4 tệp được so đều trùng bản sao lưu | verified |
 | Rollback về 0.1.0 (gói cũ + `u2ac-setup install` cũ) | app P3 đọc được prefs do 0.2.0 ghi; nhận sự kiện Codex | đọc được prefs; nhận sự kiện Claude | verified |
 | Nhiều phiên thật | 4 phiên Codex song song, trong đó hai thư mục cùng tên; cả 4 chạy xong. Lấy mẫu cửa sổ dòng tin mỗi 0,5 s: lúc hiện, chiều cao ghi được là 44, 72, 100 và 128 px (khớp 1 đến 4 dòng). Bản ghi chỉ có số đếm, không có trình tự thời gian hay vị trí cửa sổ nhân vật | 1 phiên Claude | verified (chiều cao cửa sổ) |

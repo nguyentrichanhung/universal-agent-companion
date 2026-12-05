@@ -25,7 +25,7 @@ Trên Linux chạy `target/release/u2ac-companion` từ gốc repo; trên macOS 
 
 ## Tích hợp hook
 
-Cài plugin cấp user bằng `u2ac-setup install`, kiểm tra bằng `u2ac-setup status` và gỡ bằng `u2ac-setup uninstall`. Cần duyệt hook Codex theo luồng chính thức. Xem [hướng dẫn cài đặt và xử lý sự cố](docs/integration/HOOK_INSTALLATION.md). Sau khi nâng cấp plugin, mở `codex` và kiểm `/hooks`: trong lần kiểm trên Mac, Codex không gửi sự kiện cho tới khi hook được duyệt lại.
+Cài plugin cấp user bằng `u2ac-setup install`, kiểm tra bằng `u2ac-setup status` và gỡ bằng `u2ac-setup uninstall`. Cần duyệt hook Codex theo luồng chính thức. Xem [hướng dẫn cài đặt và xử lý sự cố](docs/integration/HOOK_INSTALLATION.md). Sau khi nâng cấp plugin, mở `codex` và kiểm `/hooks`: trong lần kiểm trên Mac, companion không nhận sự kiện Codex nào sau nâng cấp, và nhận lại sau khi hook được duyệt lại.
 
 ## Rose Chibi
 

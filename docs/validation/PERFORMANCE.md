@@ -27,7 +27,7 @@ Máy Linux: Xeon Gold 6230 (20 lõi vật lý, 40 CPU logic), 125 GiB, Ubuntu 22
 | Sự kiện đến khung hình p95 | < 100 ms | **chưa kết luận:** phương pháp đo cho 96/100 lần bỏ sót, p95 = +∞ (xem dưới) | chưa đo |
 | Đổi pack cache nóng | < 1 s | chưa đo | chưa đo |
 | Phiên đồng thời | ≥ 10 | 12 phiên tổng hợp qua socket thật (test tự động) | 4 phiên Codex thật song song |
-| Lời gọi model/API bổ sung; mạng ngoài bắt buộc | 0; 0 | không có mã gọi mạng; app chạy cục bộ, không cần dịch vụ ngoài. Một lần chụp `ss` không thấy kết nối TCP/UDP nào của cây app. Chưa theo dõi mạng suốt thời gian chạy | chưa đo |
+| Lời gọi model/API bổ sung; mạng ngoài bắt buộc | 0; 0 | không có mã gọi mạng; app chạy cục bộ, không cần dịch vụ ngoài. Một lần chụp `ss` không thấy kết nối TCP/UDP nào của các tiến trình trong cây app. Chưa theo dõi mạng suốt thời gian chạy | chưa đo |
 
 **Trước bản sửa hoạt ảnh** (`0.2.0-rc.2`, cùng phương pháp): CPU idle 51–53%, khi chờ duyệt 36–53%; bật giảm chuyển động thì idle 0,35–0,43%. Nguyên nhân có thể: pack gán vòng lặp CSS vô hạn (`breathe-soft`, `sway-soft`) cho gần mọi trạng thái, và cửa sổ trong suốt của WebKitGTK vẽ lại toàn bộ ở mỗi khung. Bản sửa: vòng lặp vẽ theo bước, tư thế nghỉ dừng sau 2 chu kỳ. Phần đo trước/sau cho thấy mức cải thiện; nguyên nhân chưa được chứng minh riêng.
 

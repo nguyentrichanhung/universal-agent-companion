@@ -18,7 +18,7 @@ Máy Linux: Ubuntu 22.04.5, GNOME trên Xorg, NVIDIA RTX A5000, WebKitGTK 2.50.4
 | Cài đè P3, nâng cấp, gỡ, rollback | cả hai máy, xem mục 3 và [ma trận tương thích](COMPATIBILITY.md). Cài trên hồ sơ sạch chưa kiểm | verified |
 | Hướng dẫn tái lập | [INSTALL](../INSTALL.md) (cài, nâng cấp, gỡ, quay về bản trước); README (build từ mã nguồn). Build lại từ clone sạch: mục 6 | đang chạy |
 | Hiệu năng (Plan §10) | CPU idle và CPU animation **đạt** trên Linux sau bản sửa; RAM **không đạt**; độ trễ và Mac **chưa kết luận**. Chi tiết ở [PERFORMANCE](PERFORMANCE.md) và mục 4 | verified |
-| Bảo mật | [Rà bảo mật](SECURITY_REVIEW.md): không phát hiện lỗi nghiêm trọng/cao. Mục cao còn mở (cách ly IPC giữa các user): trên Linux, user `nobody` không kết nối được socket của app, và hook không gửi tới socket do `nobody` tạo; kiểm `peer_uid` và macOS chưa làm. Có test end-to-end: nhãn phiên độc hại đi qua hook thật không lọt vào stdout/stderr của app | verified (Linux, phần đã kiểm) |
+| Bảo mật | [Rà bảo mật](SECURITY_REVIEW.md): không phát hiện lỗi nghiêm trọng/cao. Mục cao còn mở (cách ly IPC giữa các user): trên Linux, user `nobody` không kết nối được socket của app, và socket do `nobody` tạo không nhận kết nối nào từ hook; kiểm `peer_uid` và macOS chưa làm. Có test end-to-end: nhãn phiên độc hại đi qua hook thật không lọt vào stdout/stderr của app | verified (Linux, phần đã kiểm) |
 | Báo cáo phân phối | gói Mac chỉ ký ad-hoc, không ký Developer ID, chưa công chứng; `spctl` từ chối app. Linux chỉ `.deb`, chỉ X11/XWayland | verified |
 
 ## 2. Sự cố tìm thấy khi kiểm và đã sửa
@@ -35,7 +35,7 @@ Máy Linux: Ubuntu 22.04.5, GNOME trên Xorg, NVIDIA RTX A5000, WebKitGTK 2.50.4
 Chi tiết theo nền tảng ở [ma trận tương thích](COMPATIBILITY.md). Tóm tắt:
 
 - **Cài đè và nâng cấp:** cài P3 0.1.0, rồi cài gói 0.2.0 (`apt install` trên Linux, chép `U2AC.app` từ `.dmg` trên Mac), chạy `u2ac-setup install`; danh sách plugin của Claude Code và Codex đều báo 0.2.0.
-- **Gỡ:** sau `u2ac-setup uninstall` (Linux thêm `apt remove`), các tệp cấu hình Claude/Codex được so đều trùng bản sao lưu (Mac 2 tệp, Linux 4 tệp). Trên Mac, lệnh gỡ dừng app.
+- **Gỡ:** sau `u2ac-setup uninstall` (Linux thêm `apt remove`), các tệp cấu hình Claude/Codex được so đều trùng bản sao lưu (Mac 2 tệp, Linux 4 tệp). Trên Mac, app được dừng trước khi gỡ; thoát từ khay chưa kiểm.
 - **Rollback:** gói cũ + `u2ac-setup install` của bản cũ. App P3 đọc được prefs do 0.2.0 ghi và nhận sự kiện thật (Mac: Codex; Linux: Claude).
 - **Trạng thái cuối theo yêu cầu chủ dự án:** cả hai máy giữ 0.2.0 (`rc.3`), app đang chạy.
 
@@ -44,7 +44,7 @@ Chi tiết theo nền tảng ở [ma trận tương thích](COMPATIBILITY.md). T
 | Mục | Kết quả | Nhãn |
 |---|---|---|
 | `status` sau một prompt thật | báo đã nhận sự kiện (Linux: Claude; Mac: Codex) | verified |
-| Codex có đòi duyệt lại hook sau khi nâng cấp | trong lần kiểm này, có: sau nâng cấp, `codex exec` không tạo sự kiện. Chủ dự án báo đã duyệt lại qua `/hooks`; sau đó có sự kiện. Hướng dẫn: kiểm `/hooks` sau khi nâng cấp | verified (`status`); reported (duyệt) |
+| Codex có đòi duyệt lại hook sau khi nâng cấp | trên Mac này: sau nâng cấp, companion báo chưa nhận sự kiện Codex nào; sau khi chủ dự án báo đã duyệt lại `/hooks`, companion nhận được sự kiện. Hướng dẫn: kiểm `/hooks` sau khi nâng cấp | verified (`status`); reported (duyệt) |
 | Nâng cấp plugin Claude | `u2ac-setup install` của bản mới nâng plugin 0.1.0 → 0.2.0; hook Claude gửi sự kiện ngay, không phải duyệt | verified (Linux) |
 
 ## 4. Không đạt, chưa kết luận, chưa kiểm
@@ -52,7 +52,7 @@ Chi tiết theo nền tảng ở [ma trận tương thích](COMPATIBILITY.md). T
 - **RAM trên Linux không đạt:** RSS cộng dồn 323,6–334,6 MiB, mục tiêu < 150 MB. Chưa có cách giảm trong P4.
 - **Độ trễ sự kiện → khung hình (Linux) chưa kết luận:** theo phương pháp đo, 96/100 lần bỏ sót, p95 = +∞. Lý do có thể là bóng ma WebKitGTK làm khung không khớp ảnh tham chiếu. Một phép tính bổ sung (khung đầu tiên đổi > 10%) cho p95 33 ms nhưng không chứng minh đúng pose đích. Script đo chưa được review độc lập.
 - **Hiệu năng Mac chưa kết luận:** các tiến trình WebKit của macOS không thuộc cây tiến trình của app nên script đo bỏ sót; lúc đo có thể máy đang khoá.
-- **Mạng:** không có mã gọi mạng; một lần chụp `ss` trên Linux không thấy kết nối TCP/UDP nào. Chưa theo dõi suốt thời gian chạy.
+- **Mạng:** không có mã gọi mạng. Một lần chụp `ss` trên Linux không thấy kết nối TCP/UDP nào của các tiến trình trong cây app; chưa theo dõi liên tục.
 - **Bóng ma ảnh cũ trên Linux:** vẫn còn; báo lỗi đã soạn ở [docs/upstream](../upstream/webkitgtk-transparent-ghost.md), chủ dự án gửi lên WebKit Bugzilla.
 - **Bảo mật còn mở:** kiểm `peer_uid` của ingress và cách ly IPC trên macOS.
 - **untested:** nội dung dòng tin trên Mac (chụp màn hình qua SSH chỉ ra hình nền); prompt Claude thật trên Mac; cài trên hồ sơ sạch; thoát app từ khay trên Linux; Spaces, fullscreen, Retina, đổi màn hình; Wayland; Gatekeeper với bản tải bằng trình duyệt; đổi pack cache nóng.
