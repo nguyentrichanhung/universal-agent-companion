@@ -811,8 +811,14 @@ fn companion_notice_dispatch_does_not_log_private_data() {
         }
     }
 
-    fn wait_for(app: &mut Companion, stderr: &Path, description: &str, ready: impl Fn() -> bool) {
-        let deadline = Instant::now() + WAIT;
+    fn wait_for(
+        app: &mut Companion,
+        stderr: &Path,
+        description: &str,
+        timeout: Duration,
+        ready: impl Fn() -> bool,
+    ) {
+        let deadline = Instant::now() + timeout;
         loop {
             let status = app.0.try_wait().unwrap();
             assert!(
@@ -852,13 +858,18 @@ fn companion_notice_dispatch_does_not_log_private_data() {
             .spawn()
             .unwrap(),
     );
-    wait_for(&mut app, &stderr, "socket ready", || {
-        private_socket_ok(&socket)
-    });
+    // On a fresh D-Bus session, portal activation can delay socket creation.
+    wait_for(
+        &mut app,
+        &stderr,
+        "socket ready",
+        Duration::from_secs(60),
+        || private_socket_ok(&socket),
+    );
     let mut input = hostile_input();
     send_hook(test_command(&hook, &dir), &input);
     let waiting = "STATE waiting source=live";
-    wait_for(&mut app, &stderr, "live waiting state", || {
+    wait_for(&mut app, &stderr, "live waiting state", WAIT, || {
         fs::read_to_string(&stderr)
             .unwrap()
             .lines()
@@ -868,14 +879,20 @@ fn companion_notice_dispatch_does_not_log_private_data() {
     // The waiting line precedes notice dispatch. A later tick proves dispatch finished.
     input["hook_event_name"] = "SessionEnd".into();
     send_hook(test_command(&hook, &dir), &input);
-    wait_for(&mut app, &stderr, "live idle state after waiting", || {
-        fs::read_to_string(&stderr)
-            .unwrap()
-            .lines()
-            .skip_while(|line| *line != waiting)
-            .skip(1)
-            .any(|line| line == "STATE idle source=live")
-    });
+    wait_for(
+        &mut app,
+        &stderr,
+        "live idle state after waiting",
+        WAIT,
+        || {
+            fs::read_to_string(&stderr)
+                .unwrap()
+                .lines()
+                .skip_while(|line| *line != waiting)
+                .skip(1)
+                .any(|line| line == "STATE idle source=live")
+        },
+    );
     drop(app);
 
     assert_no_private_data("companion stdout", &fs::read(stdout).unwrap());
