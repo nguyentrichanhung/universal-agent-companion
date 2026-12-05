@@ -405,28 +405,39 @@ fn accept_peers(
     events: &EventInbox,
     start_worker: impl FnMut(UnixStream, Instant, PeerConnection) -> io::Result<()>,
 ) -> io::Error {
-    let identity = bound.identity;
-    let error = accept_loop(bound, path, slots, events, start_worker);
-    // The listener closes now; free a path we still own so the retry can rebind it
-    // (retries never remove a socket they did not create).
+    let BoundListener {
+        listener,
+        identity,
+        early_peers,
+    } = bound;
+    let error = accept_loop(
+        &listener,
+        identity,
+        early_peers,
+        path,
+        slots,
+        events,
+        start_worker,
+    );
+    // Free a path we still own so the retry can rebind it (retries never remove a socket
+    // they did not create). The listener stays open until then, so no other app can have
+    // cleaned up and rebound this path in between.
     if socket_identity(path).ok() == Some(identity) {
         let _ = fs::remove_file(path);
     }
+    drop(listener);
     error
 }
 
 fn accept_loop(
-    bound: BoundListener,
+    listener: &UnixListener,
+    identity: (u64, u64),
+    mut early_peers: VecDeque<UnixStream>,
     path: &Path,
     slots: &Arc<PeerSlots>,
     events: &EventInbox,
     mut start_worker: impl FnMut(UnixStream, Instant, PeerConnection) -> io::Result<()>,
 ) -> io::Error {
-    let BoundListener {
-        listener,
-        identity,
-        mut early_peers,
-    } = bound;
     // SAFETY: geteuid has no pointer arguments or preconditions.
     let uid = unsafe { libc::geteuid() };
     let mut ready = libc::pollfd {
