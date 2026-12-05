@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "U2AC",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "identifier": "io.u2ac.companion",
   "mainBinaryName": "u2ac-companion",
   "build": {
@@ -42,6 +42,19 @@
   },
   "bundle": {
     "active": true,
+    "linux": {
+      "deb": {
+        "files": {
+          "/usr/share/u2ac/plugin": "../../../integrations/plugin"
+        }
+      }
+    },
+    "macOS": {
+      "signingIdentity": "-",
+      "files": {
+        "share/u2ac/plugin": "../../../integrations/plugin"
+      }
+    },
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
