@@ -18,13 +18,13 @@ use tauri::{
 };
 use tauri_plugin_dialog::{DialogExt, FilePath};
 use u2ac_character_pack::{recover, PackEntry, PackView, ValidPack, BUNDLED_ID};
-use u2ac_companion_core::{NoticeList, UiSnapshot};
+use u2ac_companion_core::{NoticeList, Source, UiSnapshot};
 use u2ac_desktop::{
     ingress::{self, ControlMsg, EventInbox},
     notice::{self, NOTICE_WINDOW},
     packs::{self, PackSnapshots, ASSET_ERROR},
     prefs::{self, Prefs},
-    runtime::{log_snapshot, Runtime},
+    runtime::Runtime,
 };
 use u2ac_event_protocol::presentation::PresentationState;
 
@@ -205,6 +205,16 @@ impl Shell {
     fn demo(&self) {
         self.presentation.lock().unwrap().0.start_demo(self.now());
     }
+}
+
+/// Log presentation state only; notice labels belong to the notice window.
+fn log_snapshot(snapshot: &UiSnapshot) {
+    let source = match snapshot.source {
+        Source::Live => "live",
+        Source::Preview => "preview",
+        Source::Demo => "demo",
+    };
+    eprintln!("STATE {} source={source}", snapshot.state.as_str());
 }
 
 #[tauri::command]
