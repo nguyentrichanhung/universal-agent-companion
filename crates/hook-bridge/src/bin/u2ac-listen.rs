@@ -39,8 +39,9 @@ fn main() -> io::Result<()> {
         };
         let _ = read_lines(BufReader::new(stream), |line| {
             if result.is_ok() {
-                if let Ok(event) = serde_json::from_slice::<AgentEvent>(line) {
+                if let Ok(mut event) = serde_json::from_slice::<AgentEvent>(line) {
                     if validate(&event).is_ok() {
+                        event.session_label = None;
                         result = serde_json::to_vec(&event)
                             .map_err(io::Error::from)
                             .and_then(|mut line| {
