@@ -18,15 +18,17 @@ use tauri::{
 };
 use tauri_plugin_dialog::{DialogExt, FilePath};
 use u2ac_character_pack::{recover, PackEntry, PackView, ValidPack, BUNDLED_ID};
-use u2ac_companion_core::{Source, UiSnapshot};
+use u2ac_companion_core::{NoticeList, Source, UiSnapshot};
 use u2ac_desktop::{
     ingress::{self, ControlMsg, EventInbox},
+    notice::{self, NOTICE_WINDOW},
     packs::{self, PackSnapshots, ASSET_ERROR},
     prefs::{self, Prefs},
     runtime::Runtime,
 };
 use u2ac_event_protocol::presentation::PresentationState;
 
+const NOTICES_EVENT: &str = "u2ac://notices";
 const SNAPSHOT_EVENT: &str = "u2ac://snapshot";
 const PREFS_EVENT: &str = "u2ac://prefs";
 const PACK_EVENT: &str = "u2ac://pack";
@@ -196,6 +198,10 @@ impl Shell {
         self.inbox.now_ms()
     }
 
+    fn current_notices(&self) -> NoticeList {
+        self.presentation.lock().unwrap().0.current_notices()
+    }
+
     fn demo(&self) {
         self.presentation.lock().unwrap().0.start_demo(self.now());
     }
@@ -204,6 +210,37 @@ impl Shell {
 #[tauri::command]
 fn get_snapshot(shell: tauri::State<'_, Shell>) -> UiSnapshot {
     shell.presentation.lock().unwrap().1.clone()
+}
+
+#[tauri::command]
+fn get_notices(
+    window: WebviewWindow,
+    shell: tauri::State<'_, Shell>,
+) -> Result<NoticeList, &'static str> {
+    require_window(&window, NOTICE_WINDOW)?;
+    Ok(shell.current_notices())
+}
+
+fn notice_change_event(change: Option<NoticeList>) -> Option<(&'static str, &'static str, ())> {
+    // Tauri also delivers targeted events to wildcard listeners in other windows.
+    change.map(|_| (NOTICE_WINDOW, NOTICES_EVENT, ()))
+}
+
+fn sync_notices(app: &AppHandle) {
+    if let Some(shell) = app.try_state::<Shell>() {
+        notice::sync_notice_window(app, &shell.current_notices());
+    }
+}
+
+fn set_avatar_visibility(app: &AppHandle, window: &WebviewWindow, visible: bool) {
+    let result = if visible {
+        window.show()
+    } else {
+        window.hide()
+    };
+    if result.is_ok() {
+        notice::sync_visibility(window, &app.state::<Shell>().current_notices(), visible);
+    }
 }
 
 #[tauri::command]
@@ -710,6 +747,7 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
         (Some(x), Some(y)) => main.set_position(PhysicalPosition::new(x, y))?,
         _ => main.center()?,
     }
+    notice::create_notice_window(&main)?;
     let pack_snapshots = data_dir
         .as_deref()
         .and_then(|dir| PackSnapshots::new(dir).ok());
@@ -789,11 +827,7 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
             "visibility" => {
                 if let Some(window) = app.get_webview_window("main") {
                     if let Ok(visible) = window.is_visible() {
-                        let _ = if visible {
-                            window.hide()
-                        } else {
-                            window.show()
-                        };
+                        set_avatar_visibility(app, &window, !visible);
                     }
                 }
             }
@@ -850,7 +884,7 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
         }
         let ingress_status = statuses.try_iter().last();
         let status_changed = ingress_status.is_some();
-        let snapshot = {
+        let (snapshot, notices) = {
             let mut presentation = shell.presentation.lock().unwrap();
             if let Some(incoming) = ingress_status {
                 presentation.0.on_status(incoming);
@@ -859,7 +893,7 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
             if let Some(snapshot) = &snapshot {
                 presentation.1 = snapshot.clone();
             }
-            snapshot
+            (snapshot, presentation.0.notices(shell.now()))
         };
         if status_changed {
             let app = handle.clone();
@@ -868,6 +902,11 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
         if let Some(snapshot) = snapshot {
             log_snapshot(&snapshot);
             let _ = handle.emit_to("main", SNAPSHOT_EVENT, snapshot);
+        }
+        if let Some((target, name, payload)) = notice_change_event(notices) {
+            let _ = handle.emit_to(target, name, payload);
+            let app = handle.clone();
+            let _ = handle.run_on_main_thread(move || sync_notices(&app));
         }
         shell.settings.lock().unwrap().save_if_due(false);
     });
@@ -882,6 +921,7 @@ fn main() -> tauri::Result<()> {
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
             get_snapshot,
+            get_notices,
             get_pack_view,
             get_prefs,
             preview_pose,
@@ -902,10 +942,17 @@ fn main() -> tauri::Result<()> {
                                 settings.changed();
                             }
                         }
+                        sync_notices(window.app_handle());
+                    }
+                    WindowEvent::ScaleFactorChanged { .. } | WindowEvent::Resized(_) => {
+                        sync_notices(window.app_handle());
                     }
                     WindowEvent::CloseRequested { api, .. } => {
                         api.prevent_close();
-                        let _ = window.hide();
+                        let app = window.app_handle();
+                        if let Some(main) = app.get_webview_window("main") {
+                            set_avatar_visibility(app, &main, false);
+                        }
                     }
                     _ => (),
                 }
@@ -931,6 +978,30 @@ mod common;
 mod tests {
     use super::{common::TestDir, Settings};
     use std::fs;
+
+    #[test]
+    fn wildcard_listener_in_another_window_receives_no_notice_label() {
+        use super::notice_change_event;
+        use u2ac_companion_core::{Notice, NoticeKind, NoticeList};
+        use u2ac_event_protocol::event::Provider;
+
+        let notices = NoticeList {
+            items: vec![Notice {
+                provider: Provider::Claude,
+                label: Some("private-project".into()),
+                ordinal: 1,
+                kind: NoticeKind::Approval,
+            }],
+            ..NoticeList::empty()
+        };
+        let (target, name, payload) = notice_change_event(Some(notices)).unwrap();
+        assert_eq!((target, name), ("notice", "u2ac://notices"));
+        // Tauri also forwards the same wire payload to wildcard listeners in main/preview.
+        assert_eq!(
+            serde_json::to_value(payload).unwrap(),
+            serde_json::Value::Null
+        );
+    }
 
     #[test]
     fn recovery_waits_for_import_and_warns_on_timeout() {

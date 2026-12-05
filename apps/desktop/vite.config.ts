@@ -7,6 +7,7 @@ export default defineConfig({
       input: {
         overlay: resolve(import.meta.dirname, 'overlay.html'),
         preview: resolve(import.meta.dirname, 'preview.html'),
+        notice: resolve(import.meta.dirname, 'notice.html'),
       },
     },
   },

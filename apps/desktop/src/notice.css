@@ -1,0 +1,23 @@
+html {
+  background: #25262b;
+  color: #f5f3ef;
+  font: 14px system-ui, sans-serif;
+  overflow: hidden;
+}
+
+body {
+  margin: 0;
+}
+
+#notices {
+  list-style: none;
+  margin: 0;
+  padding: 8px 12px;
+}
+
+#notices li {
+  line-height: 28px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
