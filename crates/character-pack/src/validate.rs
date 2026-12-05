@@ -1,4 +1,8 @@
 use crate::manifest::{load_manifest, PackManifest};
+use image::{
+    codecs::{png::PngDecoder, webp::WebPDecoder},
+    ImageDecoder, ImageFormat,
+};
 use std::{
     collections::BTreeSet,
     fmt, fs,
@@ -7,6 +11,7 @@ use std::{
 };
 pub const MAX_FILE_BYTES: u64 = 4 << 20;
 pub const MAX_TOTAL_BYTES: u64 = 64 << 20;
+pub const MAX_DECODE_BYTES: u64 = 64 << 20;
 pub const MAX_SIDE: usize = 2048;
 #[derive(Debug)]
 pub enum PackError {
@@ -215,5 +220,49 @@ fn validate_image(p: &Path, errors: &mut Vec<PackError>) {
             p.into(),
             "ảnh không hợp lệ hoặc kích thước không được phép".into(),
         ));
+        return;
     }
+    let rejection = match (|| {
+        let reader = image::ImageReader::open(p)
+            .ok()?
+            .with_guessed_format()
+            .ok()?;
+        let expected = match p.extension()?.to_str()?.to_ascii_lowercase().as_str() {
+            "png" => ImageFormat::Png,
+            "webp" => ImageFormat::WebP,
+            _ => return None,
+        };
+        if reader.format() != Some(expected) {
+            return None;
+        }
+        let mut limits = image::Limits::default();
+        limits.max_image_width = Some(MAX_SIDE as u32);
+        limits.max_image_height = Some(MAX_SIDE as u32);
+        // max_alloc covers the output buffer only. The side cap bounds decoder pixel buffers;
+        // other working memory (e.g. WebP lossless Huffman tables) is not bounded here.
+        limits.max_alloc = Some(MAX_DECODE_BYTES);
+        let input = reader.into_inner();
+        let (animated, mut decoder): (_, Box<dyn ImageDecoder>) = match expected {
+            ImageFormat::Png => {
+                let decoder = PngDecoder::with_limits(input, limits.clone()).ok()?;
+                (decoder.is_apng().ok()?, Box::new(decoder))
+            }
+            ImageFormat::WebP => {
+                let decoder = WebPDecoder::new(input).ok()?;
+                (decoder.has_animation(), Box::new(decoder))
+            }
+            _ => return None,
+        };
+        if !animated {
+            limits.reserve(decoder.total_bytes()).ok()?;
+            decoder.set_limits(limits).ok()?;
+            image::DynamicImage::from_decoder(decoder).ok()?;
+        }
+        Some(animated)
+    })() {
+        Some(false) => return,
+        Some(true) => "ảnh động không được phép",
+        None => "ảnh không giải mã được",
+    };
+    errors.push(PackError::File(p.into(), rejection.into()));
 }

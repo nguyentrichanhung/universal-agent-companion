@@ -1,7 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import type { PresentationState } from '@u2ac/character-engine';
 import type { PackOutput } from './ipc';
-import { watchPrefs } from './ipc';
+import { watchPack, watchPrefs } from './ipc';
 import './style.css';
 
 const labels: Record<PresentationState, string> = {
@@ -31,8 +31,9 @@ function command(name: string, args?: Record<string, unknown>) {
 document.querySelector('#demo')!.addEventListener('click', () => command('play_demo'));
 motion.addEventListener('change', () => command('set_reduced_motion', { on: motion.checked }));
 
-async function init() {
-  const pack = await invoke<PackOutput>('get_pack_view');
+function renderPack(pack: PackOutput) {
+  warnings.replaceChildren();
+  grid.replaceChildren();
   title.textContent = 'states' in pack ? `${pack.name} · Phiên bản ${pack.version}` : 'Không có gói nhân vật hợp lệ';
   for (const warning of pack.warnings) {
     const item = document.createElement('li');
@@ -59,6 +60,10 @@ async function init() {
     cell.addEventListener('click', () => command('preview_pose', { state, ms: 5000 }));
     grid.append(cell);
   }
+}
+
+async function init() {
+  await watchPack(renderPack);
   await watchPrefs((prefs) => { motion.checked = prefs.reduced_motion; });
   motion.disabled = false;
 }

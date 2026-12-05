@@ -6,14 +6,14 @@
 
 `proposed`: Dùng manifest v1 độc lập nhân vật, PNG/WebP trong suốt, canvas vuông cùng tỉ lệ và neo giữa đáy; 768/1024 px khuyến nghị, chấp nhận 512 px. Bắt buộc fallback `idle`, pose thiếu dùng fallback; chỉ tên animation dựng sẵn, không script/HTML/URL ngoài. Chọn pose theo trạng thái chuẩn, không dùng `tool_overrides` theo từ khóa từ upstream. Import nguyên tử, giới hạn cả kích thước decode, tổng pack và cache; giảm chuyển động và dừng animation khi ẩn. Ngưỡng decode/tổng pack cần được xác định và kiểm thử ở sản phẩm (`proposed`), không phải ràng buộc đã có trong schema spike.
 
-| State → pose Rose Chibi (`verified` trong manifest mẫu; không khẳng định đã hiện trên màn hình) | State → pose |
+| State → pose Rose Chibi (chủ dự án duyệt bảng pose 04/12/2026, P3.2) | State → pose |
 |---|---|
 | `idle` → `idle-cute` | `greet` → `greet` |
 | `processing` → `thinking` | `planning` → `work-idea` |
-| `working` → `running` | `coding` → `work-meeting` |
-| `reading` → `curious` | `searching` → `work-idea` |
-| `terminal` → `work-slack-phone` | `testing` → `work-review` |
-| `waiting` → `waiting` | `completed` → `success` |
+| `working` → `running` | `coding` → `work-pat` |
+| `reading` → `curious` | `searching` → `work-debug` |
+| `terminal` → `work-deploy` | `testing` → `work-review` |
+| `waiting` → `meme-worship` | `completed` → `success` |
 | `error` → `failure` | `interrupted` → `meme-doubt` |
 | `sleeping` → `sleep` | `multi_agent` → `work-boss` |
 | `unknown` → `abstract` | `disconnected` → `afk` |
@@ -24,8 +24,8 @@
 
 ## Bằng chứng
 
-`verified`: [Schema](../../schemas/character-pack.v1.schema.json), [manifest mẫu](../../schemas/examples/rose-chibi.manifest.v1.json), [loader](../../spikes/protocol/src/pack.rs) và [test](../../spikes/protocol/tests/pack.rs): 18 state, 17 pose; loader kiểm path tương đối, symlink trên các phần đường dẫn, file tồn tại và tối đa 4 MiB/file. Không kiểm pixel/decode/tổng pack ở spike.
+`verified`: [Schema](../../schemas/character-pack.v1.schema.json), [manifest mẫu](../../schemas/examples/rose-chibi.manifest.v1.json), [loader](../../spikes/protocol/src/pack.rs) và [test](../../spikes/protocol/tests/pack.rs): 18 state, 17 pose (số liệu lúc spike; manifest mẫu hiện tại sau khi đổi pose P3 có 18 pose riêng, xem test `rose_chibi_example_is_valid` trong `crates/character-pack/tests/pack.rs`); loader kiểm path tương đối, symlink trên các phần đường dẫn, file tồn tại và tối đa 4 MiB/file. Không kiểm pixel/decode/tổng pack ở spike.
 
 ## Rủi ro
 
-`unknown`: Giấy phép art Rose Chibi ([audit upstream](../validation/UPSTREAM_AUDIT.md)); MIT của mã không bao phủ art chưa rõ quyền. `proposed`: Không phân phối art này đến khi rõ quyền; dùng placeholder có giấy phép cho P1. Sao chép vào vùng import tin cậy và kiểm nội dung trước khi kích hoạt để giảm rủi ro file bị đổi sau kiểm tra.
+Quyền art (P3.1, chủ dự án quyết 04/12/2026): Rose Chibi là gói riêng của chủ dự án, chỉ dùng trên máy của chủ dự án; không phát hành kèm app, không phân phối, ảnh không vào repo (chỉ manifest mẫu, không có ảnh). MIT của mã không bao phủ art này ([audit upstream](../validation/UPSTREAM_AUDIT.md)). App chỉ phát hành gói thử nghiệm CC0. Sao chép vào vùng import tin cậy và kiểm nội dung trước khi kích hoạt để giảm rủi ro file bị đổi sau kiểm tra.

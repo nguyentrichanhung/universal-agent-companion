@@ -1,6 +1,6 @@
 {
   "schema_version": "1.0",
-  "id": "u2ac-rose-chibi",
+  "id": "rose-chibi",
   "name": "U2AC Rose Chibi",
   "version": "0.1.0",
   "canvas": {
@@ -33,7 +33,7 @@
       "animation": "breathe-soft"
     },
     "coding": {
-      "asset": "assets/generated/dsh-whale-state-work-meeting.webp",
+      "asset": "assets/generated/dsh-whale-state-work-pat.webp",
       "animation": "breathe-soft"
     },
     "reading": {
@@ -41,11 +41,11 @@
       "animation": "breathe-soft"
     },
     "searching": {
-      "asset": "assets/generated/dsh-whale-state-work-idea.webp",
+      "asset": "assets/generated/dsh-whale-state-work-debug.webp",
       "animation": "breathe-soft"
     },
     "terminal": {
-      "asset": "assets/generated/dsh-whale-state-work-slack-phone.webp",
+      "asset": "assets/generated/dsh-whale-state-work-deploy.webp",
       "animation": "breathe-soft"
     },
     "testing": {
@@ -53,7 +53,7 @@
       "animation": "breathe-soft"
     },
     "waiting": {
-      "asset": "assets/generated/dsh-whale-state-waiting.webp",
+      "asset": "assets/generated/dsh-whale-state-meme-worship.webp",
       "animation": "breathe-soft"
     },
     "completed": {

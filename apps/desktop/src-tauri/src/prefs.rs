@@ -56,7 +56,10 @@ pub fn load(path: &Path) -> io::Result<Prefs> {
         }
         Err(err) => return Err(err),
     };
-    load_locked(path)
+    let mut prefs = load_locked(path)?;
+    prefs.click_through = false;
+    prefs.scale = prefs.scale.clamp(0.5, 2.0);
+    Ok(prefs)
 }
 
 fn load_locked(path: &Path) -> io::Result<Prefs> {
@@ -68,11 +71,7 @@ fn load_locked(path: &Path) -> io::Result<Prefs> {
         }
     };
     match serde_json::from_slice::<Prefs>(&bytes) {
-        Ok(mut prefs) => {
-            prefs.click_through = false;
-            prefs.scale = prefs.scale.clamp(0.5, 2.0);
-            Ok(prefs)
-        }
+        Ok(prefs) => Ok(prefs),
         Err(_) => {
             let mut backup = path.as_os_str().to_owned();
             backup.push(".bak");
@@ -85,13 +84,25 @@ fn load_locked(path: &Path) -> io::Result<Prefs> {
 }
 
 pub fn save(path: &Path, p: &Prefs) -> io::Result<()> {
+    update(path, |stored| Prefs {
+        // Pack selection is saved separately, including by the external installer.
+        active_pack: stored.active_pack,
+        ..p.clone()
+    })
+}
+
+pub fn save_active_pack(path: &Path, id: Option<&str>) -> io::Result<()> {
+    update(path, |stored| Prefs {
+        active_pack: id.map(str::to_owned),
+        ..stored
+    })
+}
+
+fn update(path: &Path, change: impl FnOnce(Prefs) -> Prefs) -> io::Result<()> {
     let dir = parent_dir(path);
     fs::create_dir_all(dir)?;
     let _lock = lock_prefs(path)?;
-    let mut prefs = p.clone();
-    // The installer owns pack selection; the app only saves overlay settings.
-    prefs.active_pack = load_locked(path)?.active_pack;
-    let data = serde_json::to_vec_pretty(&prefs)?;
+    let data = serde_json::to_vec_pretty(&change(load_locked(path)?))?;
     let temp = dir.join(format!(".prefs-{}.tmp", Uuid::new_v4()));
     let mut file = OpenOptions::new()
         .write(true)
@@ -104,4 +115,37 @@ pub fn save(path: &Path, p: &Prefs) -> io::Result<()> {
         let _ = fs::remove_file(temp);
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_dir::TestDir;
+
+    #[test]
+    fn save_active_pack_keeps_other_settings() {
+        let dir = TestDir::new();
+        let path = dir.path().join("prefs.json");
+        let settings = Prefs {
+            reduced_motion: true,
+            scale: 1.5,
+            ..Prefs::default()
+        };
+        save(&path, &settings).unwrap();
+        save_active_pack(&path, Some("demo-pack")).unwrap();
+        assert_eq!(
+            load(&path).unwrap(),
+            Prefs {
+                active_pack: Some("demo-pack".into()),
+                ..settings.clone()
+            }
+        );
+        save(&path, &settings).unwrap();
+        assert_eq!(
+            load(&path).unwrap().active_pack.as_deref(),
+            Some("demo-pack")
+        );
+        save_active_pack(&path, None).unwrap();
+        assert_eq!(load(&path).unwrap(), settings);
+    }
 }

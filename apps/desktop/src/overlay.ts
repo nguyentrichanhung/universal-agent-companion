@@ -2,8 +2,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { CORE_STATES, LruCache, resolvePose, SnapshotGate } from '@u2ac/character-engine';
 import type { PackView, UiSnapshot } from '@u2ac/character-engine';
-import type { PackOutput } from './ipc';
-import { watchPrefs } from './ipc';
+import { watchPack, watchPrefs } from './ipc';
 import '@u2ac/character-engine/animations.css';
 import './style.css';
 
@@ -16,7 +15,7 @@ const badgeText = {
   error: ['!', 'Có lỗi'],
   disconnected: ['•', 'Mất kết nối'],
 };
-const cache = new LruCache<Promise<HTMLImageElement> | undefined>(24);
+let cache = new LruCache<Promise<HTMLImageElement> | undefined>(24);
 const gate = new SnapshotGate();
 let active = 0;
 let generation = 0;
@@ -25,14 +24,15 @@ let pack: PackView | undefined;
 let reducedMotion = false;
 
 function preload(asset: string): Promise<HTMLImageElement> {
-  const cached = cache.get(asset);
+  const currentCache = cache;
+  const cached = currentCache.get(asset);
   if (cached) return cached;
   const image = new Image();
   image.src = asset;
   const ready = image.decode().then(() => image);
-  cache.set(asset, ready);
+  currentCache.set(asset, ready);
   // A failed preload must not poison later foreground decode attempts.
-  void ready.catch(() => { if (cache.get(asset) === ready) cache.set(asset, undefined); });
+  void ready.catch(() => { if (currentCache.get(asset) === ready) currentCache.set(asset, undefined); });
   return ready;
 }
 
@@ -97,14 +97,16 @@ function update(next: UiSnapshot) {
 async function init() {
   await listen<UiSnapshot>('u2ac://snapshot', ({ payload }) => update(payload));
   await watchPrefs((prefs) => { reducedMotion = prefs.reduced_motion; render(); });
-  const result = await invoke<PackOutput>('get_pack_view');
-  if ('states' in result) {
-    pack = result;
-    const states = pack.states;
-    for (const state of CORE_STATES) void preload(states[state].asset_url).catch(() => {});
-  } else {
-    showStatus('Không có ảnh nhân vật');
-  }
+  await watchPack((result) => {
+    cache = new LruCache<Promise<HTMLImageElement> | undefined>(24);
+    pack = 'states' in result ? result : undefined;
+    if (pack) {
+      for (const state of CORE_STATES) void preload(pack.states[state].asset_url).catch(() => {});
+    } else {
+      showStatus('Không có ảnh nhân vật');
+    }
+    render();
+  });
   update(await invoke<UiSnapshot>('get_snapshot'));
   render();
 }
