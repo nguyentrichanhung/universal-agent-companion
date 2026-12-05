@@ -31,6 +31,7 @@ Trước P4, nhân vật gộp mọi phiên theo thứ tự ưu tiên nhưng kh�
 - **Tên thư mục dự án là dữ liệu mới.** Nó chỉ nằm trong bộ nhớ, trong sự kiện và trong danh sách dòng tin; không ghi vào log hay tệp nào.
 - **Dòng tin có thể sai lệch theo hai hướng:**
   - Hai CLI không báo khi một yêu cầu đã được duyệt, nên dòng "cần duyệt" có thể ở lại sau khi người dùng từ chối. Nó chỉ tắt khi phiên làm tiếp, kết thúc lượt hoặc quá hạn 10 phút.
+  - Yêu cầu duyệt được giải quyết trong lúc app mất kết nối có thể hiện lại sau khi nối lại, cho tới khi có sự kiện mới của phiên đó hoặc phiên quá hạn 10 phút.
   - Dòng "xong" chỉ hiện khi app đã thấy lượt đó bắt đầu, nên một lượt bắt đầu trước khi app chạy sẽ không có dòng "xong".
 - **Wayland gốc:** app không tự đặt được vị trí cửa sổ dòng tin; Linux chỉ hỗ trợ X11 hoặc XWayland.
 - **Gói cài cũ và mới không dùng lẫn được:** app 0.1.0 không nhận sự kiện 1.1. Rollback phải chạy lại `u2ac-setup install` của bản cũ.
