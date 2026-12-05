@@ -283,9 +283,27 @@ fn report_config_changes(
     }
 }
 
+fn check_install_path(exe: &Path) -> Result<(), &'static str> {
+    if exe.starts_with("/Volumes")
+        || exe
+            .components()
+            .any(|part| part.as_os_str() == "AppTranslocation")
+    {
+        return Err("Hãy chép U2AC.app vào /Applications rồi chạy lại.");
+    }
+    Ok(())
+}
+
 pub fn install(opts: Options) -> Report {
     let mut report = confirmed(opts);
     if !report.success {
+        return report;
+    }
+    let install_path = std::env::current_exe()
+        .map_err(|_| "Không xác định được vị trí của u2ac-setup.")
+        .and_then(|exe| check_install_path(&exe));
+    if let Err(message) = install_path {
+        fail(&mut report, message);
         return report;
     }
     let mut probes = detected(&mut report);
@@ -523,4 +541,33 @@ pub fn uninstall(opts: Options) -> Report {
         ),
     }
     report
+}
+
+#[cfg(test)]
+mod packaging_tests {
+    use super::*;
+
+    #[test]
+    fn refuses_translocated_or_dmg_path() {
+        for path in [
+            "/Volumes/U2AC/U2AC.app/Contents/MacOS/u2ac-setup",
+            "/private/var/folders/x/AppTranslocation/y/U2AC.app/Contents/MacOS/u2ac-setup",
+        ] {
+            assert!(check_install_path(Path::new(path)).is_err(), "{path}");
+        }
+        assert!(check_install_path(Path::new(
+            "/Applications/U2AC.app/Contents/MacOS/u2ac-setup"
+        ))
+        .is_ok());
+    }
+
+    #[test]
+    fn setup_version_matches_first_package_release() {
+        let tauri: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../apps/desktop/src-tauri/tauri.conf.json"
+        ))
+        .unwrap();
+        assert_eq!(VERSION, "0.2.0");
+        assert_eq!(tauri["version"], "0.2.0");
+    }
 }
