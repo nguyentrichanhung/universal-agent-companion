@@ -1,6 +1,11 @@
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
+import { invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
 import type { Notice, NoticeList } from '@u2ac/character-engine';
 import { noticeText, renderNotices } from '../src/notice';
+
+vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
+vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn() }));
 
 const approval: Notice = { provider: 'claude', label: 'demo', ordinal: 1, kind: 'approval' };
 
@@ -46,4 +51,22 @@ it('notice_text_is_not_html', () => {
   render([{ ...approval, label }]);
   expect(root.querySelector('img')).toBeNull();
   expect(root.children[0].textContent).toContain(label);
+});
+
+it('notice_page_requests_current_list_on_load', async () => {
+  const { root } = noticeRoot();
+  const list: NoticeList = { schema_version: '1.0', items: [approval], more: 0 };
+  vi.mocked(invoke).mockResolvedValue(list);
+  vi.mocked(listen).mockResolvedValue(() => {}); // No change event after the reload.
+  vi.stubGlobal('document', { getElementById: (id: string) => id === 'notices' ? root : null });
+  try {
+    vi.resetModules();
+    await import('../src/notice');
+    await vi.waitFor(() => {
+      expect(root.children.map(child => child.textContent)).toEqual(['Claude · demo — cần duyệt']);
+    });
+    expect(invoke).toHaveBeenCalledExactlyOnceWith('get_notices');
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });

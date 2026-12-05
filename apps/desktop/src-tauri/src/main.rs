@@ -18,13 +18,13 @@ use tauri::{
 };
 use tauri_plugin_dialog::{DialogExt, FilePath};
 use u2ac_character_pack::{recover, PackEntry, PackView, ValidPack, BUNDLED_ID};
-use u2ac_companion_core::{NoticeList, Source, UiSnapshot};
+use u2ac_companion_core::{NoticeList, UiSnapshot};
 use u2ac_desktop::{
     ingress::{self, ControlMsg, EventInbox},
     notice::{self, NOTICE_WINDOW},
     packs::{self, PackSnapshots, ASSET_ERROR},
     prefs::{self, Prefs},
-    runtime::Runtime,
+    runtime::{log_snapshot, Runtime},
 };
 use u2ac_event_protocol::presentation::PresentationState;
 
@@ -711,15 +711,6 @@ fn status_text(error: Option<&str>, warnings: &[String], pack_notice: Option<&st
         .chain(pack_notice)
         .collect::<Vec<_>>()
         .join(" · ")
-}
-
-fn log_snapshot(snapshot: &UiSnapshot) {
-    let source = match snapshot.source {
-        Source::Live => "live",
-        Source::Preview => "preview",
-        Source::Demo => "demo",
-    };
-    eprintln!("STATE {} source={source}", snapshot.state.as_str());
 }
 
 fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {

@@ -7,17 +7,19 @@ use std::{
     net::Shutdown,
     os::unix::{fs::PermissionsExt, net::UnixStream},
     path::PathBuf,
-    process::{Command, Stdio},
+    process::{Command, Output, Stdio},
     sync::mpsc::{self, Receiver, TryRecvError},
     thread,
     time::{Duration, Instant},
 };
+use u2ac_companion_core::{Connection, Notice, NoticeKind, NoticeList, UiSnapshot, STALE_MS};
 use u2ac_desktop::{
     ingress::{socket_path, spawn, spawn_with_control, ControlMsg, EventInbox, IngressStatus},
-    runtime::Runtime,
+    runtime::{log_snapshot, Runtime},
 };
 use u2ac_event_protocol::{
-    event::{AgentEvent, Provider},
+    event::{AgentEvent, EventKind as E, Provider, ToolCategory},
+    presentation::PresentationState as P,
     socket::MAX_LINE,
 };
 
@@ -30,32 +32,55 @@ const CONTROL: &[u8] =
 
 // Process-local env and automatic cleanup of all ingress threads on exit.
 fn isolated(name: &str, control: bool, body: impl FnOnce()) {
+    let _ = isolated_output(name, control, |_| {}, body);
+}
+
+fn isolated_output(
+    name: &str,
+    control: bool,
+    configure: impl FnOnce(&mut Command),
+    body: impl FnOnce(),
+) -> Option<Output> {
     if env::var("U2AC_T6_CASE").as_deref() == Ok(name) {
         body();
-        return;
+        return None;
     }
     let dir = TestDir::new();
     let mut command = Command::new(env::current_exe().unwrap());
     command
-        .args(["--exact", name])
-        .stdout(Stdio::piped())
+        .args(["--exact", name, "--nocapture"])
+        .stdout(fs::File::create(dir.path().join("stdout")).unwrap())
+        .stderr(fs::File::create(dir.path().join("stderr")).unwrap())
+        .env("HOME", dir.path())
+        .env("XDG_CONFIG_HOME", dir.path().join("config"))
+        .env("XDG_DATA_HOME", dir.path().join("data"))
+        .env("XDG_CACHE_HOME", dir.path().join("cache"))
+        .env("XDG_STATE_HOME", dir.path().join("state"))
+        .env("XDG_RUNTIME_DIR", dir.path())
         .env("U2AC_T6_CASE", name)
         .env("U2AC_SOCKET", dir.path().join("ingress.sock"))
         .env_remove("U2AC_TEST_CONTROL");
     if control {
         command.env("U2AC_TEST_CONTROL", "1");
     }
+    configure(&mut command);
     let mut child = command.spawn().unwrap();
     let until = Instant::now() + Duration::from_secs(30);
     loop {
-        if let Ok(Some(status)) = child.try_wait() {
-            let output = child.wait_with_output().unwrap();
+        if let Some(status) = child.try_wait().unwrap() {
+            let stdout = fs::read(dir.path().join("stdout")).unwrap();
+            let stderr = fs::read(dir.path().join("stderr")).unwrap();
             assert!(
                 status.success(),
-                "{}",
-                String::from_utf8_lossy(&output.stdout)
+                "{}\n{}",
+                String::from_utf8_lossy(&stdout),
+                String::from_utf8_lossy(&stderr),
             );
-            return;
+            return Some(Output {
+                status,
+                stdout,
+                stderr,
+            });
         }
         if Instant::now() >= until {
             let _ = child.kill();
@@ -425,4 +450,322 @@ fn status_query_reports_provider_activity() {
         }
         assert_eq!(receive(&events, 2), [codex.clone(), codex]);
     });
+}
+
+fn send_batch(records: &[AgentEvent]) {
+    let mut peer = connect();
+    peer.set_read_timeout(Some(WAIT)).unwrap();
+    for record in records {
+        write_record(&mut peer, record).unwrap();
+    }
+    peer.shutdown(Shutdown::Write).unwrap();
+    // A clean EOF means ingress has processed the complete batch before the tick.
+    assert_eq!(peer.read(&mut [0]).unwrap(), 0);
+}
+
+fn runtime_on_socket() -> (Runtime, EventInbox) {
+    let mut runtime = Runtime::new(0);
+    let inbox = runtime.event_inbox();
+    let (tx, statuses) = mpsc::channel();
+    spawn(socket_path(), inbox.clone(), tx);
+    let status = statuses.recv_timeout(WAIT).unwrap();
+    assert_eq!(status, IngressStatus::Listening);
+    runtime.on_status(status);
+    (runtime, inbox)
+}
+
+fn live_tick(runtime: &mut Runtime) -> UiSnapshot {
+    runtime.tick(runtime.event_inbox().now_ms()).unwrap()
+}
+
+fn assert_waiting(runtime: &mut Runtime, sessions: u32, approvals: u32) {
+    let snapshot = live_tick(runtime);
+    assert_eq!(snapshot.state, P::Waiting);
+    assert_eq!(snapshot.active_sessions, sessions);
+    assert_eq!(snapshot.pending_approvals, approvals);
+}
+
+fn session_event(session: u64, id: u64, kind: E) -> AgentEvent {
+    // Each Claude/Codex pair deliberately shares a wire session ID.
+    let mut e = numbered_event(session / 2);
+    e.schema_version = "1.1".into();
+    e.event_id = format!("00000000-0000-4000-8000-{id:012x}");
+    e.event = kind;
+    e.provider = if session.is_multiple_of(2) {
+        Provider::Claude
+    } else {
+        Provider::Codex
+    };
+    e.turn_id = (e.provider == Provider::Codex).then(|| "000000000000000a".into());
+    e.session_label = Some(match session {
+        0 | 2 => "claude-shared".into(),
+        1 | 3 => "codex-shared".into(),
+        _ => format!("project-{session}"),
+    });
+    e
+}
+
+fn notice(provider: Provider, label: &str, ordinal: u32, kind: NoticeKind) -> Notice {
+    Notice {
+        provider,
+        label: Some(label.into()),
+        ordinal,
+        kind,
+    }
+}
+
+#[test]
+fn twelve_sessions_two_providers_over_socket() {
+    isolated("twelve_sessions_two_providers_over_socket", false, || {
+        let (mut runtime, inbox) = runtime_on_socket();
+
+        let mut records: Vec<_> = (0..12)
+            .map(|n| session_event(n, n, E::TurnStarted))
+            .collect();
+        let mut late_end = session_event(3, 12, E::TurnCompleted);
+        late_end.turn_id = Some("0000000000000009".into());
+        records.push(late_end);
+        let tool_event = |session, id, kind, tool, category| {
+            let mut e = session_event(session, id, kind);
+            e.tool_call_id = Some(format!("{tool:016x}"));
+            e.payload.tool_category = Some(category);
+            e
+        };
+        let claude_shell = tool_event(0, 14, E::ToolStarted, 2, ToolCategory::Shell);
+        records.extend([
+            tool_event(0, 13, E::ToolStarted, 1, ToolCategory::Read),
+            claude_shell.clone(),
+            tool_event(1, 15, E::ToolStarted, 2, ToolCategory::Shell),
+        ]);
+        send_batch(&records);
+        let working = live_tick(&mut runtime);
+        assert_eq!((working.state, working.active_sessions), (P::Terminal, 12));
+        assert_eq!(runtime.notices(inbox.now_ms()), Some(NoticeList::empty()));
+
+        // Completing Codex's shell must not clear Claude's shell with the same tool ID.
+        send_batch(&[tool_event(1, 16, E::ToolCompleted, 2, ToolCategory::Shell)]);
+        assert!(runtime.tick(inbox.now_ms()).is_none());
+        // Replay the already-completed Claude tool start with its original event ID.
+        send_batch(&[
+            tool_event(0, 17, E::ToolCompleted, 2, ToolCategory::Shell),
+            claude_shell,
+        ]);
+        let reading = live_tick(&mut runtime);
+        assert_eq!((reading.state, reading.active_sessions), (P::Reading, 12));
+        assert_eq!(runtime.notices(inbox.now_ms()), None);
+
+        let approvals: Vec<_> = (0..4)
+            .map(|n| tool_event(n, 18 + n, E::ApprovalRequested, 3, ToolCategory::Shell))
+            .collect();
+        send_batch(&approvals);
+        assert_waiting(&mut runtime, 12, 4);
+        let list = runtime.notices(inbox.now_ms()).unwrap();
+        use NoticeKind::{Approval, Done};
+        use Provider::{Claude, Codex};
+        assert_eq!(list.items.len(), 3);
+        assert_eq!(list.items[0], notice(Claude, "claude-shared", 1, Approval));
+        // The two middle rows may tie on the ingress clock.
+        assert!(list
+            .items
+            .contains(&notice(Claude, "claude-shared", 2, Approval)));
+        assert!(list
+            .items
+            .contains(&notice(Codex, "codex-shared", 1, Approval)));
+        assert_eq!(list.more, 1);
+
+        // Removing just one approval reveals the fourth; look at all four identities.
+        send_batch(&[tool_event(0, 22, E::ToolCompleted, 3, ToolCategory::Shell)]);
+        assert_waiting(&mut runtime, 12, 3);
+        let list = runtime.notices(inbox.now_ms()).unwrap();
+        assert_eq!(list.items.len(), 3);
+        for expected in [
+            notice(Claude, "claude-shared", 2, Approval),
+            notice(Codex, "codex-shared", 1, Approval),
+            notice(Codex, "codex-shared", 2, Approval),
+        ] {
+            assert!(list.items.contains(&expected));
+        }
+        assert_eq!(list.more, 0);
+
+        send_batch(&[session_event(3, 23, E::TurnCompleted)]);
+        assert_waiting(&mut runtime, 11, 2);
+        let list = runtime.notices(inbox.now_ms()).unwrap();
+        assert_eq!(list.items.len(), 3);
+        assert_eq!(list.items[2], notice(Codex, "codex-shared", 2, Done));
+        assert!(list.items[..2].contains(&notice(Claude, "claude-shared", 2, Approval)));
+        assert!(list.items[..2].contains(&notice(Codex, "codex-shared", 1, Approval)));
+        assert_eq!(list.more, 0);
+        // The late completion and duplicate both reached the reducer's inbox.
+        let stats = inbox.provider_stats();
+        assert_eq!(stats.claude.unwrap().0, 13);
+        assert_eq!(stats.codex.unwrap().0, 12);
+    });
+}
+
+#[test]
+fn listener_restart_keeps_known_notices() {
+    isolated("listener_restart_keeps_known_notices", false, || {
+        let (mut runtime, inbox) = runtime_on_socket();
+        send_batch(&[session_event(0, 0, E::ApprovalRequested)]);
+        assert_eq!(live_tick(&mut runtime).state, P::Waiting);
+        let saved = runtime.notices(inbox.now_ms()).unwrap();
+        let expected = notice(Provider::Claude, "claude-shared", 1, NoticeKind::Approval);
+        assert_eq!(saved.items, [expected]);
+        assert_eq!(saved.more, 0);
+
+        // The listener is process-lifetime. A replacement bind on a second path
+        // lets us drive its real Error/Listening statuses without a stop hook.
+        let replacement = socket_path().with_file_name("replacement");
+        fs::create_dir(&replacement).unwrap();
+        let (tx, statuses) = mpsc::channel();
+        spawn(replacement.clone(), inbox.clone(), tx);
+        let error = statuses.recv_timeout(WAIT).unwrap();
+        assert!(matches!(error, IngressStatus::Error(_)));
+        runtime.on_status(error);
+        let disconnected = live_tick(&mut runtime);
+        assert_eq!(
+            (disconnected.state, disconnected.connection),
+            (P::Disconnected, Connection::Error)
+        );
+        assert_eq!(runtime.notices(inbox.now_ms()), Some(NoticeList::empty()));
+        assert_eq!(runtime.current_notices(), NoticeList::empty());
+
+        fs::remove_dir(replacement).unwrap();
+        let status = statuses.recv_timeout(WAIT).unwrap();
+        assert_eq!(status, IngressStatus::Listening);
+        runtime.on_status(status);
+        let recovered = live_tick(&mut runtime);
+        assert_eq!(
+            (recovered.state, recovered.connection),
+            (P::Waiting, Connection::Listening)
+        );
+        assert_eq!(runtime.notices(inbox.now_ms()), Some(saved.clone()));
+        assert_eq!(runtime.current_notices(), saved);
+
+        let restarted_at = inbox.now_ms();
+        let mut restarted = Runtime::new(restarted_at);
+        let fresh = live_tick(&mut restarted);
+        assert_eq!((fresh.state, fresh.active_sessions), (P::Idle, 0));
+        assert_eq!(restarted.notices(restarted_at), Some(NoticeList::empty()));
+
+        let stale_at = restarted_at + STALE_MS;
+        let stale = runtime.tick(stale_at).unwrap();
+        assert_eq!(
+            (stale.state, stale.connection),
+            (P::Unknown, Connection::Listening)
+        );
+        assert_eq!(runtime.notices(stale_at), Some(NoticeList::empty()));
+    });
+}
+
+fn build_hook() -> PathBuf {
+    // A separate target directory avoids competing for the running test's Cargo lock.
+    let target =
+        PathBuf::from(env!("CARGO_BIN_EXE_u2ac-companion")).with_file_name("t6-hook-build");
+    let output = Command::new("nice")
+        .args([
+            "-n",
+            "19",
+            env!("CARGO"),
+            "build",
+            "--locked",
+            "-j",
+            "6",
+            "-p",
+            "u2ac-hook-bridge",
+            "--bin",
+            "u2ac-hook",
+            "--message-format=json",
+            "--target-dir",
+        ])
+        .arg(target)
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout)
+        .unwrap()
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .find_map(|message| {
+            if message["reason"] == "compiler-artifact" && message["target"]["name"] == "u2ac-hook"
+            {
+                message["executable"].as_str().map(PathBuf::from)
+            } else {
+                None
+            }
+        })
+        .expect("Cargo did not report the hook executable")
+}
+
+#[test]
+fn hostile_hook_label_reaches_notice_without_logging() {
+    const MARKER: &str = "-t6-private-marker-";
+    const HTML: &str = "<img src=x onerror=1>";
+    const SECRET: &str = "SECRET_PATH";
+    const FORBIDDEN: [&str; 5] = ["/home", SECRET, MARKER, "SECRET_PROMPT", "raw-session"];
+    let output = isolated_output(
+        "hostile_hook_label_reaches_notice_without_logging",
+        false,
+        |command| {
+            command.env("U2AC_T6_HOOK", build_hook());
+        },
+        || {
+            let (mut runtime, inbox) = runtime_on_socket();
+            let mut input: serde_json::Value = serde_json::from_str(include_str!(
+                "../../../../crates/event-protocol/tests/data/claude/permission_request.json"
+            ))
+            .unwrap();
+            input["cwd"] =
+                format!("/home/{SECRET}/{HTML}\u{202e}{MARKER}{}", "é".repeat(60)).into();
+            let mut hook = Command::new(env::var_os("U2AC_T6_HOOK").unwrap())
+                .args(["--provider", "claude"])
+                .stdin(Stdio::piped())
+                .spawn()
+                .unwrap();
+            serde_json::to_writer(hook.stdin.take().unwrap(), &input).unwrap();
+            assert!(hook.wait().unwrap().success());
+
+            // The hook fails open, so success must also be evidenced by a waiting snapshot.
+            let now = inbox.now_ms();
+            inbox.wait_for_tick(now + WAIT.as_millis() as u64);
+            let snapshot = live_tick(&mut runtime);
+            assert_eq!(snapshot.state, P::Waiting);
+            let list = runtime.notices(inbox.now_ms()).unwrap();
+            // HTML (21 code points) and the marker (19) leave eight for é.
+            let expected = format!("{HTML}{MARKER}éééééééé");
+            assert_eq!(expected.chars().count(), 48);
+            assert_eq!(
+                list.items,
+                [notice(Provider::Claude, &expected, 1, NoticeKind::Approval)]
+            );
+            assert_eq!(list.more, 0);
+            assert_eq!(runtime.current_notices(), list);
+            log_snapshot(&snapshot); // Same logger as the desktop event loop.
+            let snapshot = serde_json::to_string(&snapshot).unwrap();
+            for forbidden in FORBIDDEN {
+                assert!(
+                    !snapshot.contains(forbidden),
+                    "private data found in avatar snapshot"
+                );
+            }
+        },
+    );
+    if let Some(output) = output {
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains("STATE waiting source=live")); // Prove the logger was captured.
+        for (stream, log) in [("stdout", stdout), ("stderr", stderr)] {
+            for forbidden in FORBIDDEN {
+                assert!(
+                    !log.contains(forbidden),
+                    "private data found in {stream}: {forbidden}"
+                );
+            }
+        }
+    }
 }

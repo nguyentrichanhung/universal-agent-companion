@@ -125,6 +125,16 @@ impl Runtime {
     }
 }
 
+/// Log presentation state only; notice labels belong to the notice window.
+pub fn log_snapshot(snapshot: &UiSnapshot) {
+    let source = match snapshot.source {
+        Source::Live => "live",
+        Source::Preview => "preview",
+        Source::Demo => "demo",
+    };
+    eprintln!("STATE {} source={source}", snapshot.state.as_str());
+}
+
 struct Demo {
     core: Core,
     start_ms: u64,

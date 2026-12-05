@@ -1,6 +1,6 @@
 # Rà soát bảo mật P4
 
-Phạm vi: Plan v0.1 §6 và bảng Security §10, đối chiếu mã và test hiện tại của nhánh T8 trước khi gộp. `thiếu` nghĩa là chưa tìm thấy bằng chứng đủ, không chứng minh có lỗ hổng. Các test được nêu là bằng chứng theo phạm vi của chính test, không bảo đảm toàn bộ hệ thống.
+Phạm vi: Plan v0.1 §6 và bảng Security §10, đối chiếu mã và test của T8, cập nhật bằng chứng về nhãn sau khi gộp T1/T2/T4 và kiểm thử T6. `thiếu` nghĩa là chưa tìm thấy bằng chứng đủ, không chứng minh có lỗ hổng. Các test được nêu là bằng chứng theo phạm vi của chính test, không bảo đảm toàn bộ hệ thống.
 
 | Yêu cầu | Bằng chứng / khoảng trống |
 |---|---|
@@ -19,17 +19,17 @@ Phạm vi: Plan v0.1 §6 và bảng Security §10, đối chiếu mã và test h
 | Companion dừng/hỏng không chặn hoặc kết thúc agent | `crates/hook-bridge/tests/fail_open.rs::absent_socket_fails_open`, `stale_socket_fails_open`, `open_stdin_exits_successfully_without_sending`; thiếu test với agent thật trong mọi tình huống. |
 | Dependency/license, lockfile, build tái lập | thiếu bằng chứng review dependency/license và tái lập build sạch; lockfile không tự chứng minh tái lập. |
 | Backup cấu hình và rollback an toàn | `crates/setup/tests/cli.rs::install_rolls_back_provider_on_failure`, `status_marks_unsafe_and_malformed_configs_unchecked`; thiếu kiểm mọi cấu hình và rollback gói đã cài. |
-| Nhãn độc HTML, bidi, Unicode dài tới NoticeList; hiển thị chữ thô | thiếu: chờ T1/T2/T4 gộp và test đầu-cuối; không triển khai trong lane này. |
-| Không có đường dẫn đầy đủ, prompt, nhãn trong log/snapshot/tệp | `crates/event-protocol/tests/normalize.rs::never_leaks_raw_content` chỉ bao phủ event chuẩn hoá hiện tại; thiếu kịch bản log app với nhãn và kiểm snapshot/tệp sau khi T1/T2/T4 gộp. NoticeList được phép chứa nhãn, không phải đường dẫn đầy đủ. |
+| Nhãn độc HTML, bidi, Unicode dài tới NoticeList; hiển thị chữ thô | `apps/desktop/src-tauri/tests/ingress.rs::hostile_hook_label_reaches_notice_without_logging` chạy `u2ac-hook` thật qua socket tới `Runtime`, kiểm chính xác nhãn 48 code point (giữ HTML thô và dấu nhận biết, bỏ bidi). `apps/desktop/test/notice.test.ts::notice_text_is_not_html` kiểm bộ kết xuất dùng chữ thô. |
+| Không có đường dẫn đầy đủ, prompt, nhãn trong log/snapshot/tệp | `crates/event-protocol/tests/normalize.rs::never_leaks_raw_content` kiểm event chuẩn hoá. `apps/desktop/src-tauri/tests/ingress.rs::hostile_hook_label_reaches_notice_without_logging` kiểm riêng stdout, stderr và snapshot nhân vật; không có `/home`, `SECRET_PATH`, dấu nhận biết của nhãn, prompt hay mã phiên thô của mẫu thử. `NoticeList` chỉ có nhãn đã làm sạch. Chưa kiểm toàn bộ tệp và log của app có giao diện. |
 
-## Bước 3 vẫn mở sau khi gộp
+## Phạm vi kiểm log đầu-cuối
 
-Trên bản đã gộp T1/T2/T4, bổ sung và chạy test gửi nhãn giả độc (HTML, bidi và dài) qua luồng hook/socket thật tới `NoticeList`; xác nhận chính xác nhãn đã làm sạch. Trong cùng kịch bản thu **nguyên stdout và stderr của app**, không qua `perf.py states`, và xác nhận cả hai không chứa một marker duy nhất được chọn để sống sót sau khi làm sạch hoặc `/home` (kiểm riêng từng luồng; không chỉ tìm nhãn thô). Dùng HOME/XDG tạm và không ghi nội dung thử vào repo. Chỉ đóng Bước 3 khi cả hai phép kiểm thực sự chạy thành công; bản hiện tại còn stub `Core::notices` và chưa có luồng nhãn hoàn chỉnh.
+`hostile_hook_label_reaches_notice_without_logging` dùng HOME/XDG tạm và thu nguyên stdout/stderr của tiến trình thử gồm ingress, `Runtime` và hàm ghi snapshot mà app dùng. Không chạy Tauri/WebView, không lọc log theo dòng `STATE`, và không kiểm tệp lưu của app có giao diện. Quyền đọc và tín hiệu IPC có test riêng trong `apps/desktop/src-tauri/src/main.rs`: `notice_command_only_answers_the_notice_window` và `wildcard_listener_in_another_window_receives_no_notice_label`.
 
 ## Phân loại và xử lý
 
 - **Cao — chưa xác minh:** cách ly IPC với peer và socket thuộc user khác; kiểm riêng bằng user thứ hai trong môi trường cách ly trước G4. Test owner hiện có phụ thuộc môi trường và có thể bỏ qua.
-- **Cao — chờ lane khác:** an toàn nhãn tới NoticeList/DOM và không lọt nhãn vào log; T1/T2/T4 phải bổ sung test sau gộp. Chưa có bằng chứng hoàn chỉnh không đồng nghĩa đã xác nhận khai thác được.
+- **Nhãn và log trên luồng đã kiểm — không phát hiện vi phạm:** nhãn được làm sạch tới `NoticeList`, hiển thị dưới dạng chữ thô và không xuất hiện trong log của kịch bản trên. Kết quả không bao phủ mọi nguồn log và tệp của app.
 - **Trung bình — thiếu bằng chứng:** kiểm kết nối ngoài, tốc độ tổng thể, capability/CSP, backup/rollback, dependency và build sạch như bảng trên.
 - Các relay và MCP chưa triển khai là điều kiện bắt buộc trước khi bật, không phải phát hiện trong MVP hiện tại.
 
