@@ -524,3 +524,51 @@ fn ended_session_without_notice_releases_its_ordinal_immediately() {
         [(Some("demo"), 1, NoticeKind::Approval)]
     );
 }
+
+const TURN_A: &str = "000000000000000a";
+
+/// Codex: an ID-less completion closes the animation turn; the matching end arrives later.
+fn codex_late_end(core: &mut Core, start_at: u64, idless_at: u64) {
+    codex_turn(core, start_at, E::TurnStarted, Some(TURN_A));
+    codex_turn(core, idless_at, E::TurnCompleted, None);
+}
+
+#[test]
+fn late_matched_end_clears_approval_notice() {
+    for (kind, expected) in [
+        (E::TurnCompleted, vec![(None, 1, NoticeKind::Done)]),
+        (E::TurnFailed, vec![]),
+        (E::TurnInterrupted, vec![]),
+    ] {
+        let mut core = Core::new(0);
+        codex_late_end(&mut core, 0, 1);
+        let mut approval = event(E::ApprovalRequested, 1);
+        approval.provider = Provider::Codex;
+        assert!(core.apply(&approval, 2));
+        let before = core.observe(2).pending_approvals;
+        assert_eq!(
+            items(&codex_turn(&mut core, 3, kind, Some(TURN_A))),
+            expected,
+            "{kind:?}"
+        );
+        assert!(core.observe(3).pending_approvals <= before);
+    }
+}
+
+#[test]
+fn late_matched_done_lasts_ten_seconds_even_when_stale() {
+    let mut core = Core::new(0);
+    codex_late_end(&mut core, 0, 1);
+    // Accepted just before the session turns stale; the notice must still last 10 s.
+    let end = STALE_MS - 1;
+    assert_eq!(
+        items(&codex_turn(&mut core, end, E::TurnCompleted, Some(TURN_A))),
+        [(None, 1, NoticeKind::Done)]
+    );
+    assert_eq!(
+        items(&core.notices(end + 9_999)),
+        [(None, 1, NoticeKind::Done)]
+    );
+    assert_eq!(core.observe(end + 9_999).state, P::Idle);
+    assert_eq!(core.notices(end + 10_000), NoticeList::empty());
+}

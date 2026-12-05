@@ -76,7 +76,8 @@ impl SessionState {
         if self.ended || self.identity.is_none() {
             self.transient(now_ms).is_some() || self.done.is_some()
         } else {
-            !self.stale_idle(now_ms)
+            // An unexpired done notice outlives stale pruning (prune drops expired ones first).
+            !self.stale_idle(now_ms) || self.done.is_some()
         }
     }
 
@@ -101,7 +102,8 @@ impl SessionState {
                 (priority, state, Some(until))
             })
         };
-        if self.ended {
+        // A stale idle session kept only for its done notice must not extend the animation.
+        if self.ended || self.stale_idle(now_ms) {
             return transient_presentation();
         }
         if self.stale(now_ms) {
@@ -283,8 +285,11 @@ impl Sessions {
                 // A matching Codex end may update notices after the legacy animation closed.
                 if !animation_matches {
                     if notice_matches {
-                        self.labeled_session(key, ev.session_label.as_deref(), now_ms)
-                            .end_notice_turn(ev.event, now_ms);
+                        let s = self.labeled_session(key, ev.session_label.as_deref(), now_ms);
+                        s.end_notice_turn(ev.event, now_ms);
+                        // The turn is over, so its approvals are too; keep the legacy counts.
+                        s.waiting_since = None;
+                        s.approvals.values_mut().for_each(|fresh| *fresh = false);
                     }
                     return notice_matches;
                 }
