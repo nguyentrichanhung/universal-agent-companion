@@ -260,6 +260,7 @@ pub fn spawn_with_control(
     })
 }
 
+#[cfg(test)]
 fn bind_listener(path: &Path) -> io::Result<UnixListener> {
     bind_impl(path, true)
 }
