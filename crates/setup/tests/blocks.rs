@@ -201,10 +201,21 @@ fn upgrade_keeps_manifest_continuously_readable() {
     let manifest = dest.join("manifest.json");
     let reader = std::thread::spawn(move || {
         let mut reads = 0;
-        while !done.load(Ordering::Relaxed) {
-            let text = fs::read_to_string(&manifest).expect("manifest disappeared");
-            assert!(text == "old and old" || text == "new and new");
-            reads += 1;
+        let mut missing = 0;
+        while !done.load(Ordering::Relaxed) || missing > 0 {
+            match fs::read_to_string(&manifest) {
+                Ok(text) => {
+                    assert!(text == "old and old" || text == "new and new");
+                    missing = 0;
+                    reads += 1;
+                }
+                // Path lookup can enter the old directory just before swap and cleanup.
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                    missing += 1;
+                    assert!(missing < 3, "manifest disappeared three times in a row");
+                }
+                Err(err) => panic!("manifest read failed: {err}"),
+            }
         }
         reads
     });

@@ -2,11 +2,18 @@ name: CI
 on:
   push:
     branches: ['u2ac/**']
+    tags: ['v*']
   pull_request:
+
+env:
+  CARGO_BUILD_JOBS: '6'
+  # Only packaging requires sidecars; keep normal Tauri builds independent of them.
+  PACKAGE_CONFIG: >-
+    {"bundle":{"externalBin":["../../../target/release/u2ac-setup","../../../target/release/u2ac-hook","../../../target/release/u2ac-pack"]}}
 
 jobs:
   linux:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -19,15 +26,38 @@ jobs:
       - run: npm ci
       - run: npm run build -w apps/desktop
       - run: cargo fmt --check
-      - run: cargo clippy --workspace -- -D warnings
+      - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
       - run: npm test
+      - run: npx --no-install vitest run apps/desktop/src/notice.test.ts
       - run: npm run typecheck
-      - run: npx tauri build --no-bundle
-        working-directory: apps/desktop
+      - run: python3 -m unittest discover -s tools/perf -p test_perf.py
+      - name: Build .deb
+        run: |
+          nice -n 19 cargo build --locked --release -j 6 -p u2ac-hook-bridge -p u2ac-character-pack -p u2ac-setup
+          for bin in u2ac-setup u2ac-hook u2ac-pack; do
+            cp "target/release/$bin" "target/release/$bin-x86_64-unknown-linux-gnu"
+          done
+          (cd apps/desktop && nice -n 19 npx tauri build --bundles deb --config "$PACKAGE_CONFIG" -- --locked)
+      - name: Verify .deb
+        run: |
+          set -- target/release/bundle/deb/*.deb
+          test "$#" -eq 1
+          test "$(dpkg-deb -f "$1" Architecture)" = amd64
+          version=$(dpkg-deb -f "$1" Version)
+          check_dir=$(mktemp -d)
+          trap 'rm -rf "$check_dir"' EXIT
+          dpkg-deb -x "$1" "$check_dir"
+          tools/package/check-layout.sh deb "$check_dir"
+          cp "$1" "u2ac_${version}_amd64.deb"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: u2ac-companion-linux-amd64-deb
+          path: u2ac_*_amd64.deb
+          if-no-files-found: error
 
   macos:
-    runs-on: macos-latest
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -39,13 +69,57 @@ jobs:
       - run: npm ci
       - run: npm run build -w apps/desktop
       - run: cargo fmt --check
-      - run: cargo clippy --workspace -- -D warnings
+      - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
       - run: npm test
+      - run: npx --no-install vitest run apps/desktop/src/notice.test.ts
       - run: npm run typecheck
-      - run: npx tauri build --bundles app
-        working-directory: apps/desktop
-      - run: cargo build --release -p u2ac-hook-bridge -p u2ac-character-pack -p u2ac-setup
+      - name: Build .app and .dmg
+        run: |
+          test "$(uname -m)" = arm64
+          nice -n 19 cargo build --locked --release -j 6 -p u2ac-hook-bridge -p u2ac-character-pack -p u2ac-setup
+          for bin in u2ac-setup u2ac-hook u2ac-pack; do
+            cp "target/release/$bin" "target/release/$bin-aarch64-apple-darwin"
+          done
+          (cd apps/desktop && nice -n 19 npx tauri build --bundles app,dmg --config "$PACKAGE_CONFIG" -- --locked)
+      - name: Verify mounted .dmg
+        run: |
+          set -- target/release/bundle/dmg/*.dmg
+          test "$#" -eq 1
+          quietly() {
+            local message=$1 status
+            shift
+            "$@" >/dev/null 2>&1 || {
+              status=$?
+              echo "$message" >&2
+              return "$status"
+            }
+          }
+          cleanup_mount() {
+            if (( mounted )); then
+              quietly 'Không tháo được ảnh đĩa DMG.' hdiutil detach "$mount_dir" || return "$?"
+            fi
+            quietly 'Không dọn được thư mục gắn DMG.' rmdir "$mount_dir"
+          }
+          mount_dir=$(mktemp -d)
+          mounted=0
+          trap 'status=$?; cleanup_status=0; cleanup_mount || cleanup_status=$?; exit "$((status != 0 ? status : cleanup_status))"' EXIT
+          quietly 'Không gắn được ảnh đĩa DMG.' hdiutil attach -readonly -nobrowse -mountpoint "$mount_dir" "$1"
+          mounted=1
+          tools/package/check-layout.sh mac "$mount_dir"
+          app="$mount_dir/U2AC.app"
+          codesign --verify --deep --strict "$app"
+          for bin in u2ac-companion u2ac-setup u2ac-hook u2ac-pack; do
+            exe="$app/Contents/MacOS/$bin"
+            test "$(lipo -archs "$exe")" = arm64
+            signature=$(codesign -dv --verbose=4 "$exe" 2>&1)
+            grep -qx 'Signature=adhoc' <<< "$signature"
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: u2ac-companion-macos-arm64-dmg
+          path: target/release/bundle/dmg/*.dmg
+          if-no-files-found: error
       - name: Chuẩn bị artefact
         run: |
           mkdir -p artifact/bin artifact/share/u2ac/plugin
@@ -57,7 +131,11 @@ jobs:
           check_dir=$(mktemp -d)
           trap 'rm -rf "$check_dir"' EXIT
           tar -xzf u2ac-companion-macos-arm64.tar.gz -C "$check_dir"
-          diff -r integrations/plugin "$check_dir/share/u2ac/plugin"
+          diff -r integrations/plugin "$check_dir/share/u2ac/plugin" >/dev/null 2>&1 || {
+            status=$?
+            echo 'Không xác minh được plugin trong gói nén macOS.' >&2
+            exit "$status"
+          }
           test -x "$check_dir/bin/u2ac-setup"
           test -x "$check_dir/bin/u2ac-hook"
       - uses: actions/upload-artifact@v4
@@ -65,3 +143,35 @@ jobs:
           name: u2ac-companion-macos-arm64
           path: u2ac-companion-macos-arm64.tar.gz
           if-no-files-found: error
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: [linux, macos]
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify release tag
+        run: |
+          version=$(jq -er .version apps/desktop/src-tauri/tauri.conf.json)
+          tag_pattern='^v([0-9]+\.[0-9]+\.[0-9]+)(-rc\.[0-9]+)?$'
+          if [[ ! $GITHUB_REF_NAME =~ $tag_pattern || ${BASH_REMATCH[1]} != "$version" ]]; then
+            echo "Tag must match the application version ($version), optionally followed by -rc.N." >&2
+            exit 1
+          fi
+      - uses: actions/download-artifact@v4
+        with:
+          name: u2ac-companion-linux-amd64-deb
+          path: release-assets
+      - uses: actions/download-artifact@v4
+        with:
+          name: u2ac-companion-macos-arm64-dmg
+          path: release-assets
+      - name: Create draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        working-directory: release-assets
+        run: |
+          shasum -a 256 -- *.deb *.dmg > SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --verify-tag --draft --title "U2AC $GITHUB_REF_NAME" --notes-file ../docs/INSTALL.md -- *.deb *.dmg SHA256SUMS

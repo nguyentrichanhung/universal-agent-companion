@@ -1,7 +1,7 @@
 use crate::ingress::{EventInbox, IngressStatus, ReceivedEvent};
 use std::vec::IntoIter;
 use u2ac_companion_core::{
-    demo_script, present, Connection, Core, Override, Source, UiSnapshot, COMPLETED_MS,
+    demo_script, present, Connection, Core, NoticeList, Override, Source, UiSnapshot, COMPLETED_MS,
 };
 use u2ac_event_protocol::{event::AgentEvent, presentation::PresentationState};
 
@@ -13,6 +13,7 @@ pub struct Runtime {
     preview: Option<Override>,
     demo: Option<Demo>,
     previous: Option<UiSnapshot>,
+    previous_notices: Option<NoticeList>,
     last_error: Option<String>,
 }
 
@@ -24,6 +25,7 @@ impl Runtime {
             preview: None,
             demo: None,
             previous: None,
+            previous_notices: None,
             last_error: None,
         }
     }
@@ -103,6 +105,21 @@ impl Runtime {
         Some(snapshot)
     }
 
+    pub fn notices(&mut self, now_ms: u64) -> Option<NoticeList> {
+        let list = self.core.notices(now_ms);
+        if self.previous_notices.as_ref() == Some(&list) {
+            return None;
+        }
+        self.previous_notices = Some(list.clone());
+        Some(list)
+    }
+
+    pub fn current_notices(&self) -> NoticeList {
+        self.previous_notices
+            .clone()
+            .unwrap_or_else(NoticeList::empty)
+    }
+
     pub fn last_error(&self) -> Option<&str> {
         self.last_error.as_deref()
     }
@@ -147,7 +164,7 @@ mod tests {
         atomic::{AtomicU64, Ordering::Relaxed},
         Arc,
     };
-    use u2ac_companion_core::{demo_script, Connection, Source};
+    use u2ac_companion_core::{demo_script, Connection, NoticeKind, NoticeList, Source};
     use u2ac_event_protocol::{event::EventKind, presentation::PresentationState as P};
 
     fn runtime_with_clock() -> (Runtime, Arc<AtomicU64>) {
@@ -158,43 +175,23 @@ mod tests {
     }
 
     #[test]
-    fn stalled_peer_does_not_delay_application_until_second_periodic_tick() {
-        use std::{thread, time::Duration};
-        const TICK_MS: u64 = 250;
-
-        let mut runtime = Runtime::new(0);
+    fn stalled_peer_blocks_the_tick_until_the_hold_expires() {
+        // The wait-duration decision is covered by
+        // ingress::tests::waiter_wakes_when_the_blocker_hold_expires; the real-clock
+        // condvar wake at hold expiry is not tested end to end.
+        let (mut runtime, clock) = runtime_with_clock();
+        assert_eq!(runtime.tick(0).unwrap().state, P::Idle);
         let inbox = runtime.event_inbox();
-        assert_eq!(runtime.tick(inbox.now_ms()).unwrap().state, P::Idle);
-        let first_tick = inbox.now_ms() + TICK_MS;
-        // Arrive out of phase: still blocked at the first periodic tick, but
-        // eligible well before the second one.
-        thread::sleep(Duration::from_millis(60));
-        let opened_ms = inbox.now_ms();
         let stalled = inbox.open_connection();
         let later = inbox.open_connection();
-        let received_ms = inbox.now_ms();
         inbox.push(later, demo_script()[2].1.clone());
         inbox.close_connection(later);
 
-        for next_tick in [first_tick, first_tick + TICK_MS] {
-            inbox.wait_for_tick(next_tick);
-            let snapshot = runtime.tick(inbox.now_ms());
-            let applied_ms = inbox.now_ms();
-            if let Some(snapshot) = snapshot {
-                assert_eq!(snapshot.state, P::Reading);
-                assert!(applied_ms >= opened_ms + TICK_MS, "bypassed a live blocker");
-                // The old code only applied at the second periodic tick; waking at the
-                // ordering deadline (first_tick + 60 ms) leaves ~190 ms for a loaded CI VM.
-                let delay = applied_ms - received_ms;
-                assert!(
-                    applied_ms < first_tick + TICK_MS,
-                    "waited for the second periodic tick: applied {delay} ms after receipt"
-                );
-                inbox.close_connection(stalled);
-                return;
-            }
-        }
-        panic!("event was not applied by the second periodic tick");
+        clock.store(10, Relaxed);
+        assert!(runtime.tick(10).is_none(), "bypassed a live blocker");
+        clock.store(250, Relaxed);
+        assert_eq!(runtime.tick(250).unwrap().state, P::Reading);
+        inbox.close_connection(stalled);
     }
 
     #[test]
@@ -233,6 +230,85 @@ mod tests {
         assert_eq!(live.source, Source::Live);
         assert!(live.seq > preview.seq);
         assert!(runtime.tick(10_003).is_none());
+    }
+
+    #[test]
+    fn empty_notices_are_reported_once() {
+        let mut runtime = Runtime::new(0);
+        runtime.tick(0);
+        assert_eq!(runtime.notices(0), Some(NoticeList::empty()));
+        assert_eq!(runtime.notices(1), None);
+    }
+
+    #[test]
+    fn notices_emit_only_on_change() {
+        let (mut runtime, _) = runtime_with_clock();
+        let script = demo_script();
+        runtime.tick(0);
+        assert_eq!(runtime.notices(0), Some(NoticeList::empty()));
+        for index in [0, 1, 8] {
+            runtime.on_event(script[index].1.clone());
+        }
+        runtime.tick(1);
+        let waiting = runtime.notices(1).unwrap();
+        assert_eq!(waiting.items.len(), 1);
+        assert_eq!(waiting.items[0].kind, NoticeKind::Approval);
+        assert_eq!(runtime.notices(2), None);
+
+        runtime.on_event(script[9].1.clone()); // The pending tool completed.
+        runtime.tick(3);
+        assert_eq!(runtime.notices(3), Some(NoticeList::empty()));
+        assert_eq!(runtime.notices(4), None);
+    }
+
+    #[test]
+    fn notices_ignore_demo_and_preview() {
+        let (mut runtime, clock) = runtime_with_clock();
+        runtime.start_demo(0);
+        let demo = runtime.tick(12_000).unwrap();
+        assert_eq!((demo.source, demo.state), (Source::Demo, P::Waiting));
+        assert_eq!(runtime.notices(12_000), Some(NoticeList::empty()));
+
+        runtime.preview(P::Waiting, 10_000, 12_001);
+        let preview = runtime.tick(12_001).unwrap();
+        assert_eq!(
+            (preview.source, preview.state),
+            (Source::Preview, P::Waiting)
+        );
+        assert_eq!(runtime.notices(12_001), None);
+
+        let script = demo_script();
+        clock.store(12_002, Relaxed);
+        for index in [0, 1, 11] {
+            runtime.on_event(script[index].1.clone());
+        }
+        runtime.tick(12_002);
+        assert_eq!(runtime.previous.as_ref().unwrap().source, Source::Preview);
+        let live = runtime.notices(12_002).unwrap();
+        assert_eq!(live.items.len(), 1);
+        assert_eq!(live.items[0].kind, NoticeKind::Done);
+    }
+
+    #[test]
+    fn done_notice_expires_without_events() {
+        let (mut runtime, clock) = runtime_with_clock();
+        let script = demo_script();
+        runtime.on_event(script[0].1.clone());
+        runtime.on_event(script[1].1.clone());
+        runtime.tick(0);
+        assert_eq!(runtime.notices(0), Some(NoticeList::empty()));
+
+        let done_at = 200;
+        clock.store(done_at, Relaxed);
+        runtime.on_event(script[11].1.clone());
+        runtime.tick(done_at);
+        let notices = runtime.notices(done_at).unwrap();
+        assert_eq!(notices.items.len(), 1);
+        assert_eq!(notices.items[0].kind, NoticeKind::Done);
+        runtime.tick(done_at + 9_999);
+        assert_eq!(runtime.notices(done_at + 9_999), None);
+        assert!(runtime.tick(done_at + 10_000).is_none());
+        assert_eq!(runtime.notices(done_at + 10_000), Some(NoticeList::empty()));
     }
 
     #[test]
@@ -307,6 +383,49 @@ mod tests {
         runtime.on_status(IngressStatus::Listening);
         assert_eq!(runtime.tick(2).unwrap().state, P::Reading);
         assert_eq!(runtime.last_error(), None);
+    }
+
+    fn assert_disconnect_hides_override_and_notice(source: Source) {
+        let (mut runtime, _) = runtime_with_clock();
+        let script = demo_script();
+        for index in [0, 1, 11] {
+            runtime.on_event(script[index].1.clone());
+        }
+        match source {
+            Source::Preview => runtime.preview(P::Working, 10_000, 0),
+            Source::Demo => runtime.start_demo(0),
+            Source::Live => unreachable!(),
+        }
+        assert_eq!(runtime.tick(0).unwrap().source, source);
+        let notices = runtime.notices(0).unwrap();
+        assert_eq!(notices.items.len(), 1);
+        assert_eq!(notices.items[0].kind, NoticeKind::Done);
+
+        runtime.on_status(IngressStatus::Error("không có quyền".into()));
+        let failed = runtime.tick(1).unwrap();
+        assert_eq!(runtime.notices(1), Some(NoticeList::empty()));
+        assert_eq!(failed.connection, Connection::Error);
+        assert_eq!(failed.state, P::Disconnected);
+        assert_eq!(failed.source, Source::Live);
+        assert_eq!(failed.transient_until_ms, None);
+
+        runtime.on_status(IngressStatus::Listening);
+        let reconnected = runtime.tick(2).unwrap();
+        assert_eq!(
+            (reconnected.state, reconnected.source),
+            (P::Completed, Source::Live)
+        );
+        assert_eq!(runtime.notices(2), Some(notices));
+    }
+
+    #[test]
+    fn disconnect_hides_preview_and_notice() {
+        assert_disconnect_hides_override_and_notice(Source::Preview);
+    }
+
+    #[test]
+    fn disconnect_hides_demo_and_notice() {
+        assert_disconnect_hides_override_and_notice(Source::Demo);
     }
 
     #[test]

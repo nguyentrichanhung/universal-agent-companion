@@ -1089,3 +1089,37 @@ fn app_root_in_a_foreign_group_is_refused_untouched() {
     assert_eq!(meta.permissions().mode() & 0o7777, 0o2775);
     assert_eq!(meta.gid(), other);
 }
+
+#[test]
+fn install_refuses_to_run_from_app_translocation() {
+    let f = Fake::new(&["claude", "codex"]);
+    let bin = f.home().join("AppTranslocation/x/bin");
+    fs::create_dir_all(&bin).unwrap();
+    assert!(Command::new("/bin/cp")
+        .arg(SETUP)
+        .arg(bin.join("u2ac-setup"))
+        .status()
+        .unwrap()
+        .success());
+    let mut cmd = Command::new(bin.join("u2ac-setup"));
+    let base = f.cmd(INSTALL);
+    for (key, value) in base.get_envs() {
+        if let Some(value) = value {
+            cmd.env(key, value);
+        }
+    }
+    let output = cmd
+        .args(INSTALL)
+        .current_dir(f.project())
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let text = String::from_utf8_lossy(&output.stdout).to_string()
+        + &String::from_utf8_lossy(&output.stderr);
+    assert!(
+        text.contains("Hãy chép U2AC.app vào /Applications rồi chạy lại."),
+        "{text}"
+    );
+    assert!(f.argv().is_empty(), "no provider may run: {:?}", f.argv());
+}

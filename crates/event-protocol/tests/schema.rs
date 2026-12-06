@@ -111,3 +111,62 @@ fn rejects_invalid_values_in_known_event_fields() {
     missing.as_object_mut().unwrap().remove("tool_call_id");
     assert!(serde_json::from_value::<AgentEvent>(missing).is_err());
 }
+
+#[test]
+fn versions_and_labels_match_schema_and_validation() {
+    use u2ac_event_protocol::event::{validate, AgentEvent};
+    let schema = schema();
+    let validator = jsonschema::validator_for(&schema).unwrap();
+    let mut value: serde_json::Value = serde_json::from_str(
+        include_str!("../../../fixtures/synthetic/lifecycle.jsonl")
+            .lines()
+            .next()
+            .unwrap(),
+    )
+    .unwrap();
+    for (version, label, valid) in [
+        ("1.0", None, true),
+        ("1.0", Some("project".to_string()), false),
+        ("1.1", None, true),
+        ("1.1", Some("project".to_string()), true),
+        ("1.1", Some(String::new()), false),
+        ("1.1", Some("é".repeat(48)), true),
+        ("1.1", Some("é".repeat(49)), false),
+        ("1.1", Some("a/b".to_string()), false),
+        ("1.1", Some("a\\b".to_string()), false),
+        ("1.1", Some("a\u{2066}b".to_string()), false),
+        ("1.1", Some("a\u{85}b".to_string()), false),
+    ] {
+        value["schema_version"] = version.into();
+        value.as_object_mut().unwrap().remove("session_label");
+        if let Some(label) = label {
+            value["session_label"] = label.into();
+        }
+        let event: AgentEvent = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(validate(&event).is_ok(), valid, "Rust: {value}");
+        assert_eq!(validator.is_valid(&value), valid, "schema: {value}");
+    }
+}
+
+#[test]
+fn explicit_null_label_is_rejected_by_rust_and_schema() {
+    use u2ac_event_protocol::event::AgentEvent;
+    let schema = schema();
+    let validator = jsonschema::validator_for(&schema).unwrap();
+    let mut value: serde_json::Value = serde_json::from_str(
+        include_str!("../../../fixtures/synthetic/lifecycle.jsonl")
+            .lines()
+            .next()
+            .unwrap(),
+    )
+    .unwrap();
+    for version in ["1.0", "1.1"] {
+        value["schema_version"] = version.into();
+        value["session_label"] = serde_json::Value::Null;
+        assert!(!validator.is_valid(&value), "schema: {version}");
+        assert!(
+            serde_json::from_value::<AgentEvent>(value.clone()).is_err(),
+            "Rust: {version}"
+        );
+    }
+}

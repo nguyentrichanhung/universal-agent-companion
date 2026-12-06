@@ -22,6 +22,7 @@ fn ev(n: u64, kind: E, tool: Option<u64>, category: Option<T>) -> AgentEvent {
         payload: Payload {
             tool_category: category,
         },
+        session_label: None,
     }
 }
 type EventScenario = (&'static str, Vec<(u64, Option<AgentEvent>)>);

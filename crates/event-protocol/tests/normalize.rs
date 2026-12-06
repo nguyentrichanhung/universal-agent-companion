@@ -94,7 +94,7 @@ fn never_leaks_raw_content() {
             ) {
                 let s = serde_json::to_string(&e).unwrap();
                 for forbidden in [
-                    "SECRET_",
+                    "SECRET_PROMPT",
                     "transcript",
                     "/home",
                     "tool_input",
@@ -190,4 +190,56 @@ fn permission_request_has_no_tool_call_id() {
             None
         );
     }
+}
+
+#[test]
+fn normalize_adds_label_from_cwd() {
+    for (provider, dir, file) in [
+        (Provider::Claude, "claude", "pre_tool_use"),
+        (Provider::Codex, "codex", "post_tool_use"),
+    ] {
+        let event = normalize(provider, &fixture(dir, file), "2026-01-01T00:00:00Z").unwrap();
+        assert_eq!(event.schema_version, "1.1");
+        assert_eq!(event.session_label.as_deref(), Some("SECRET_PATH"));
+        assert!(!serde_json::to_string(&event).unwrap().contains("/home"));
+    }
+}
+
+#[test]
+fn session_label_takes_last_component() {
+    use u2ac_event_protocol::normalize::session_label;
+    for (input, expected) in [
+        (
+            "/home/a/universal-agent-companion",
+            Some("universal-agent-companion"),
+        ),
+        ("/home/a/proj/", Some("proj")),
+        (r"C:\work\proj\", Some("proj")),
+        ("/", None),
+        ("", None),
+        (".", None),
+        ("..", None),
+    ] {
+        assert_eq!(session_label(input).as_deref(), expected);
+    }
+}
+
+#[test]
+fn session_label_sanitizes_hostile_names() {
+    use u2ac_event_protocol::normalize::session_label;
+    assert_eq!(
+        session_label("/x/a\u{202e}b\nc\u{7}").as_deref(),
+        Some("abc")
+    );
+    assert_eq!(
+        session_label(&format!("/x/{}", "é".repeat(200))),
+        Some("é".repeat(48))
+    );
+    assert_eq!(
+        session_label(&format!("/x/{}👩‍💻", "a".repeat(47))),
+        Some(format!("{}👩", "a".repeat(47)))
+    );
+    let html = "<img src=x onerror=alert(1)>";
+    assert_eq!(session_label(html).as_deref(), Some(html));
+    assert_eq!(session_label("/x/\u{202e}"), None);
 }

@@ -1,8 +1,11 @@
 /* Adapted from legacy/assets/dsh-whale-moe.css (wm-breathe), MIT license. */
-.anim-breathe-soft { animation: breathe-soft 3400ms ease-in-out infinite; }
-.anim-sway-soft { animation: sway-soft 6000ms ease-in-out infinite; }
+/* Loops move a few pixels, so a handful of steps per cycle look the same as 60 fps
+   but repaint far less (a transparent WebKitGTK window repaints in software). */
+.anim-breathe-soft { animation: breathe-soft 3400ms steps(4, jump-end) infinite; }
+.anim-sway-soft { animation: sway-soft 6000ms steps(6, jump-end) infinite; }
 .anim-hop-soft { animation: hop-soft 600ms ease-out; }
 .anim-react-soft { animation: react-soft 620ms cubic-bezier(0.34, 1.56, 0.64, 1); }
+.anim-settle.anim-breathe-soft, .anim-settle.anim-sway-soft { animation-iteration-count: 2; }
 @keyframes breathe-soft {
   0%, 100% { transform: translateY(0); }
   50% { transform: translateY(-4px); }

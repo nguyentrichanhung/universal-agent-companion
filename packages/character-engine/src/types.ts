@@ -30,3 +30,16 @@ export interface PackView {
   states: Record<PresentationState, ResolvedState>;
   warnings: string[];
 }
+
+export type NoticeKind = 'approval' | 'done';
+export interface Notice {
+  provider: 'claude' | 'codex';
+  label: string | null;
+  ordinal: number;
+  kind: NoticeKind;
+}
+export interface NoticeList {
+  schema_version: '1.0';
+  items: Notice[];
+  more: number;
+}

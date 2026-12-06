@@ -67,6 +67,29 @@ pub struct AgentEvent {
     pub event: EventKind,
     pub occurred_at: String,
     pub payload: Payload,
+    /// Last component of the session's working directory (schema 1.1); never a full path.
+    #[serde(
+        default,
+        deserialize_with = "deserialize_label",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub session_label: Option<String>,
+}
+
+fn deserialize_label<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<String>, D::Error> {
+    String::deserialize(deserializer).map(Some)
+}
+
+pub(crate) fn label_char_ok(c: char) -> bool {
+    !c.is_control()
+        && !matches!(c, '/' | '\\' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+}
+
+pub fn label_ok(label: &str) -> bool {
+    let count = label.chars().count();
+    (1..=48).contains(&count) && label.chars().all(label_char_ok)
 }
 
 pub fn validate(event: &AgentEvent) -> Result<(), String> {
@@ -79,7 +102,17 @@ pub fn validate(event: &AgentEvent) -> Result<(), String> {
     let host = &event.host_id;
     let stamp = &event.occurred_at;
     let fields = [
-        ("schema_version", event.schema_version == "1.0"),
+        (
+            "schema_version",
+            matches!(event.schema_version.as_str(), "1.0" | "1.1"),
+        ),
+        (
+            "session_label",
+            event
+                .session_label
+                .as_deref()
+                .is_none_or(|label| event.schema_version == "1.1" && label_ok(label)),
+        ),
         (
             "event_id",
             event.event_id.len() == 36 && uuid::Uuid::parse_str(&event.event_id).is_ok(),

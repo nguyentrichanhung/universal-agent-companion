@@ -1,10 +1,12 @@
 mod demo;
+mod notices;
 mod present;
 mod queue;
 mod sessions;
 mod snapshot;
 
 pub use demo::demo_script;
+pub use notices::{Notice, NoticeKind, NoticeList, MAX_NOTICES, MAX_SESSIONS, NOTICE_DONE_MS};
 pub use present::{present, Override};
 pub use queue::EventQueue;
 pub use snapshot::{Connection, Source, UiSnapshot};
@@ -55,6 +57,15 @@ impl Core {
         }
         self.last_seen_ms = self.last_seen_ms.max(now_ms);
         true
+    }
+
+    /// Sessions needing the user (approval pending, turn just done).
+    pub fn notices(&mut self, now_ms: u64) -> NoticeList {
+        if self.connection == Connection::Listening {
+            self.sessions.notices(now_ms)
+        } else {
+            NoticeList::empty()
+        }
     }
 
     pub fn set_connection(&mut self, c: Connection) {

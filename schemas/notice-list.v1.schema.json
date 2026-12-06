@@ -1,0 +1,34 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "NoticeList v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "items", "more"],
+  "properties": {
+    "schema_version": {"const": "1.0"},
+    "items": {
+      "type": "array",
+      "maxItems": 3,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["provider", "label", "ordinal", "kind"],
+        "properties": {
+          "provider": {"enum": ["claude", "codex"]},
+          "label": {
+            "type": ["string", "null"],
+            "minLength": 1,
+            "maxLength": 48,
+            "not": {
+              "type": "string",
+              "pattern": "[\\u0000-\\u001f\\u007f-\\u009f\\u200e\\u200f\\u202a-\\u202e\\u2066-\\u2069/\\\\]"
+            }
+          },
+          "ordinal": {"type": "integer", "minimum": 1, "maximum": 64},
+          "kind": {"enum": ["approval", "done"]}
+        }
+      }
+    },
+    "more": {"type": "integer", "minimum": 0, "maximum": 61}
+  }
+}
