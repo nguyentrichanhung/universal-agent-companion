@@ -1,6 +1,6 @@
 # Báo cáo G4 — Nghiệm thu MVP (P4)
 
-Ngày: 05/12/2026. Bản kiểm trên máy thật: Release nháp `v0.2.0-rc.2` (cài, nâng cấp, gỡ, rollback) và `v0.2.0-rc.3` (nhiều phiên, đo). Tiêu chí G4 (TASKS.md): có hướng dẫn tái lập, ma trận và báo cáo phân phối; lỗi bảo mật nghiêm trọng/cao đã khắc phục hoặc tính năng bị tắt; trình người dùng nghiệm thu. Phạm vi P4 đổi theo [ADR-007](../adr/ADR-007-single-character-notices.md): một nhân vật cho mọi phiên, cộng cửa sổ dòng tin theo phiên.
+Ngày: 05/12/2026, cập nhật 06/12/2026. Bản kiểm trên máy thật ngày 05/12, **trước bản giảm RAM**: Release nháp `v0.2.0-rc.2` (cài, nâng cấp, gỡ, rollback) và `v0.2.0-rc.3` (nhiều phiên, đo). Ngày 06/12: bản giảm RAM (mục 2) đổi mã sản phẩm; bằng chứng cho bản đó ghi riêng ở mục 2 và mục 6, không thừa hưởng kết quả của `rc.3`. Tiêu chí G4 (TASKS.md): có hướng dẫn tái lập, ma trận và báo cáo phân phối; lỗi bảo mật nghiêm trọng/cao đã khắc phục hoặc tính năng bị tắt; trình người dùng nghiệm thu. Phạm vi P4 đổi theo [ADR-007](../adr/ADR-007-single-character-notices.md): một nhân vật cho mọi phiên, cộng cửa sổ dòng tin theo phiên.
 
 Nhãn bằng chứng: **verified** = controller tự chạy và đọc kết quả (số đo, tệp, cấu hình, trạng thái cửa sổ); **reported** = chủ dự án báo; **observed** = nhìn thấy trên màn hình, không đo; **untested** = chưa kiểm.
 
@@ -11,14 +11,14 @@ Máy Linux: Ubuntu 22.04.5, GNOME trên Xorg, NVIDIA RTX A5000, WebKitGTK 2.50.4
 | Tiêu chí | Kết quả | Nhãn |
 |---|---|---|
 | Test Rust toàn workspace, clippy `--all-targets -D warnings`, fmt | trên bản trước bản sửa hoạt ảnh (bản sửa chỉ đổi mã TS/CSS): 321 test đạt, 0 lỗi, 2 bỏ qua có chủ ý (cần CLI thật hoặc Xvfb). Từ clone sạch, sau bản sửa test: 321 đạt, 0 lỗi, 2 bỏ qua (mục 6) | verified (Linux) |
-| Test TS (Vitest), typecheck | 43 test đạt (8 tệp), typecheck đạt: trên clone sạch ở bản cuối của nhánh (sau bản sửa test) | verified (Linux) |
-| CI Linux + macOS, gói `.deb` và `.dmg` | xanh trên bản cuối có thay đổi mã; tag `v0.2.0-rc.3` tạo Release nháp có `.deb`, `.dmg`, `SHA256SUMS`, tải về khớp checksum | verified (GitHub Actions) |
+| Test TS (Vitest), typecheck | 05/12, trước bản giảm RAM: 43 test đạt (8 tệp), typecheck đạt trên clone sạch. 06/12, nhánh giảm RAM: 42 test đạt (bỏ một test của hằng không còn dùng), typecheck đạt | verified (Linux) |
+| CI Linux + macOS, gói `.deb` và `.dmg` | 05/12: xanh trên bản cuối trước bản giảm RAM; tag `v0.2.0-rc.3` tạo Release nháp có `.deb`, `.dmg`, `SHA256SUMS`, tải về khớp checksum | verified (GitHub Actions) |
 | Một nhân vật gộp mọi phiên; dòng tin "cần duyệt"/"xong" có nhãn thư mục, tối đa 3 dòng + "+N", "xong" 10 s | có test tự động cho từng quy tắc (reducer, runtime, cửa sổ dòng tin, 12 phiên hai provider qua socket thật). Linux: dòng "Claude · beta — xong" hiện cạnh Rose sau một prompt Claude thật. Mac: 4 phiên Codex thật song song; lấy mẫu cửa sổ dòng tin ghi được chiều cao 44, 72, 100 và 128 px (khớp 1 đến 4 dòng). Nội dung chữ, "+N", nhãn trùng tên, thời gian tắt 10 s và vị trí so với nhân vật trên Mac chưa kiểm | verified (test; chiều cao cửa sổ Mac); observed (Linux); untested (phần còn lại trên Mac) |
 | Đồng thời và phục hồi | 12 phiên tổng hợp; listener mất socket rồi dựng lại vẫn giữ các dòng tin đã biết; trạng thái mất kết nối không bị xem thử hay kịch bản mẫu che | verified (test) |
 | Cài đè P3, nâng cấp, gỡ, rollback | cả hai máy, xem mục 3 và [ma trận tương thích](COMPATIBILITY.md). Cài trên hồ sơ sạch chưa kiểm | verified |
 | Hướng dẫn tái lập | [INSTALL](../INSTALL.md) (cài, nâng cấp, gỡ, quay về bản trước); README (build từ mã nguồn). Build lại từ clone sạch trên Linux theo README: app build đạt; sau khi sửa một test phụ thuộc môi trường, toàn bộ test Rust đạt (mục 6) | verified (Linux) |
 | Hiệu năng (Plan §10) | CPU idle và CPU animation **đạt** trên Linux sau bản sửa. RAM theo phương pháp ban đầu (RSS cộng dồn) **không đạt**; chủ dự án đổi chỉ tiêu sang PSS sau khi đo: Rose rảnh **đạt** (138–139 MB), Rose đang chờ duyệt **sát ngưỡng** (146–152 MB, 2/3 lượt vượt); Mac 77 MB (một lần chụp). Độ trễ **chưa kết luận**. Chi tiết ở [PERFORMANCE](PERFORMANCE.md) và mục 4 | verified |
-| Bảo mật | [Rà bảo mật](SECURITY_REVIEW.md): không phát hiện lỗi nghiêm trọng/cao. Mục cao trước đó còn mở (cách ly IPC giữa các user) đã kiểm trên Linux và macOS, có đối chứng: kết nối từ user khác (root; trên Linux thêm `nobody` có quyền vượt phân quyền tệp) bị app bỏ qua; hook không gửi tới socket do `nobody` sở hữu. Có test end-to-end: nhãn phiên độc hại đi qua hook thật không lọt vào stdout/stderr của app | verified (Linux, phần đã kiểm) |
+| Bảo mật | [Rà bảo mật](SECURITY_REVIEW.md): không phát hiện lỗi nghiêm trọng/cao. Mục cao trước đó còn mở (cách ly IPC giữa các user) đã kiểm trên Linux và macOS, có đối chứng: kết nối từ user khác (root; trên Linux thêm `nobody` có quyền vượt phân quyền tệp) bị app bỏ qua; hook không gửi tới socket do `nobody` sở hữu. Có test end-to-end: nhãn phiên độc hại đi qua hook thật không lọt vào stdout/stderr của app | IPC: verified (Linux và macOS); kiểm log end-to-end: chỉ Linux |
 | Báo cáo phân phối | gói Mac chỉ ký ad-hoc, không ký Developer ID, chưa công chứng; `spctl` từ chối app. Linux chỉ `.deb`, chỉ X11/XWayland | verified |
 
 ## 2. Sự cố tìm thấy khi kiểm và đã sửa
@@ -30,7 +30,7 @@ Máy Linux: Ubuntu 22.04.5, GNOME trên Xorg, NVIDIA RTX A5000, WebKitGTK 2.50.4
   - Tên thư mục dài che mất số thứ tự và chữ "cần duyệt"/"xong"; giờ chỉ cắt phần tên.
 - **CPU khi rảnh 51–53% một lõi trên Linux** (đo trên `rc.2`). Nguyên nhân có thể: vòng lặp CSS vô hạn trên cửa sổ trong suốt của WebKitGTK. Bản sửa: vòng lặp vẽ theo bước; tư thế nghỉ (idle, sleeping, unknown, disconnected) chạy 2 chu kỳ rồi đứng yên. Sau sửa: 0,47 / 0,38 / 0,18% (3 lượt, pack thử).
 
-- **RAM sau khi trình G4 lần đầu** (06/12/2026, theo yêu cầu chủ dự án): app chỉ giữ hai ảnh pose đã giải mã và không giải mã sẵn các pose chính; trên Linux tắt dmabuf và JIT của WebKit. PSS của Rose rảnh giảm từ ~160 MB xuống ~138 MB; CPU vẫn đạt. Gói thử `0.2.0-rc.4` (chỉ có phần giữ hai ảnh) được chủ dự án cài trên Mac: đổi pose mượt, không chớp trống (`reported`).
+- **RAM sau khi trình G4 lần đầu** (06/12/2026, theo yêu cầu chủ dự án): bộ nhớ đệm pose của overlay giữ tối đa hai mục và không giải mã sẵn các pose chính; trên Linux tắt dmabuf và JIT của WebKit. PSS của Rose rảnh giảm từ ~160 MB xuống ~138 MB; CPU vẫn đạt. Gói thử `0.2.0-rc.4` (chỉ có phần giữ hai ảnh) được chủ dự án cài trên Mac: đổi pose mượt, không chớp trống (`reported`).
 
 ## 3. Kiểm trên máy thật
 
@@ -39,7 +39,7 @@ Chi tiết theo nền tảng ở [ma trận tương thích](COMPATIBILITY.md). T
 - **Cài đè và nâng cấp:** cài P3 0.1.0, rồi cài gói 0.2.0 (`apt install` trên Linux, chép `U2AC.app` từ `.dmg` trên Mac), chạy `u2ac-setup install`; danh sách plugin của Claude Code và Codex đều báo 0.2.0.
 - **Gỡ:** sau `u2ac-setup uninstall` (Linux thêm `apt remove`), các tệp cấu hình Claude/Codex được so đều trùng bản sao lưu (Mac 2 tệp, Linux 4 tệp). Trên Mac, app được dừng trước khi gỡ; thoát từ khay chưa kiểm.
 - **Rollback:** gói cũ + `u2ac-setup install` của bản cũ. App P3 đọc được prefs do 0.2.0 ghi và nhận sự kiện thật (Mac: Codex; Linux: Claude).
-- **Trạng thái cuối theo yêu cầu chủ dự án:** cả hai máy giữ 0.2.0 (`rc.3`), app đang chạy.
+- **Trạng thái sau lượt kiểm 05/12:** cả hai máy giữ 0.2.0 (`rc.3`). Ngày 06/12 chủ dự án cài gói thử `rc.4` trên Mac.
 
 **Mục còn treo từ G2:**
 
@@ -62,7 +62,8 @@ Chi tiết theo nền tảng ở [ma trận tương thích](COMPATIBILITY.md). T
 
 - `v0.2.0-rc.1`: thử luồng phát hành, kiểm checksum, rồi xoá bản nháp và tag.
 - `v0.2.0-rc.2`: dùng cho phần cài, nâng cấp, gỡ, rollback; bản nháp còn trên GitHub.
-- `v0.2.0-rc.3`: có bản sửa CPU; bản nháp còn trên GitHub, đang cài trên cả hai máy. Các số đo và phần kiểm nhiều phiên dùng bản này. Từ `rc.3` tới bản cuối của nhánh chỉ đổi một tệp test Rust và tài liệu, nên mã sản phẩm trùng nhau. Một lần CI của tag `rc.2` lỗi do một test thời gian thực chập chờn trên macOS (có từ trước P4); chạy lại thì xanh.
+- `v0.2.0-rc.3`: có bản sửa CPU; bản nháp còn trên GitHub. Các số đo ngày 05/12 và phần kiểm nhiều phiên dùng bản này. Tới ngày 05/12, mã sản phẩm của nhánh trùng `rc.3`; bản giảm RAM ngày 06/12 đã đổi mã sản phẩm.
+- `v0.2.0-rc.4`: gói thử từ nhánh thử nghiệm (chỉ phần giữ hai ảnh pose), cài trên Mac để chủ dự án dùng thử và để kiểm cách ly IPC trên macOS; không phải bản cuối. Một lần CI của tag `rc.2` lỗi do một test thời gian thực chập chờn trên macOS (có từ trước P4); chạy lại thì xanh.
 - Sau khi G4 được duyệt: gộp vào `main`, đặt tag `v0.2.0` để tạo Release nháp, chủ dự án công bố; xoá các bản nháp rc.
 
 ## 6. Build lại từ clone sạch
@@ -81,4 +82,4 @@ Nhãn: verified (Linux). Chưa build lại từ clone sạch trên Mac; CI macOS
 
 ## 8. Đề nghị
 
-Đề nghị chủ dự án nghiệm thu G4 với các giới hạn ở mục 4, đặc biệt: **RAM theo chỉ tiêu PSS mới: Rose khi chờ duyệt trên Linux sát ngưỡng (2/3 lượt vượt)**, **độ trễ chưa kết luận**. Chủ dự án có thể chấp nhận, hoặc yêu cầu xử lý trước khi duyệt.
+Chủ dự án đã chấp nhận bản giảm RAM hiện tại, với Rose khi chờ duyệt trên Linux sát ngưỡng (2/3 lượt vượt 150 MB) (`reported`), và hoãn phần độ trễ và hiệu năng Mac. Việc duyệt G4 vẫn chờ chủ dự án.

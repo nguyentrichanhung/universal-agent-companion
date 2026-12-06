@@ -42,7 +42,7 @@ Script kiểm tra pack, cài vào thư mục dữ liệu user và chọn pack tr
 
 - Gói macOS chỉ ký ad-hoc, không ký Developer ID và chưa công chứng; Linux chỉ có `.deb`, chỉ hỗ trợ X11/XWayland.
 - Trên Linux (WebKitGTK), cửa sổ nhân vật trong suốt có thể để lại bóng ảnh cũ ([báo lỗi upstream](docs/upstream/webkitgtk-transparent-ghost.md)).
-- RAM trên Linux (PSS cả cây) khoảng 138 MB khi rảnh, và có thể vượt nhẹ 150 MB khi Rose đang chờ duyệt; nếu cộng RSS từng tiến trình thì khoảng 310–330 MiB do WebKitGTK ([đo hiệu năng](docs/validation/PERFORMANCE.md)).
+- RAM: chỉ tiêu ban đầu (cộng RSS từng tiến trình, < 150 MB) không đạt trên Linux, khoảng 310–330 MiB, phần lớn do WebKitGTK. Chủ dự án đổi sang PSS sau khi đo: Linux khoảng 138 MB khi rảnh; khi Rose đang chờ duyệt, vượt 150 MB ở 2/3 lượt đo ([đo hiệu năng](docs/validation/PERFORMANCE.md)).
 - Dòng "cần duyệt" có thể còn sau khi bạn từ chối, tới khi phiên làm tiếp hoặc quá hạn 10 phút; không có chế độ nhiều nhân vật hay chọn phiên.
 - Nhập gói qua menu "Nhân vật" trên khay (chọn thư mục); chưa nhập `.zip`, kéo thả hay xoá gói trong app. Hook fail-open.
 - Spaces, fullscreen và đổi màn hình chưa kiểm. Xem [ma trận tương thích](docs/validation/COMPATIBILITY.md).
