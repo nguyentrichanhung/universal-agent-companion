@@ -245,3 +245,28 @@ fn installer_reports_unreadable_source_asset_without_leaking_its_path() {
         "{stderr}"
     );
 }
+
+#[test]
+fn old_cli_that_drops_pose_images_is_rejected_before_prefs() {
+    let (d, src) = setup();
+    fs::remove_file(d.join("bin/u2ac-pack")).unwrap();
+    // Mimics the v0.2.0 CLI: copies the manifest and state images only.
+    script(
+        &d.join("bin/u2ac-pack"),
+        r#"mkdir -p "$3/rose-chibi" && cp "$2/manifest.json" "$3/rose-chibi/" && python3 -c "
+import json,os,shutil,sys
+s,t=sys.argv[1:]
+for e in json.load(open(s+'/manifest.json'))['states'].values():
+    os.makedirs(os.path.dirname(t+'/'+e['asset']),exist_ok=True); shutil.copy(s+'/'+e['asset'],t+'/'+e['asset'])
+" "$2" "$3/rose-chibi""#,
+    );
+    let output = command(&d, &src).output().unwrap();
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("u2ac-pack"),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(!d.join("config/io.u2ac.companion/prefs.json").exists());
+    fs::remove_dir_all(d).unwrap();
+}

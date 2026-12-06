@@ -111,14 +111,21 @@ async function init() {
   });
   await listen<string>('u2ac://pose-menu', ({ payload }) => { director.menu(payload, Date.now()); render(); });
   update(await invoke<UiSnapshot>('get_snapshot'));
-  // Idle activities and reaction timeouts advance on this tick; render() no-ops when the pose is unchanged.
-  setInterval(() => { if (!document.hidden) render(); }, 1000);
+  tick(!document.hidden);
   render();
+}
+
+// Idle activities and reaction timeouts advance on this tick; render() no-ops when the pose is unchanged.
+let ticker: ReturnType<typeof setInterval> | undefined;
+function tick(on: boolean) {
+  clearInterval(ticker);
+  ticker = on ? setInterval(render, 1000) : undefined;
 }
 
 // Invalidate pending swaps and stop all CSS animations while the WebView is hidden.
 document.addEventListener('visibilitychange', () => {
   document.documentElement.classList.toggle('hidden-window', document.hidden);
+  tick(!document.hidden);
   render();
 });
 document.documentElement.classList.toggle('hidden-window', document.hidden);
@@ -138,11 +145,11 @@ document.addEventListener('pointermove', (event) => {
     press = undefined;
     dragged = true;
     setDragging(true);
-    void invoke('start_drag').catch(() => {});
+    void invoke('start_drag').catch(() => setDragging(false));
   }
 });
 document.addEventListener('pointerup', () => { press = undefined; setDragging(false); });
-document.addEventListener('pointercancel', () => { press = undefined; });
+document.addEventListener('pointercancel', () => { press = undefined; setDragging(false); });
 document.addEventListener('click', (event) => {
   if (dragged) return;
   void invoke('report_click').catch(() => {});

@@ -170,3 +170,11 @@ describe('PoseDirector', () => {
     expect(zoneAt(zones, 1.2, 0.2)).toBeUndefined();
   });
 });
+
+describe('PoseDirector restful variants', () => {
+  it('restful_state_falls_back_to_variant', () => {
+    const d = director(view({ variants: { greet: ['a'] } }), 'idle', () => 0.99);
+    d.setSnapshot(snap('greet'), T0);
+    expect(d.pick(at(10), false)!.asset).toBe('a.png');
+  });
+});

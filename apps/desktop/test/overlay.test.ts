@@ -175,13 +175,14 @@ async function setupInteractive() {
   });
   const interactive = {
     ...view,
-    poses: { r: { asset_url: 'r.png', animation: 'react-soft' }, m: { asset_url: 'm.png', animation: 'react-soft' } },
-    interactions: { ...view.interactions, zones: [{ id: 'head', x0: 0, y0: 0, x1: 1, y1: 0.5, poses: ['r'] }], menu: [{ id: 'feed', label: 'Cho ăn', poses: ['m'] }] },
+    poses: { r: { asset_url: 'r.png', animation: 'react-soft' }, m: { asset_url: 'm.png', animation: 'react-soft' }, d: { asset_url: 'd.png', animation: 'react-soft' } },
+    interactions: { ...view.interactions, drag: 'd', zones: [{ id: 'head', x0: 0, y0: 0, x1: 1, y1: 0.5, poses: ['r'] }], menu: [{ id: 'feed', label: 'Cho ăn', poses: ['m'] }] },
   };
   vi.mocked(invoke).mockImplementation(async (cmd) => {
     if (cmd === 'get_prefs') return { reduced_motion: false };
     if (cmd === 'get_snapshot') return snapshot;
     if (cmd === 'get_pack_view') return interactive;
+    if (cmd === 'start_drag') throw new Error('no drag');
     return undefined;
   });
   await import('../src/overlay');
@@ -209,4 +210,31 @@ it('contextmenu_invokes_show_pose_menu_and_menu_event_reacts', async () => {
     menuHandlers.forEach((handler) => handler({ payload: 'feed' }));
     await vi.waitFor(() => expect(shown()).toEqual(['m.png']));
   } finally { vi.unstubAllGlobals(); }
+});
+
+it('failed_drag_returns_to_state_pose', async () => {
+  try {
+    const { handlers, shown } = await setupInteractive();
+    handlers.pointerdown({ button: 0, clientX: 100, clientY: 100 });
+    handlers.pointermove({ buttons: 1, clientX: 120, clientY: 120 });
+    await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith('start_drag'));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(shown()).toEqual([view.states.idle.asset_url]);
+  } finally { vi.unstubAllGlobals(); }
+});
+
+it('hidden_window_stops_the_tick', async () => {
+  const set = vi.spyOn(globalThis, 'setInterval');
+  const clear = vi.spyOn(globalThis, 'clearInterval');
+  try {
+    const { handlers } = await setupInteractive();
+    const started = set.mock.calls.filter(([, ms]) => ms === 1000).length;
+    expect(started).toBe(1);
+    (document as unknown as { hidden: boolean }).hidden = true;
+    handlers.visibilitychange({});
+    expect(clear).toHaveBeenCalled();
+    (document as unknown as { hidden: boolean }).hidden = false;
+    handlers.visibilitychange({});
+    expect(set.mock.calls.filter(([, ms]) => ms === 1000).length).toBe(2);
+  } finally { set.mockRestore(); clear.mockRestore(); vi.unstubAllGlobals(); }
 });

@@ -56,6 +56,17 @@ if command -v u2ac-pack >/dev/null 2>&1; then
 else
   cargo run -q --locked --offline --manifest-path "$root/Cargo.toml" -p u2ac-character-pack --bin u2ac-pack -- install "$tmp" "$data/characters"
 fi
+python3 - "$tmp/manifest.json" "$data/characters/rose-chibi" <<'PY'
+import json, os, sys
+# An older u2ac-pack (v0.2.0) copies state images only; stop before selecting a broken pack.
+manifest, target = sys.argv[1:]
+with open(manifest, encoding='utf-8') as f:
+    data = json.load(f)
+missing = [e['asset'] for e in [*data['states'].values(), *data.get('poses', {}).values()]
+           if not os.path.isfile(os.path.join(target, e['asset']))]
+if missing:
+    sys.exit(f'u2ac-pack đang dùng quá cũ: gói cài thiếu {len(missing)} ảnh. Build u2ac-pack từ mã nguồn này rồi chạy lại.')
+PY
 python3 - "$config/prefs.json" <<'PY'
 import fcntl, json, os, sys, tempfile
 path = sys.argv[1]

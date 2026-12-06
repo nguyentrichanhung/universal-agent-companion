@@ -91,8 +91,8 @@ export class PoseDirector {
     if (this.dragging && i.drag) return as(i.drag, 'drag') ?? plain;
     if (this.reaction && t < this.reaction.until) return as(this.reaction.pose, 'reaction') ?? plain;
     this.reaction = undefined;
-    if (restful.has(base.state)) return this.rest(now, as) ?? plain;
-    return (base.state === snap.state ? as(this.variant, 'variant') : undefined) ?? plain;
+    const variant = (base.state === snap.state ? as(this.variant, 'variant') : undefined) ?? plain;
+    return (restful.has(base.state) ? this.rest(now, as) : undefined) ?? variant;
   }
 
   private rest(now: Date, as: (pose: string | undefined, reason: Pose['reason']) => Pose | undefined): Pose | undefined {
