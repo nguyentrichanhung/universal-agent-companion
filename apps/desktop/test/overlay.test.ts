@@ -125,12 +125,13 @@ it('applies reduced motion to the new pack', async () => {
   } finally { vi.unstubAllGlobals(); }
 });
 
-it('preloads a shared core asset again after switching packs', async () => {
+it('does not preload core assets when switching to a pack that shares the shown pose', async () => {
   try {
     const { switchToNew, idlePreloads } = await setupSwitch(false);
     expect(idlePreloads()).toBe(1);
     switchToNew(true);
-    await vi.waitFor(() => expect(idlePreloads()).toBe(2));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(idlePreloads()).toBe(1);
   } finally { vi.unstubAllGlobals(); }
 });
 
