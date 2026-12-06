@@ -42,6 +42,19 @@ On the environment above, earlier squares remain visible and accumulate in all t
 | Environment flags: `WEBKIT_DISABLE_COMPOSITING_MODE`, `WEBKIT_FORCE_COMPOSITING_MODE`, `WEBKIT_DISABLE_DMABUF_RENDERER`, `WEBKIT_SKIA_ENABLE_CPU_RENDERING`, `LIBGL_ALWAYS_SOFTWARE` | Flags were present in both the application process and WebKitWebProcess (**verified**); ghosting persisted (**observed**). |
 | Control: plain GTK window drawing with cairo in the same session | No ghosting (**observed**). This points toward WebKitGTK but does **not** rule out an interaction with the NVIDIA driver or compositor. |
 
+## Further experiments (2026-12-07)
+
+Run with a cleaner harness that waits for the window and captures by window ID (`import -window <id>`):
+
+| Experiment | Result |
+| --- | --- |
+| Disable the `PropagateDamagingInformation`, `UnifyDamagedRegions` and `AcceleratedCompositing` features with `webkit_settings_set_feature_enabled`, read back as disabled | Ghosting persists (**observed**) |
+| `canvas` and `single` modes | Ghosting persists (**observed**) |
+| Toplevel `draw` handler painting transparent with `CAIRO_OPERATOR_SOURCE`, with and without `queue_draw` every 100 ms | Ghosting persists (**observed**) |
+| Capture by window ID instead of a root-window crop | The stale squares are in the window's own content, not only in the composited screen (**observed**) |
+
+Application workaround: U2AC draws an opaque rounded backdrop behind the character on Linux. Nothing is left to show through, so no ghost is visible.
+
 ## Not tested
 
 Wayland, Intel or AMD GPUs, and other WebKitGTK versions were not tested. Hiding and showing the entire application window around a content change, and using an optional opaque application window, were not tested as mitigations for this report.

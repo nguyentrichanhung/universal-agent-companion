@@ -7,7 +7,7 @@ Ngày: 05/12/2026. Bản kiểm: `0.2.0-rc.2` (cài, nâng cấp, gỡ, rollback
 | Nền tảng | Gói | Trạng thái | Ghi chú |
 |---|---|---|---|
 | macOS 15.7.7, Apple M1 | `.dmg` aarch64, ký ad-hoc (không ký Developer ID, không công chứng) | hỗ trợ | Gatekeeper từ chối app (`spctl`: rejected); cách mở ở [INSTALL](../INSTALL.md) |
-| Ubuntu 22.04.5, GNOME trên Xorg, x86_64 | `.deb` amd64 | hỗ trợ | Cửa sổ trong suốt có thể để lại bóng ảnh cũ (WebKitGTK 2.50.4, NVIDIA): [báo lỗi](../upstream/webkitgtk-transparent-ghost.md) |
+| Ubuntu 22.04.5, GNOME trên Xorg, x86_64 | `.deb` amd64 | hỗ trợ | Nền trong suốt để lại bóng ảnh cũ (WebKitGTK 2.50.4, NVIDIA): [báo lỗi](../upstream/webkitgtk-transparent-ghost.md). Cách tránh: trên Linux, overlay có tấm nền đặc bo góc; đã kiểm 07/12 qua bấm, menu và kéo, không còn bóng |
 | Linux Wayland gốc | — | không hỗ trợ | App không tự đặt được vị trí cửa sổ; dùng X11 hoặc XWayland. Chưa kiểm |
 | macOS Intel, Linux arm64, Windows | — | không có gói | |
 
