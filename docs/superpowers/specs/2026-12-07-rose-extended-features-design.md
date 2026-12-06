@@ -150,7 +150,7 @@ Bốn chức năng của bản gốc trái với luật hiện tại của U2AC:
 - Chạy lại được và bỏ qua câu không đổi, dựa trên hash nội dung câu.
 - Ghi chú: OmniVoice đã bị gỡ khỏi nhánh phát hành của Tube2Pod. Người làm phải tìm lại cài đặt OmniVoice đang chạy được trên máy chủ dự án, hoặc báo chủ dự án nếu không còn.
 - **Cổng duyệt giọng:** trước khi sinh toàn bộ, gửi chủ dự án 10 câu mẫu, với 2–3 giọng nếu OmniVoice có. Chủ dự án chọn giọng rồi mới sinh hết.
-- File âm thanh đi theo pack, nên cùng quy tắc Git với file thoại (Nhóm 2 §5.8).
+- File âm thanh nằm trong Git cạnh file thoại, tại `characters/rose-chibi/voice/` (chủ dự án quyết định, cùng quy tắc với Nhóm 2 §5.8). Tổng khoảng 19 MB. Theo dõi bằng Git thường, vì mỗi file chỉ vài chục KB và hiếm khi đổi. Chỉ sinh lại file nào có câu đã đổi, để lịch sử Git không phình ra.
 
 ## 6. Kiểm chứng
 

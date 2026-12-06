@@ -179,9 +179,10 @@ Giữa hai lời chăm sóc phải cách tối thiểu **15 phút**. Không chă
   - mọi câu qua validate;
   - không có hai câu trùng nhau;
   - mọi câu có "em" hoặc chủ ngữ ẩn hợp lý; danh sách từ cấm (tục, chính trị) không xuất hiện.
-- File thoại nằm cạnh ảnh của pack: không vào Git, và được cài bằng `tools/install-rose-chibi.sh`. Repo chỉ chứa một file thoại mẫu nhỏ cho `test-pack`, khoảng 1 câu cho mỗi khóa, để test.
-
-  > **Chủ dự án cần xác nhận:** kho thoại của Rose do agent viết, không phải ảnh riêng của người dùng. Bạn muốn đưa file thoại vào Git (thư mục `characters/rose-chibi/`), hay giữ ngoài Git như ảnh?
+- **File thoại của Rose nằm trong Git** tại `characters/rose-chibi/dialogue.vi.json` (chủ dự án quyết định). Ảnh vẫn ngoài Git.
+- `tools/install-rose-chibi.sh` ghép hai nguồn khi cài: ảnh từ thư mục ảnh riêng, file thoại từ repo. Sau đó kiểm cả pack như hiện nay.
+- `test-pack` có một file thoại mẫu nhỏ, khoảng 1 câu cho mỗi khóa, để test.
+- Script kiểm nội dung (ở trên) chạy trong CI.
 
 ## 6. Kiểm chứng
 
