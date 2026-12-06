@@ -53,7 +53,7 @@ Chi tiết theo nền tảng ở [ma trận tương thích](COMPATIBILITY.md). T
 
 - **RAM:** theo phương pháp ban đầu (RSS cộng dồn) Linux **không đạt** (323,6–334,6 MiB); riêng một cửa sổ WebKitGTK trống đã khoảng 306 MB. Chủ dự án đổi chỉ tiêu sang PSS sau khi đo và chọn cắt giảm. Sau bản giảm RAM: Rose rảnh 138–139 MB đạt; **Rose đang chờ duyệt 145,8–151,5 MB, 2/3 lượt vượt**; pack thử đạt. Mac: footprint 77 MB, một lần chụp trên gói thử. PSS phụ thuộc kích thước ảnh của pack; chưa có giới hạn ngân sách ảnh.
 - **Độ trễ sự kiện → khung hình (Linux) chưa kết luận:** theo phương pháp đo, 96/100 lần bỏ sót, p95 = +∞. Lý do có thể là bóng ma WebKitGTK làm khung không khớp ảnh tham chiếu. Một phép tính bổ sung (khung đầu tiên đổi > 10%) cho p95 33 ms nhưng không chứng minh đúng pose đích. Script đo chưa được review độc lập.
-- **Hiệu năng Mac chưa kết luận:** các tiến trình WebKit của macOS không thuộc cây tiến trình của app nên script đo bỏ sót; lúc đo có thể máy đang khoá.
+- **Hiệu năng Mac:** CPU và độ trễ chưa đo đủ (script đo cây tiến trình bỏ sót các tiến trình WebKit của macOS); RAM chỉ có một lần chụp `footprint` (77 MB, gói thử). Chủ dự án quyết định hoãn phần còn lại.
 - **Mạng:** không có mã gọi mạng. Một lần chụp `ss` trên Linux không thấy kết nối TCP/UDP nào của các tiến trình trong cây app; chưa theo dõi liên tục.
 - **Bóng ma ảnh cũ trên Linux:** vẫn còn; báo lỗi đã soạn ở [docs/upstream](../upstream/webkitgtk-transparent-ghost.md), chủ dự án gửi lên WebKit Bugzilla.
 - **untested:** nội dung dòng tin trên Mac (chụp màn hình qua SSH chỉ ra hình nền); prompt Claude thật trên Mac; cài trên hồ sơ sạch; thoát app từ khay trên Linux; Spaces, fullscreen, Retina, đổi màn hình; Wayland; Gatekeeper với bản tải bằng trình duyệt; đổi pack cache nóng.
