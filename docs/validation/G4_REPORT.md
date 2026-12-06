@@ -17,7 +17,7 @@ Máy Linux: Ubuntu 22.04.5, GNOME trên Xorg, NVIDIA RTX A5000, WebKitGTK 2.50.4
 | Đồng thời và phục hồi | 12 phiên tổng hợp; listener mất socket rồi dựng lại vẫn giữ các dòng tin đã biết; trạng thái mất kết nối không bị xem thử hay kịch bản mẫu che | verified (test) |
 | Cài đè P3, nâng cấp, gỡ, rollback | cả hai máy, xem mục 3 và [ma trận tương thích](COMPATIBILITY.md). Cài trên hồ sơ sạch chưa kiểm | verified |
 | Hướng dẫn tái lập | [INSTALL](../INSTALL.md) (cài, nâng cấp, gỡ, quay về bản trước); README (build từ mã nguồn). Build lại từ clone sạch trên Linux theo README: app build đạt; sau khi sửa một test phụ thuộc môi trường, toàn bộ test Rust đạt (mục 6) | verified (Linux) |
-| Hiệu năng (Plan §10) | CPU idle và CPU animation **đạt** trên Linux sau bản sửa; RAM **không đạt**; độ trễ và Mac **chưa kết luận**. Chi tiết ở [PERFORMANCE](PERFORMANCE.md) và mục 4 | verified |
+| Hiệu năng (Plan §10) | CPU idle và CPU animation **đạt** trên Linux sau bản sửa. RAM theo phương pháp ban đầu (RSS cộng dồn) **không đạt**; chủ dự án đổi chỉ tiêu sang PSS sau khi đo: Rose rảnh **đạt** (138–139 MB), Rose đang chờ duyệt **sát ngưỡng** (146–152 MB, 2/3 lượt vượt); Mac 77 MB (một lần chụp). Độ trễ **chưa kết luận**. Chi tiết ở [PERFORMANCE](PERFORMANCE.md) và mục 4 | verified |
 | Bảo mật | [Rà bảo mật](SECURITY_REVIEW.md): không phát hiện lỗi nghiêm trọng/cao. Mục cao trước đó còn mở (cách ly IPC giữa các user) đã kiểm trên Linux và macOS, có đối chứng: kết nối từ user khác (root; trên Linux thêm `nobody` có quyền vượt phân quyền tệp) bị app bỏ qua; hook không gửi tới socket do `nobody` sở hữu. Có test end-to-end: nhãn phiên độc hại đi qua hook thật không lọt vào stdout/stderr của app | verified (Linux, phần đã kiểm) |
 | Báo cáo phân phối | gói Mac chỉ ký ad-hoc, không ký Developer ID, chưa công chứng; `spctl` từ chối app. Linux chỉ `.deb`, chỉ X11/XWayland | verified |
 
@@ -29,6 +29,8 @@ Máy Linux: Ubuntu 22.04.5, GNOME trên Xorg, NVIDIA RTX A5000, WebKitGTK 2.50.4
   - Xem thử hoặc kịch bản mẫu che mất trạng thái mất kết nối.
   - Tên thư mục dài che mất số thứ tự và chữ "cần duyệt"/"xong"; giờ chỉ cắt phần tên.
 - **CPU khi rảnh 51–53% một lõi trên Linux** (đo trên `rc.2`). Nguyên nhân có thể: vòng lặp CSS vô hạn trên cửa sổ trong suốt của WebKitGTK. Bản sửa: vòng lặp vẽ theo bước; tư thế nghỉ (idle, sleeping, unknown, disconnected) chạy 2 chu kỳ rồi đứng yên. Sau sửa: 0,47 / 0,38 / 0,18% (3 lượt, pack thử).
+
+- **RAM sau khi trình G4 lần đầu** (06/12/2026, theo yêu cầu chủ dự án): app chỉ giữ hai ảnh pose đã giải mã và không giải mã sẵn các pose chính; trên Linux tắt dmabuf và JIT của WebKit. PSS của Rose rảnh giảm từ ~160 MB xuống ~138 MB; CPU vẫn đạt. Gói thử `0.2.0-rc.4` (chỉ có phần giữ hai ảnh) được chủ dự án cài trên Mac: đổi pose mượt, không chớp trống (`reported`).
 
 ## 3. Kiểm trên máy thật
 
@@ -49,7 +51,7 @@ Chi tiết theo nền tảng ở [ma trận tương thích](COMPATIBILITY.md). T
 
 ## 4. Không đạt, chưa kết luận, chưa kiểm
 
-- **RAM trên Linux không đạt:** RSS cộng dồn 323,6–334,6 MiB, mục tiêu < 150 MB. Chưa có cách giảm trong P4.
+- **RAM:** theo phương pháp ban đầu (RSS cộng dồn) Linux **không đạt** (323,6–334,6 MiB); riêng một cửa sổ WebKitGTK trống đã khoảng 306 MB. Chủ dự án đổi chỉ tiêu sang PSS sau khi đo và chọn cắt giảm. Sau bản giảm RAM: Rose rảnh 138–139 MB đạt; **Rose đang chờ duyệt 145,8–151,5 MB, 2/3 lượt vượt**; pack thử đạt. Mac: footprint 77 MB, một lần chụp trên gói thử. PSS phụ thuộc kích thước ảnh của pack; chưa có giới hạn ngân sách ảnh.
 - **Độ trễ sự kiện → khung hình (Linux) chưa kết luận:** theo phương pháp đo, 96/100 lần bỏ sót, p95 = +∞. Lý do có thể là bóng ma WebKitGTK làm khung không khớp ảnh tham chiếu. Một phép tính bổ sung (khung đầu tiên đổi > 10%) cho p95 33 ms nhưng không chứng minh đúng pose đích. Script đo chưa được review độc lập.
 - **Hiệu năng Mac chưa kết luận:** các tiến trình WebKit của macOS không thuộc cây tiến trình của app nên script đo bỏ sót; lúc đo có thể máy đang khoá.
 - **Mạng:** không có mã gọi mạng. Một lần chụp `ss` trên Linux không thấy kết nối TCP/UDP nào của các tiến trình trong cây app; chưa theo dõi liên tục.
@@ -79,4 +81,4 @@ Nhãn: verified (Linux). Chưa build lại từ clone sạch trên Mac; CI macOS
 
 ## 8. Đề nghị
 
-Đề nghị chủ dự án nghiệm thu G4 với các giới hạn ở mục 4, đặc biệt: **RAM không đạt**, **độ trễ chưa kết luận**, **RAM theo chỉ tiêu mới chỉ đạt sát ngưỡng (đang làm)**. Chủ dự án có thể chấp nhận, hoặc yêu cầu xử lý trước khi duyệt.
+Đề nghị chủ dự án nghiệm thu G4 với các giới hạn ở mục 4, đặc biệt: **RAM theo chỉ tiêu PSS mới: Rose khi chờ duyệt trên Linux sát ngưỡng (2/3 lượt vượt)**, **độ trễ chưa kết luận**. Chủ dự án có thể chấp nhận, hoặc yêu cầu xử lý trước khi duyệt.
