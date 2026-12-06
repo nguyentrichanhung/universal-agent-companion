@@ -51,6 +51,8 @@ struct Shell {
     clicks: AtomicU64,
 }
 
+// One or two live values at a time; boxing the view would only add indirection.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Serialize)]
 #[serde(untagged)]
 enum PackOutput {
@@ -324,6 +326,51 @@ fn start_drag(window: WebviewWindow) -> Result<(), &'static str> {
     let result = window.start_dragging();
     eprintln!("DRAG result={}", if result.is_ok() { "ok" } else { "err" });
     result.map_err(|_| "Không kéo được cửa sổ")
+}
+
+const POSE_MENU_PREFIX: &str = "pose-menu:";
+
+#[tauri::command]
+fn show_pose_menu(
+    window: WebviewWindow,
+    shell: tauri::State<'_, Shell>,
+) -> Result<(), &'static str> {
+    require_window(&window, "main")?;
+    let items = match &*shell.pack.lock().unwrap() {
+        PackOutput::Loaded { view, .. } => view.interactions.menu.clone(),
+        PackOutput::Missing { .. } => vec![],
+    };
+    if items.is_empty() {
+        return Ok(());
+    }
+    let fail = |_| "Không mở được menu nhân vật";
+    let menu = Menu::new(window.app_handle()).map_err(fail)?;
+    for item in items {
+        let entry = MenuItem::with_id(
+            window.app_handle(),
+            format!("{POSE_MENU_PREFIX}{}", item.id),
+            item.label,
+            true,
+            None::<&str>,
+        )
+        .map_err(fail)?;
+        menu.append(&entry).map_err(fail)?;
+    }
+    let result = window.popup_menu(&menu);
+    eprintln!(
+        "POSE_MENU result={}",
+        if result.is_ok() { "ok" } else { "err" }
+    );
+    result.map_err(fail)
+}
+
+fn pose_menu_event(app: &AppHandle, id: &str) -> bool {
+    let Some(item) = id.strip_prefix(POSE_MENU_PREFIX) else {
+        return false;
+    };
+    eprintln!("POSE_MENU pick={item}");
+    let _ = app.emit_to("main", "u2ac://pose-menu", item.to_string());
+    true
 }
 
 #[tauri::command]
@@ -951,8 +998,12 @@ fn main() -> tauri::Result<()> {
             play_demo,
             set_reduced_motion,
             start_drag,
-            report_click
+            report_click,
+            show_pose_menu
         ])
+        .on_menu_event(|app, event| {
+            pose_menu_event(app, event.id().as_ref());
+        })
         .on_window_event(|window, event| {
             if window.label() == "main" {
                 match event {

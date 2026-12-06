@@ -98,9 +98,9 @@ fn valid_date(date: &str) -> bool {
     let (Some(month), Some(day)) = (num(month), num(day)) else {
         return false;
     };
-    let leap = year.map_or(true, |y| {
-        let y: u32 = y.parse().unwrap();
-        y % 4 == 0 && (y % 100 != 0 || y % 400 == 0)
+    let leap = year.is_none_or(|y| {
+        let y: u32 = y.parse().unwrap_or(1);
+        y.is_multiple_of(4) && (!y.is_multiple_of(100) || y.is_multiple_of(400))
     });
     let days = [
         31,

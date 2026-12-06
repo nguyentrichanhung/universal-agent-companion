@@ -142,3 +142,71 @@ it('settles the looping idle pose', async () => {
     expect(idle?.className).toBe(`anim-${view.states.idle.animation} anim-settle`);
   } finally { vi.unstubAllGlobals(); }
 });
+
+async function setupInteractive() {
+  vi.resetModules();
+  vi.mocked(invoke).mockReset();
+  class ImageStub {
+    src = '';
+    hidden = true;
+    className = '';
+    getAttribute() { return this.src; }
+    async decode() {}
+  }
+  const layers = [new ImageStub(), new ImageStub()];
+  const handlers: Record<string, (event: Record<string, unknown>) => void> = {};
+  vi.stubGlobal('Image', ImageStub);
+  vi.stubGlobal('innerWidth', 320);
+  vi.stubGlobal('innerHeight', 320);
+  vi.stubGlobal('document', {
+    querySelectorAll: () => layers,
+    querySelector: (id: string) => id === '#badge' ? { hidden: true, dataset: {}, setAttribute() {} } : {},
+    addEventListener(name: string, handler: (event: Record<string, unknown>) => void) { handlers[name] = handler; },
+    documentElement: { classList: { toggle() {} } },
+  });
+  const snapshot: UiSnapshot = {
+    schema_version: '1.0', state: 'idle', seq: 1, active_sessions: 0, pending_approvals: 0,
+    connection: 'listening', source: 'live', transient_until_ms: null,
+  };
+  const menuHandlers: ((event: { payload: string }) => void)[] = [];
+  vi.mocked(listen).mockImplementation(async (name, handler) => {
+    if (name === 'u2ac://pose-menu') menuHandlers.push(handler as (event: { payload: string }) => void);
+    return () => {};
+  });
+  const interactive = {
+    ...view,
+    poses: { r: { asset_url: 'r.png', animation: 'react-soft' }, m: { asset_url: 'm.png', animation: 'react-soft' } },
+    interactions: { ...view.interactions, zones: [{ id: 'head', x0: 0, y0: 0, x1: 1, y1: 0.5, poses: ['r'] }], menu: [{ id: 'feed', label: 'Cho ăn', poses: ['m'] }] },
+  };
+  vi.mocked(invoke).mockImplementation(async (cmd) => {
+    if (cmd === 'get_prefs') return { reduced_motion: false };
+    if (cmd === 'get_snapshot') return snapshot;
+    if (cmd === 'get_pack_view') return interactive;
+    return undefined;
+  });
+  await import('../src/overlay');
+  await vi.waitFor(() => expect(layers.some((layer) => !layer.hidden && layer.src === view.states.idle.asset_url)).toBe(true));
+  const shown = () => layers.filter((layer) => !layer.hidden).map((layer) => layer.src);
+  return { handlers, menuHandlers, shown };
+}
+
+it('click_on_head_shows_zone_pose', async () => {
+  try {
+    const { handlers, shown } = await setupInteractive();
+    handlers.click({ clientX: 160, clientY: 40, button: 0 });
+    await vi.waitFor(() => expect(shown()).toEqual(['r.png']));
+    expect(invoke).toHaveBeenCalledWith('report_click');
+  } finally { vi.unstubAllGlobals(); }
+});
+
+it('contextmenu_invokes_show_pose_menu_and_menu_event_reacts', async () => {
+  try {
+    const { handlers, menuHandlers, shown } = await setupInteractive();
+    const event = { preventDefault: vi.fn() };
+    handlers.contextmenu(event);
+    expect(event.preventDefault).toHaveBeenCalled();
+    expect(invoke).toHaveBeenCalledWith('show_pose_menu');
+    menuHandlers.forEach((handler) => handler({ payload: 'feed' }));
+    await vi.waitFor(() => expect(shown()).toEqual(['m.png']));
+  } finally { vi.unstubAllGlobals(); }
+});
