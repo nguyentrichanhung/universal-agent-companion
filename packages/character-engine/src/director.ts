@@ -1,0 +1,151 @@
+import { resolvePose } from './resolve';
+import type { PackView, PresentationState, UiSnapshot, Zone } from './types';
+
+export type Pose = ReturnType<typeof resolvePose> & {
+  reason: 'state' | 'variant' | 'drag' | 'reaction' | 'idle' | 'night' | 'calendar';
+};
+
+const REACTION_MS = 2600;
+const BURST_CLICKS = 3;
+const BURST_WINDOW_MS = 1200;
+const IDLE_AFTER_MS = 60_000;
+const IDLE_SHOW_MS = 8000;
+const IDLE_GAP_MIN_MS = 45_000;
+const IDLE_GAP_SPAN_MS = 45_000;
+const restful: ReadonlySet<PresentationState> = new Set(['idle', 'sleeping', 'greet']);
+const attention: ReadonlySet<PresentationState> = new Set(['waiting', 'error', 'disconnected']);
+
+export function zoneAt(zones: Zone[], nx: number, ny: number): Zone | undefined {
+  return zones.find((z) => nx >= z.x0 && nx <= z.x1 && ny >= z.y0 && ny <= z.y1);
+}
+
+const pad = (n: number) => String(n).padStart(2, '0');
+
+/** Chooses which pose to show from the live snapshot plus local interactions; never changes agent state. */
+export class PoseDirector {
+  private view?: PackView;
+  private snap?: UiSnapshot;
+  private variant: string | null = null;
+  private reaction?: { pose: string; until: number };
+  private clicks: number[] = [];
+  private dragging = false;
+  private nextIdleAt = 0;
+  private idleShow?: { pose: string; until: number };
+  // Stable choice for a calendar day / night so the pose does not flicker each tick.
+  private sticky?: { key: string; pose: string };
+
+  constructor(private readonly rng: () => number = Math.random) {}
+
+  setView(view: PackView | undefined): void {
+    this.view = view;
+    this.reaction = undefined;
+    this.idleShow = undefined;
+    this.sticky = undefined;
+    this.clicks = [];
+    if (this.snap) this.enter(this.snap.state, this.nextIdleAt - IDLE_AFTER_MS);
+  }
+
+  setSnapshot(snap: UiSnapshot, now: number): void {
+    const previous = this.snap?.state;
+    this.snap = snap;
+    if (previous !== snap.state) this.enter(snap.state, now, previous);
+  }
+
+  click(nx: number, ny: number, now: number): void {
+    const i = this.view?.interactions;
+    if (!i || !this.snap) return;
+    this.restartIdle(now);
+    this.clicks = [...this.clicks.filter((t) => now - t < BURST_WINDOW_MS), now];
+    if (this.clicks.length >= BURST_CLICKS && i.burst.length) {
+      this.clicks = [];
+      return this.react(i.burst, now);
+    }
+    if (!restful.has(this.snap.state)) return this.react(i.busy_click, now);
+    this.react(zoneAt(i.zones, nx, ny)?.poses ?? [], now);
+  }
+
+  menu(id: string, now: number): void {
+    const item = this.view?.interactions.menu.find((m) => m.id === id);
+    if (!item) return;
+    this.restartIdle(now);
+    this.react(item.poses, now);
+  }
+
+  setDragging(on: boolean): void {
+    this.dragging = on;
+  }
+
+  pick(now: Date, reducedMotion: boolean): Pose | undefined {
+    const { view, snap } = this;
+    if (!view || !snap) return undefined;
+    const base = resolvePose(snap, view, { reducedMotion });
+    const as = (pose: string | null | undefined, reason: Pose['reason']): Pose | undefined => {
+      const resolved = pose ? view.poses[pose] : undefined;
+      if (!resolved) return undefined;
+      return { ...base, asset: resolved.asset_url, animation: reducedMotion ? 'none' : resolved.animation, reason };
+    };
+    const plain: Pose = { ...base, reason: 'state' };
+    if (snap.source !== 'live' || attention.has(base.state)) return plain;
+    const t = now.getTime();
+    const i = view.interactions;
+    if (this.dragging && i.drag) return as(i.drag, 'drag') ?? plain;
+    if (this.reaction && t < this.reaction.until) return as(this.reaction.pose, 'reaction') ?? plain;
+    this.reaction = undefined;
+    if (restful.has(base.state)) return this.rest(now, as) ?? plain;
+    return (base.state === snap.state ? as(this.variant, 'variant') : undefined) ?? plain;
+  }
+
+  private rest(now: Date, as: (pose: string | undefined, reason: Pose['reason']) => Pose | undefined): Pose | undefined {
+    const i = this.view!.interactions;
+    const day = `${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+    const full = `${now.getFullYear()}-${day}`;
+    const holiday = i.calendar.filter((c) => c.date === day || c.date === full).flatMap((c) => c.poses);
+    if (holiday.length) return as(this.stick(`cal:${full}`, holiday), 'calendar');
+    const hour = now.getHours();
+    if (i.night.length && (hour >= 23 || hour < 6)) {
+      // Key by the evening's date so 23:30 and 05:59 share one choice.
+      const evening = new Date(now.getTime() - (hour < 6 ? 86_400_000 : 0));
+      return as(this.stick(`night:${evening.toDateString()}`, i.night), 'night');
+    }
+    const t = now.getTime();
+    if (this.idleShow && t < this.idleShow.until) return as(this.idleShow.pose, 'idle');
+    if (this.idleShow) {
+      this.nextIdleAt = this.idleShow.until + IDLE_GAP_MIN_MS + Math.floor(this.rng() * IDLE_GAP_SPAN_MS);
+      this.idleShow = undefined;
+    }
+    const month = now.getMonth() + 1;
+    const pool = i.idle.filter((e) => !e.months?.length || e.months.includes(month)).map((e) => e.pose);
+    if (t >= this.nextIdleAt && pool.length) {
+      this.idleShow = { pose: this.choose(pool)!, until: t + IDLE_SHOW_MS };
+      return as(this.idleShow.pose, 'idle');
+    }
+    return undefined;
+  }
+
+  private enter(state: PresentationState, now: number, previous?: PresentationState): void {
+    const variants = this.view?.interactions.variants[state] ?? [];
+    // Index 0 is the plain state image, so it stays in the rotation.
+    const index = Math.floor(this.rng() * (variants.length + 1));
+    this.variant = index === 0 ? null : variants[index - 1];
+    if (restful.has(state) && !(previous && restful.has(previous))) this.restartIdle(now);
+  }
+
+  private restartIdle(now: number): void {
+    this.idleShow = undefined;
+    this.nextIdleAt = now + IDLE_AFTER_MS;
+  }
+
+  private react(poses: string[], now: number): void {
+    const pose = this.choose(poses);
+    if (pose) this.reaction = { pose, until: now + REACTION_MS };
+  }
+
+  private stick(key: string, poses: string[]): string {
+    if (this.sticky?.key !== key || !poses.includes(this.sticky.pose)) this.sticky = { key, pose: this.choose(poses)! };
+    return this.sticky.pose;
+  }
+
+  private choose(poses: string[]): string | undefined {
+    return poses.length ? poses[Math.min(poses.length - 1, Math.floor(this.rng() * poses.length))] : undefined;
+  }
+}

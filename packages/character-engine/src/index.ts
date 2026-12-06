@@ -2,3 +2,4 @@ export * from './types';
 export * from './resolve';
 export * from './gate';
 export * from './cache';
+export * from './director';
