@@ -17,7 +17,8 @@ fn setup() -> (PathBuf, PathBuf) {
         "../../../schemas/examples/rose-chibi.manifest.v1.json"
     ))
     .unwrap();
-    for entry in m["states"].as_object().unwrap().values() {
+    let poses = m["poses"].as_object().into_iter().flat_map(|p| p.values());
+    for entry in m["states"].as_object().unwrap().values().chain(poses) {
         let p = src.join(entry["asset"].as_str().unwrap());
         fs::create_dir_all(p.parent().unwrap()).unwrap();
         image::DynamicImage::new_rgba8(2, 2).save(p).unwrap();

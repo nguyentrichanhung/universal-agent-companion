@@ -412,3 +412,36 @@ fn validate_dir_includes_pose_files() {
     let valid = u2ac_character_pack::validate_dir(&pack.0).unwrap();
     assert!(valid.files.iter().any(|f| f.ends_with("poses/extra.png")));
 }
+
+#[test]
+fn rose_example_reaches_89_poses() {
+    let m = load_manifest(EXAMPLE).unwrap();
+    let i = &m.interactions;
+    let mut ids: Vec<&String> = i.zones.iter().flat_map(|z| &z.poses).collect();
+    ids.extend(
+        i.busy_click
+            .iter()
+            .chain(&i.burst)
+            .chain(i.drag.iter())
+            .chain(&i.night),
+    );
+    ids.extend(i.menu.iter().flat_map(|x| &x.poses));
+    ids.extend(i.idle.iter().map(|x| &x.pose));
+    ids.extend(i.calendar.iter().flat_map(|x| &x.poses));
+    ids.extend(i.variants.values().flatten());
+    let mut assets: std::collections::BTreeSet<&String> =
+        m.states.values().map(|s| &s.asset).collect();
+    assets.extend(ids.iter().map(|id| &m.poses[*id].asset));
+    assert_eq!(assets.len(), 89);
+    assert!(assets
+        .iter()
+        .all(|a| a.starts_with("assets/generated/") && !a.ends_with("-peek.webp")));
+    assert_eq!(
+        m.poses.len(),
+        89 - 18
+            + m.poses
+                .values()
+                .filter(|p| m.states.values().any(|s| s.asset == p.asset))
+                .count()
+    );
+}

@@ -31,7 +31,8 @@ try:
         sys.exit('Gói nguồn phải là thư mục thật, không phải liên kết tượng trưng.')
     src = src.resolve(strict=True)
     with (dest / 'manifest.json').open(encoding='utf-8') as f:
-        assets = {s['asset'] for s in json.load(f)['states'].values()}
+        data = json.load(f)
+        assets = {s['asset'] for s in [*data['states'].values(), *data.get('poses', {}).values()]}
 except OSError:
     sys.exit('Không chuẩn bị được bản chép gói Rose.')
 for asset in sorted(assets):
