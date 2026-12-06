@@ -18,7 +18,7 @@ Máy Linux: Ubuntu 22.04.5, GNOME trên Xorg, NVIDIA RTX A5000, WebKitGTK 2.50.4
 | Cài đè P3, nâng cấp, gỡ, rollback | cả hai máy, xem mục 3 và [ma trận tương thích](COMPATIBILITY.md). Cài trên hồ sơ sạch chưa kiểm | verified |
 | Hướng dẫn tái lập | [INSTALL](../INSTALL.md) (cài, nâng cấp, gỡ, quay về bản trước); README (build từ mã nguồn). Build lại từ clone sạch trên Linux theo README: app build đạt; sau khi sửa một test phụ thuộc môi trường, toàn bộ test Rust đạt (mục 6) | verified (Linux) |
 | Hiệu năng (Plan §10) | CPU idle và CPU animation **đạt** trên Linux sau bản sửa; RAM **không đạt**; độ trễ và Mac **chưa kết luận**. Chi tiết ở [PERFORMANCE](PERFORMANCE.md) và mục 4 | verified |
-| Bảo mật | [Rà bảo mật](SECURITY_REVIEW.md): không phát hiện lỗi nghiêm trọng/cao. Mục cao còn mở (cách ly IPC giữa các user): trên Linux đã kiểm có đối chứng (root và `nobody` có quyền vượt phân quyền tệp bị app bỏ qua; hook không kết nối tới socket do `nobody` sở hữu); macOS chưa kiểm. Có test end-to-end: nhãn phiên độc hại đi qua hook thật không lọt vào stdout/stderr của app | verified (Linux, phần đã kiểm) |
+| Bảo mật | [Rà bảo mật](SECURITY_REVIEW.md): không phát hiện lỗi nghiêm trọng/cao. Mục cao trước đó còn mở (cách ly IPC giữa các user) đã kiểm trên Linux và macOS, có đối chứng: kết nối từ user khác (root; trên Linux thêm `nobody` có quyền vượt phân quyền tệp) bị app bỏ qua; hook không gửi tới socket do `nobody` sở hữu. Có test end-to-end: nhãn phiên độc hại đi qua hook thật không lọt vào stdout/stderr của app | verified (Linux, phần đã kiểm) |
 | Báo cáo phân phối | gói Mac chỉ ký ad-hoc, không ký Developer ID, chưa công chứng; `spctl` từ chối app. Linux chỉ `.deb`, chỉ X11/XWayland | verified |
 
 ## 2. Sự cố tìm thấy khi kiểm và đã sửa
@@ -54,7 +54,6 @@ Chi tiết theo nền tảng ở [ma trận tương thích](COMPATIBILITY.md). T
 - **Hiệu năng Mac chưa kết luận:** các tiến trình WebKit của macOS không thuộc cây tiến trình của app nên script đo bỏ sót; lúc đo có thể máy đang khoá.
 - **Mạng:** không có mã gọi mạng. Một lần chụp `ss` trên Linux không thấy kết nối TCP/UDP nào của các tiến trình trong cây app; chưa theo dõi liên tục.
 - **Bóng ma ảnh cũ trên Linux:** vẫn còn; báo lỗi đã soạn ở [docs/upstream](../upstream/webkitgtk-transparent-ghost.md), chủ dự án gửi lên WebKit Bugzilla.
-- **Bảo mật còn mở:** cách ly IPC trên macOS (script kiểm đã soạn, chủ dự án chạy trên Mac).
 - **untested:** nội dung dòng tin trên Mac (chụp màn hình qua SSH chỉ ra hình nền); prompt Claude thật trên Mac; cài trên hồ sơ sạch; thoát app từ khay trên Linux; Spaces, fullscreen, Retina, đổi màn hình; Wayland; Gatekeeper với bản tải bằng trình duyệt; đổi pack cache nóng.
 
 ## 5. Phát hành
@@ -80,4 +79,4 @@ Nhãn: verified (Linux). Chưa build lại từ clone sạch trên Mac; CI macOS
 
 ## 8. Đề nghị
 
-Đề nghị chủ dự án nghiệm thu G4 với các giới hạn ở mục 4, đặc biệt: **RAM không đạt**, **độ trễ chưa kết luận**, **mục bảo mật cao về cách ly IPC chưa kiểm trên macOS**. Chủ dự án có thể chấp nhận, hoặc yêu cầu xử lý trước khi duyệt.
+Đề nghị chủ dự án nghiệm thu G4 với các giới hạn ở mục 4, đặc biệt: **RAM không đạt**, **độ trễ chưa kết luận**, **RAM theo chỉ tiêu mới chỉ đạt sát ngưỡng (đang làm)**. Chủ dự án có thể chấp nhận, hoặc yêu cầu xử lý trước khi duyệt.
