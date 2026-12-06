@@ -176,8 +176,9 @@ mod tests {
 
     #[test]
     fn stalled_peer_blocks_the_tick_until_the_hold_expires() {
-        // The deadline wake itself is covered by
-        // ingress::tests::waiter_wakes_when_the_blocker_hold_expires.
+        // The wait-duration decision is covered by
+        // ingress::tests::waiter_wakes_when_the_blocker_hold_expires; the real-clock
+        // condvar wake at hold expiry is not tested end to end.
         let (mut runtime, clock) = runtime_with_clock();
         assert_eq!(runtime.tick(0).unwrap().state, P::Idle);
         let inbox = runtime.event_inbox();
