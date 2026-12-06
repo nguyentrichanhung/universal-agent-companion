@@ -49,12 +49,13 @@ fn cargo_fallback_is_locked_and_offline() {
     fs::remove_file(d.join("bin/u2ac-pack")).unwrap();
     script(
         &d.join("bin/cargo"),
-        "printf '%s\\n' \"$@\" > \"$TEST_DIR/args\"; exit 1",
+        // The probe `view` succeeds like a current CLI; the real install then fails.
+        "printf '%s\\n' \"$@\" > \"$TEST_DIR/args\"; case \" $* \" in *' view '*) echo '{\"poses\":{\"probe\":{}}}'; exit 0;; esac; exit 1",
     );
     // An installed u2ac-pack (e.g. from the .deb in /usr/bin) would bypass the fallback,
     // so expose only the tools the script needs.
     for tool in [
-        "dirname", "id", "uname", "mkdir", "rm", "mktemp", "cp", "python3",
+        "dirname", "id", "uname", "mkdir", "rm", "mktemp", "cp", "python3", "grep",
     ] {
         let found = ["/usr/bin", "/bin", "/usr/local/bin", "/opt/homebrew/bin"]
             .iter()
@@ -268,5 +269,15 @@ for e in json.load(open(s+'/manifest.json'))['states'].values():
         String::from_utf8_lossy(&output.stderr)
     );
     assert!(!d.join("config/io.u2ac.companion/prefs.json").exists());
+    let leftovers = std::process::Command::new("find")
+        .arg(d.join("data"))
+        .args(["-name", "rose-chibi"])
+        .output()
+        .unwrap();
+    assert!(
+        leftovers.stdout.is_empty(),
+        "pack written despite old CLI: {}",
+        String::from_utf8_lossy(&leftovers.stdout)
+    );
     fs::remove_dir_all(d).unwrap();
 }
