@@ -156,10 +156,10 @@ pub fn validate_dir(dir: &Path) -> Result<ValidPack, Vec<PackError>> {
         }
     };
     let mut files = BTreeSet::new();
-    for entry in manifest.states.values() {
+    for (_, asset) in crate::manifest::all_assets(&manifest) {
         let mut p = dir.clone();
         let mut ok = true;
-        for part in Path::new(&entry.asset).components() {
+        for part in Path::new(asset).components() {
             match part {
                 Component::Normal(s) if !s.to_string_lossy().starts_with('.') => p.push(s),
                 _ => {
