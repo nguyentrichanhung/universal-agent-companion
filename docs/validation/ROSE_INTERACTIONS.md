@@ -13,8 +13,10 @@ Máy Linux của chủ dự án, màn hình `:0` (GNOME Xorg). App build release
 | Rảnh > 60 s | `observed`: chụp mỗi 1,6 s. Có một ảnh hoạt động lúc rảnh hiện khoảng 8 s rồi về ảnh chính. |
 | Lượt Claude thật (`claude -p`, có gọi Bash) | `observed`: các trạng thái processing → terminal → processing → completed → idle. Lúc xong, Rose hiện ảnh biến thể (cười). |
 | App v0.2.0 cũ đọc manifest mới | `observed`: sau khi chạy lại v0.2.0 với gói Rose mới, log ghi `STATE idle`, không có lỗi. |
-| Ban đêm, ngày lễ, lọc theo tháng | `untested` khi chạy thật. Chỉ có unit test (`director.test.ts`). |
-| macOS | `untested`. |
+| Ban đêm | `observed` (07/12 00:2x, bản `.deb` cài từ `main`): ảnh nền là tư thế đêm. Khi bấm, bấm 3 lần, chọn menu "Chọc" hoặc kéo, Rose hiện ảnh phản ứng rồi trở lại tư thế đêm. |
+| Ngày lễ, lọc theo tháng | `untested` khi chạy thật. Chỉ có unit test (`director.test.ts`). |
+| Linux, bản `.deb` từ `main` | `observed` (07/12): đã cài bằng `dpkg -i`. Bấm đầu, bấm 3 lần, menu "Chọc" và kéo đều hoạt động. |
+| macOS 15.7.7 (M1), app build từ `main` | Đã cài vào `/Applications`; bản cũ sao lưu tại `~/u2ac-rose/U2AC.app.pre-rose`. Gói Rose 89 ảnh cài trong 1,11 s. `u2ac-pack view` mất 0,34–0,37 s, **đạt ngưỡng 2 s**. `observed` qua log: app nhận 5 lần bấm (`CLICK 1..5`), kéo dịch cửa sổ 143 pt (`DRAG result=ok`), không có lỗi. `untested`: Rose có đổi ảnh khi bấm/kéo hay không (SSH không có quyền ghi màn hình nên ảnh chụp chỉ ra hình nền); menu chuột phải (công cụ probe không có bấm phải); lúc rảnh; một lượt Claude thật. |
 | RAM / CPU | `untested` đợt này. Bộ nhớ đệm vẫn 2 ảnh. Đồng hồ 1 s chỉ vẽ lại khi ảnh đổi và dừng khi cửa sổ ẩn. |
 
 Giới hạn đã biết: ảnh cũ của WebKitGTK vẫn còn lóe lại khi đổi ảnh (lỗi đã ghi từ trước, xem README).
