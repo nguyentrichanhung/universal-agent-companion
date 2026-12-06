@@ -62,14 +62,14 @@ async function setupSwitch(reducedMotion: boolean, holdDecode = false) {
   const pendingDisplay = new Promise<void>((resolve) => { releaseDisplay = resolve; });
   let decodingNew = false;
   let decodingDisplay = false;
-  let idlePreloads = 0;
+  const offDomDecodes: string[] = [];
   class ImageStub {
     src = '';
     hidden = true;
     className = '';
     getAttribute() { return this.src; }
     async decode() {
-      if (!layers.includes(this) && this.src === view.states.idle.asset_url) idlePreloads++;
+      if (!layers.includes(this)) offDomDecodes.push(this.src);
       if (holdDecode && this.src === newAsset) {
         if (layers.includes(this)) { decodingDisplay = true; await pendingDisplay; }
         else { decodingNew = true; await pending; }
@@ -100,7 +100,7 @@ async function setupSwitch(reducedMotion: boolean, holdDecode = false) {
   });
   await import('../src/overlay');
   await vi.waitFor(() => expect(layers.some((layer) => !layer.hidden && layer.src === view.states.idle.asset_url)).toBe(true));
-  return { layers, switchToNew: (sameIdle = false) => switchPack?.({ payload: { ...view, states: { ...view.states, idle: { ...view.states.idle, asset_url: sameIdle ? view.states.idle.asset_url : newAsset } } } }), release, releaseDisplay, isDisplayDecoding: () => decodingDisplay, newAsset, isDecoding: () => decodingNew, idlePreloads: () => idlePreloads };
+  return { layers, switchToNew: (sameIdle = false) => switchPack?.({ payload: { ...view, states: { ...view.states, idle: { ...view.states.idle, asset_url: sameIdle ? view.states.idle.asset_url : newAsset } } } }), release, releaseDisplay, isDisplayDecoding: () => decodingDisplay, newAsset, isDecoding: () => decodingNew, offDomDecodes: () => [...offDomDecodes] };
 }
 
 it("keeps the old pose visible until the new pack's pose decodes", async () => {
@@ -127,11 +127,11 @@ it('applies reduced motion to the new pack', async () => {
 
 it('does not preload core assets when switching to a pack that shares the shown pose', async () => {
   try {
-    const { switchToNew, idlePreloads } = await setupSwitch(false);
-    expect(idlePreloads()).toBe(1);
+    const { switchToNew, offDomDecodes } = await setupSwitch(false);
+    // Only the shown pose is decoded off-DOM; no other core pose is preloaded.
+    expect(offDomDecodes()).toEqual([view.states.idle.asset_url]);
     switchToNew(true);
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    expect(idlePreloads()).toBe(1);
+    expect(offDomDecodes()).toEqual([view.states.idle.asset_url]);
   } finally { vi.unstubAllGlobals(); }
 });
 

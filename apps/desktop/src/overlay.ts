@@ -101,10 +101,7 @@ async function init() {
   await watchPack((result) => {
     cache = new LruCache<Promise<HTMLImageElement> | undefined>(2);
     pack = 'states' in result ? result : undefined;
-    if (pack) {
-    } else {
-      showStatus('Không có ảnh nhân vật');
-    }
+    if (!pack) showStatus('Không có ảnh nhân vật');
     render();
   });
   update(await invoke<UiSnapshot>('get_snapshot'));
