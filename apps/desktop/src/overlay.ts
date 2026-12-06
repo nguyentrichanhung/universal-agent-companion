@@ -1,6 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import { CORE_STATES, LruCache, resolvePose, SnapshotGate } from '@u2ac/character-engine';
+import { LruCache, resolvePose, SnapshotGate } from '@u2ac/character-engine';
 import type { PackView, UiSnapshot } from '@u2ac/character-engine';
 import { watchPack, watchPrefs } from './ipc';
 import '@u2ac/character-engine/animations.css';
@@ -15,7 +15,7 @@ const badgeText = {
   error: ['!', 'Có lỗi'],
   disconnected: ['•', 'Mất kết nối'],
 };
-let cache = new LruCache<Promise<HTMLImageElement> | undefined>(24);
+let cache = new LruCache<Promise<HTMLImageElement> | undefined>(2);
 const gate = new SnapshotGate();
 let active = 0;
 let generation = 0;
@@ -99,10 +99,9 @@ async function init() {
   await listen<UiSnapshot>('u2ac://snapshot', ({ payload }) => update(payload));
   await watchPrefs((prefs) => { reducedMotion = prefs.reduced_motion; render(); });
   await watchPack((result) => {
-    cache = new LruCache<Promise<HTMLImageElement> | undefined>(24);
+    cache = new LruCache<Promise<HTMLImageElement> | undefined>(2);
     pack = 'states' in result ? result : undefined;
     if (pack) {
-      for (const state of CORE_STATES) void preload(pack.states[state].asset_url).catch(() => {});
     } else {
       showStatus('Không có ảnh nhân vật');
     }

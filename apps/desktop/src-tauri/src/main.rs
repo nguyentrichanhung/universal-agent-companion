@@ -752,6 +752,15 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
         (Some(x), Some(y)) => main.set_position(PhysicalPosition::new(x, y))?,
         _ => main.center()?,
     }
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("U2AC_EXP_CACHEMODEL").is_some() {
+        main.with_webview(|view| {
+            use webkit2gtk::{WebContextExt, WebViewExt};
+            if let Some(ctx) = view.inner().context() {
+                ctx.set_cache_model(webkit2gtk::CacheModel::DocumentViewer);
+            }
+        })?;
+    }
     notice::create_notice_window(&main)?;
     let pack_snapshots = data_dir
         .as_deref()

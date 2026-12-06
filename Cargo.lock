@@ -4081,6 +4081,7 @@ dependencies = [
  "u2ac-companion-core",
  "u2ac-event-protocol",
  "uuid",
+ "webkit2gtk",
 ]
 
 [[package]]
