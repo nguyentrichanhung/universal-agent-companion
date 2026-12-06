@@ -1,6 +1,6 @@
 # Báo cáo G4 — Nghiệm thu MVP (P4)
 
-Ngày: 05/12/2026, cập nhật 06/12/2026. Bản kiểm trên máy thật ngày 05/12, **trước bản giảm RAM**: Release nháp `v0.2.0-rc.2` (cài, nâng cấp, gỡ, rollback) và `v0.2.0-rc.3` (nhiều phiên, đo). Ngày 06/12: bản giảm RAM (mục 2) đổi mã sản phẩm; bằng chứng cho bản đó ghi riêng ở mục 2 và mục 6, không thừa hưởng kết quả của `rc.3`. Tiêu chí G4 (TASKS.md): có hướng dẫn tái lập, ma trận và báo cáo phân phối; lỗi bảo mật nghiêm trọng/cao đã khắc phục hoặc tính năng bị tắt; trình người dùng nghiệm thu. Phạm vi P4 đổi theo [ADR-007](../adr/ADR-007-single-character-notices.md): một nhân vật cho mọi phiên, cộng cửa sổ dòng tin theo phiên.
+Ngày: 05/12/2026, cập nhật 06/12/2026. Bản kiểm trên máy thật ngày 05/12, **trước bản giảm RAM**: Release nháp `v0.2.0-rc.2` (cài, nâng cấp, gỡ, rollback) và `v0.2.0-rc.3` (nhiều phiên, đo). Ngày 06/12: bản giảm RAM (mục 2) đổi mã sản phẩm; bằng chứng cho bản đó ghi riêng ở mục 2 và ở phần kiểm `rc.5` cuối mục 3, không thừa hưởng kết quả của `rc.3`. Tiêu chí G4 (TASKS.md): có hướng dẫn tái lập, ma trận và báo cáo phân phối; lỗi bảo mật nghiêm trọng/cao đã khắc phục hoặc tính năng bị tắt; trình người dùng nghiệm thu. Phạm vi P4 đổi theo [ADR-007](../adr/ADR-007-single-character-notices.md): một nhân vật cho mọi phiên, cộng cửa sổ dòng tin theo phiên.
 
 Nhãn bằng chứng: **verified** = controller tự chạy và đọc kết quả (số đo, tệp, cấu hình, trạng thái cửa sổ); **reported** = chủ dự án báo; **observed** = nhìn thấy trên màn hình, không đo; **untested** = chưa kiểm.
 
@@ -17,7 +17,7 @@ Máy Linux: Ubuntu 22.04.5, GNOME trên Xorg, NVIDIA RTX A5000, WebKitGTK 2.50.4
 | Đồng thời và phục hồi | 12 phiên tổng hợp; listener mất socket rồi dựng lại vẫn giữ các dòng tin đã biết; trạng thái mất kết nối không bị xem thử hay kịch bản mẫu che | verified (test) |
 | Cài đè P3, nâng cấp, gỡ, rollback | cả hai máy, xem mục 3 và [ma trận tương thích](COMPATIBILITY.md). Cài trên hồ sơ sạch chưa kiểm | verified |
 | Hướng dẫn tái lập | [INSTALL](../INSTALL.md) (cài, nâng cấp, gỡ, quay về bản trước); README (build từ mã nguồn). Build lại từ clone sạch trên Linux theo README: app build đạt; sau khi sửa một test phụ thuộc môi trường, toàn bộ test Rust đạt (mục 6) | verified (Linux) |
-| Hiệu năng (Plan §10) | CPU idle và CPU animation **đạt** trên Linux sau bản sửa. RAM theo phương pháp ban đầu (RSS cộng dồn) **không đạt**; chủ dự án đổi chỉ tiêu sang PSS sau khi đo: Rose rảnh **đạt** (138–139 MB), Rose đang chờ duyệt **sát ngưỡng** (146–152 MB, 2/3 lượt vượt); Mac 77 MB (một lần chụp). Độ trễ **chưa kết luận**. Chi tiết ở [PERFORMANCE](PERFORMANCE.md) và mục 4 | verified |
+| Hiệu năng (Plan §10) | CPU idle và CPU animation **đạt** trên Linux sau bản sửa. RAM theo phương pháp ban đầu (RSS cộng dồn) **không đạt**; chủ dự án đổi chỉ tiêu sang PSS sau khi đo: Rose rảnh **đạt** (138–139 MB), Rose đang chờ duyệt **sát ngưỡng** (146–152 MB, 2/3 lượt vượt); Mac: footprint 77 MB trong một lần chụp trên `rc.4`, không phải kết quả PSS 3 lượt. Độ trễ **chưa kết luận**. Chi tiết ở [PERFORMANCE](PERFORMANCE.md) và mục 4 | verified |
 | Bảo mật | [Rà bảo mật](SECURITY_REVIEW.md): không phát hiện lỗi nghiêm trọng/cao. Mục cao trước đó còn mở (cách ly IPC giữa các user) đã kiểm trên Linux và macOS, có đối chứng: kết nối từ user khác (root; trên Linux thêm `nobody` có quyền vượt phân quyền tệp) bị app bỏ qua; hook không gửi tới socket do `nobody` sở hữu. Có test end-to-end: nhãn phiên độc hại đi qua hook thật không lọt vào stdout/stderr của app | IPC: verified (Linux và macOS); kiểm log end-to-end: chỉ Linux |
 | Báo cáo phân phối | gói Mac chỉ ký ad-hoc, không ký Developer ID, chưa công chứng; `spctl` từ chối app. Linux chỉ `.deb`, chỉ X11/XWayland | verified |
 
@@ -49,6 +49,20 @@ Chi tiết theo nền tảng ở [ma trận tương thích](COMPATIBILITY.md). T
 | Codex có đòi duyệt lại hook sau khi nâng cấp | trên Mac này: sau nâng cấp, companion báo chưa nhận sự kiện Codex nào; sau khi chủ dự án báo đã duyệt lại `/hooks`, companion nhận được sự kiện. Hướng dẫn: kiểm `/hooks` sau khi nâng cấp | verified (`status`); reported (duyệt) |
 | Nâng cấp plugin Claude | `u2ac-setup install` của bản mới nâng plugin 0.1.0 → 0.2.0; hook Claude gửi sự kiện ngay, không phải duyệt | verified (Linux) |
 
+### Kiểm bản `v0.2.0-rc.5` (06/12/2026, sau bản giảm RAM)
+
+`rc.5` là bản đã gộp vào `main`; mã sản phẩm trùng `main` (sau tag chỉ đổi một dòng chú thích trong test). CI Linux và macOS xanh; gói tải về khớp checksum.
+
+| Máy | Kiểm | Kết quả | Nhãn |
+|---|---|---|---|
+| Linux | Cài `.deb` đè bản `rc.3`, khởi động lại app | tệp chạy trùng tệp trong gói; một tiến trình app; các tiến trình WebKit nhận `WEBKIT_DISABLE_DMABUF_RENDERER=1` và `JSC_useJIT=false` | verified |
+| Linux | Một prompt thật qua `claude -p` | log app ghi processing → completed → idle | verified |
+| Linux | Một prompt thật qua `codex exec` | Codex trả lời; log app không có dòng trạng thái mới; `u2ac-setup status` báo companion chưa nhận sự kiện Codex kể từ khi khởi động. Có thể do chưa duyệt lại `/hooks` (chưa xác nhận) | verified |
+| Mac | Chép `U2AC.app` từ `.dmg` đè gói thử `rc.4`, mở app | tệp chạy đổi sang bản `rc.5`; app chạy | verified |
+| Mac | Một prompt qua `codex exec` (Codex trả lời) và một lần chạy `claude -p` qua SSH (báo `Not logged in`) | `u2ac-setup status` báo companion đã nhận sự kiện của cả Claude Code và Codex kể từ khi app khởi động; chưa xác định hook Claude nào đã gửi, và chưa có prompt Claude thành công trên Mac | verified (chỉ phần status) |
+
+Chưa kiểm trên `rc.5`: RAM và CPU đã đo trên Linux ở bản build giảm RAM trước `rc.5`, chưa đo lại trên gói cài `rc.5`; Mac chưa có số đo CPU tương đương; dòng tin và nhiều phiên trên Mac.
+
 ## 4. Không đạt, chưa kết luận, chưa kiểm
 
 - **RAM:** theo phương pháp ban đầu (RSS cộng dồn) Linux **không đạt** (323,6–334,6 MiB); riêng một cửa sổ WebKitGTK trống đã khoảng 306 MB. Chủ dự án đổi chỉ tiêu sang PSS sau khi đo và chọn cắt giảm. Sau bản giảm RAM: Rose rảnh 138–139 MB đạt; **Rose đang chờ duyệt 145,8–151,5 MB, 2/3 lượt vượt**; pack thử đạt. Mac: footprint 77 MB, một lần chụp trên gói thử. PSS phụ thuộc kích thước ảnh của pack; chưa có giới hạn ngân sách ảnh.
@@ -58,35 +72,21 @@ Chi tiết theo nền tảng ở [ma trận tương thích](COMPATIBILITY.md). T
 - **Bóng ma ảnh cũ trên Linux:** vẫn còn; báo lỗi đã soạn ở [docs/upstream](../upstream/webkitgtk-transparent-ghost.md), chủ dự án gửi lên WebKit Bugzilla.
 - **untested:** nội dung dòng tin trên Mac (chụp màn hình qua SSH chỉ ra hình nền); prompt Claude thật trên Mac; cài trên hồ sơ sạch; thoát app từ khay trên Linux; Spaces, fullscreen, Retina, đổi màn hình; Wayland; Gatekeeper với bản tải bằng trình duyệt; đổi pack cache nóng.
 
-### Kiểm bản `v0.2.0-rc.5` (06/12/2026, sau bản giảm RAM)
-
-`rc.5` là bản đã gộp vào `main`; mã sản phẩm trùng `main` (sau tag chỉ đổi một dòng chú thích trong test). CI Linux và macOS xanh; gói tải về khớp checksum.
-
-| Máy | Kiểm | Kết quả | Nhãn |
-|---|---|---|---|
-| Linux | Cài `.deb` đè bản `rc.3`, khởi động lại app | tệp chạy trùng tệp trong gói; một tiến trình app; các tiến trình WebKit nhận `WEBKIT_DISABLE_DMABUF_RENDERER=1` và `JSC_useJIT=false` | verified |
-| Linux | Một prompt thật qua `claude -p` | nhân vật đổi processing → completed → idle | verified |
-| Linux | Một prompt thật qua `codex exec` | Codex trả lời nhưng companion không nhận sự kiện; `u2ac-setup status` báo Codex chưa gửi sự kiện nào. Nghi do chưa duyệt lại `/hooks`; chưa xác nhận | observed |
-| Mac | Chép `U2AC.app` từ `.dmg` đè gói thử `rc.4`, mở app | tệp chạy đổi sang bản `rc.5`; app chạy | verified |
-| Mac | Một prompt qua `codex exec` và một lần chạy `claude -p` qua SSH (Claude báo chưa đăng nhập vì SSH không mở được keychain) | `u2ac-setup status` báo companion đã nhận sự kiện của cả Claude Code và Codex kể từ khi app khởi động | verified |
-
-Chưa kiểm trên `rc.5`: đo RAM và CPU trên gói cài (đã đo trên bản build cùng mã, mục 2); dòng tin và nhiều phiên trên Mac.
-
 ## 5. Phát hành
 
 - `v0.2.0-rc.1`: thử luồng phát hành, kiểm checksum, rồi xoá bản nháp và tag.
 - `v0.2.0-rc.2`: dùng cho phần cài, nâng cấp, gỡ, rollback; bản nháp còn trên GitHub.
 - `v0.2.0-rc.3`: có bản sửa CPU; bản nháp còn trên GitHub. Các số đo ngày 05/12 và phần kiểm nhiều phiên dùng bản này. Tới ngày 05/12, mã sản phẩm của nhánh trùng `rc.3`; bản giảm RAM ngày 06/12 đã đổi mã sản phẩm.
 - `v0.2.0-rc.4`: gói thử từ nhánh thử nghiệm (chỉ phần giữ hai ảnh pose), cài trên Mac để chủ dự án dùng thử và để kiểm cách ly IPC trên macOS; không phải bản cuối. Một lần CI của tag `rc.2` lỗi do một test thời gian thực chập chờn trên macOS (có từ trước P4); chạy lại thì xanh.
-- `v0.2.0-rc.5`: bản sau bản giảm RAM và bản sửa test chập chờn trên macOS; cài trên cả hai máy (mục 3).
+- `v0.2.0-rc.5`: bản sau bản giảm RAM và bản sửa test chập chờn trên macOS; cài trên cả hai máy (cuối mục 3).
 - G4 được duyệt ngày 06/12/2026; `u2ac/p4` đã gộp vào `main`. Tiếp theo: đặt tag `v0.2.0` trên `main` để tạo Release nháp, chủ dự án công bố; cài thử trên hai máy rồi mới xoá các bản nháp rc.
 
-## 6. Build lại từ clone sạch
+## 6. Build lại từ clone sạch (05/12/2026, trước bản giảm RAM)
 
 Clone mới nhánh từ GitHub vào thư mục trống trên máy Linux, chạy đúng các lệnh trong README (`npm ci`, build frontend, `cargo test --workspace`, `npm test`, `npx tauri build --no-bundle`).
 
 - **Lượt 1** (bản trước bản sửa test): build app đạt; 43 test TS đạt; Rust 320 test đạt, **1 lỗi**, 2 bỏ qua có chủ ý. Test lỗi là test của script cài Rose: nó giả lập "chưa có `u2ac-pack`" nhưng vẫn để `/usr/bin` trong PATH, mà gói `.deb` vừa cài đã đặt `u2ac-pack` ở đó. Lỗi nằm ở test, không ở sản phẩm (script dùng bản đã cài là đúng ý). Bản sửa: PATH của test chỉ chứa các lệnh script cần.
-- **Lượt 2** (cùng thư mục clone, kéo thêm bản sửa test và bản cập nhật tài liệu): Rust 321 test đạt, 0 lỗi, 2 bỏ qua có chủ ý; clippy `--workspace --all-targets -D warnings` và fmt sạch. Sau đó, trên cùng thư mục ở bản cuối của nhánh: 43 test TS đạt, typecheck đạt. Lượt 2 không build lại app; từ lượt 1 tới bản cuối chỉ đổi một tệp test Rust và tài liệu.
+- **Lượt 2** (cùng thư mục clone, kéo thêm bản sửa test và bản cập nhật tài liệu): Rust 321 test đạt, 0 lỗi, 2 bỏ qua có chủ ý; clippy `--workspace --all-targets -D warnings` và fmt sạch. Sau đó, trên cùng thư mục ở bản cuối ngày 05/12: 43 test TS đạt, typecheck đạt. Lượt 2 không build lại app; từ lượt 1 tới bản cuối chỉ đổi một tệp test Rust và tài liệu.
 
 Nhãn: verified (Linux). Chưa build lại từ clone sạch trên Mac; CI macOS build từ checkout mới ở mỗi lần chạy, và chạy test của script trên macOS.
 
