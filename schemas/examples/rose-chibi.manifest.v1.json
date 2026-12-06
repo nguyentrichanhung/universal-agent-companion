@@ -87,5 +87,571 @@
       "animation": "breathe-soft"
     }
   },
-  "fallback_state": "idle"
+  "fallback_state": "idle",
+  "poses": {
+    "abstract": {
+      "asset": "assets/generated/dsh-whale-state-abstract.webp",
+      "animation": "breathe-soft"
+    },
+    "achievement": {
+      "asset": "assets/generated/dsh-whale-state-achievement.webp",
+      "animation": "breathe-soft"
+    },
+    "angry": {
+      "asset": "assets/generated/dsh-whale-state-angry.webp",
+      "animation": "react-soft"
+    },
+    "balance-low": {
+      "asset": "assets/generated/dsh-whale-state-balance-low.webp",
+      "animation": "breathe-soft"
+    },
+    "blush": {
+      "asset": "assets/generated/dsh-whale-state-blush.webp",
+      "animation": "react-soft"
+    },
+    "bold": {
+      "asset": "assets/generated/dsh-whale-state-bold.webp",
+      "animation": "react-soft"
+    },
+    "celebrate": {
+      "asset": "assets/generated/dsh-whale-state-celebrate.webp",
+      "animation": "breathe-soft"
+    },
+    "cool-shades": {
+      "asset": "assets/generated/dsh-whale-state-cool-shades.webp",
+      "animation": "breathe-soft"
+    },
+    "curious": {
+      "asset": "assets/generated/dsh-whale-state-curious.webp",
+      "animation": "breathe-soft"
+    },
+    "daily-coffee": {
+      "asset": "assets/generated/dsh-whale-state-daily-coffee.webp",
+      "animation": "breathe-soft"
+    },
+    "daily-cooking": {
+      "asset": "assets/generated/dsh-whale-state-daily-cooking.webp",
+      "animation": "breathe-soft"
+    },
+    "daily-done": {
+      "asset": "assets/generated/dsh-whale-state-daily-done.webp",
+      "animation": "breathe-soft"
+    },
+    "daily-eat": {
+      "asset": "assets/generated/dsh-whale-state-daily-eat.webp",
+      "animation": "react-soft"
+    },
+    "daily-fishing": {
+      "asset": "assets/generated/dsh-whale-state-daily-fishing.webp",
+      "animation": "breathe-soft"
+    },
+    "daily-gaming": {
+      "asset": "assets/generated/dsh-whale-state-daily-gaming.webp",
+      "animation": "breathe-soft"
+    },
+    "daily-melt": {
+      "asset": "assets/generated/dsh-whale-state-daily-melt.webp",
+      "animation": "breathe-soft"
+    },
+    "daily-painting": {
+      "asset": "assets/generated/dsh-whale-state-daily-painting.webp",
+      "animation": "breathe-soft"
+    },
+    "daily-pajama": {
+      "asset": "assets/generated/dsh-whale-state-daily-pajama.webp",
+      "animation": "breathe-soft"
+    },
+    "daily-picnic": {
+      "asset": "assets/generated/dsh-whale-state-daily-picnic.webp",
+      "animation": "breathe-soft"
+    },
+    "daily-shower": {
+      "asset": "assets/generated/dsh-whale-state-daily-shower.webp",
+      "animation": "breathe-soft"
+    },
+    "daily-stretch": {
+      "asset": "assets/generated/dsh-whale-state-daily-stretch.webp",
+      "animation": "breathe-soft"
+    },
+    "eat": {
+      "asset": "assets/generated/dsh-whale-state-eat.webp",
+      "animation": "react-soft"
+    },
+    "festival-christmas": {
+      "asset": "assets/generated/dsh-whale-state-festival-christmas.webp",
+      "animation": "breathe-soft"
+    },
+    "festival-halloween": {
+      "asset": "assets/generated/dsh-whale-state-festival-halloween.webp",
+      "animation": "breathe-soft"
+    },
+    "festival-mid-autumn": {
+      "asset": "assets/generated/dsh-whale-state-festival-mid-autumn.webp",
+      "animation": "breathe-soft"
+    },
+    "festival-spring": {
+      "asset": "assets/generated/dsh-whale-state-festival-spring.webp",
+      "animation": "breathe-soft"
+    },
+    "game-cheat": {
+      "asset": "assets/generated/dsh-whale-state-game-cheat.webp",
+      "animation": "breathe-soft"
+    },
+    "game-happy": {
+      "asset": "assets/generated/dsh-whale-state-game-happy.webp",
+      "animation": "breathe-soft"
+    },
+    "game-lose": {
+      "asset": "assets/generated/dsh-whale-state-game-lose.webp",
+      "animation": "breathe-soft"
+    },
+    "game-think": {
+      "asset": "assets/generated/dsh-whale-state-game-think.webp",
+      "animation": "breathe-soft"
+    },
+    "game-win": {
+      "asset": "assets/generated/dsh-whale-state-game-win.webp",
+      "animation": "breathe-soft"
+    },
+    "idle-cute": {
+      "asset": "assets/generated/dsh-whale-state-idle-cute.webp",
+      "animation": "breathe-soft"
+    },
+    "levelup": {
+      "asset": "assets/generated/dsh-whale-state-levelup.webp",
+      "animation": "breathe-soft"
+    },
+    "meme-broke": {
+      "asset": "assets/generated/dsh-whale-state-meme-broke.webp",
+      "animation": "breathe-soft"
+    },
+    "meme-cry": {
+      "asset": "assets/generated/dsh-whale-state-meme-cry.webp",
+      "animation": "breathe-soft"
+    },
+    "meme-doge": {
+      "asset": "assets/generated/dsh-whale-state-meme-doge.webp",
+      "animation": "breathe-soft"
+    },
+    "meme-heart": {
+      "asset": "assets/generated/dsh-whale-state-meme-heart.webp",
+      "animation": "react-soft"
+    },
+    "meme-kyun": {
+      "asset": "assets/generated/dsh-whale-state-meme-kyun.webp",
+      "animation": "react-soft"
+    },
+    "meme-music": {
+      "asset": "assets/generated/dsh-whale-state-meme-music.webp",
+      "animation": "breathe-soft"
+    },
+    "meme-no": {
+      "asset": "assets/generated/dsh-whale-state-meme-no.webp",
+      "animation": "react-soft"
+    },
+    "meme-ojisan": {
+      "asset": "assets/generated/dsh-whale-state-meme-ojisan.webp",
+      "animation": "breathe-soft"
+    },
+    "meme-omg": {
+      "asset": "assets/generated/dsh-whale-state-meme-omg.webp",
+      "animation": "breathe-soft"
+    },
+    "meme-peace": {
+      "asset": "assets/generated/dsh-whale-state-meme-peace.webp",
+      "animation": "breathe-soft"
+    },
+    "meme-shock": {
+      "asset": "assets/generated/dsh-whale-state-meme-shock.webp",
+      "animation": "breathe-soft"
+    },
+    "meme-sike": {
+      "asset": "assets/generated/dsh-whale-state-meme-sike.webp",
+      "animation": "breathe-soft"
+    },
+    "meme-smile-pain": {
+      "asset": "assets/generated/dsh-whale-state-meme-smile-pain.webp",
+      "animation": "breathe-soft"
+    },
+    "meme-smug": {
+      "asset": "assets/generated/dsh-whale-state-meme-smug.webp",
+      "animation": "breathe-soft"
+    },
+    "meme-wakuwaku": {
+      "asset": "assets/generated/dsh-whale-state-meme-wakuwaku.webp",
+      "animation": "react-soft"
+    },
+    "meme-yes": {
+      "asset": "assets/generated/dsh-whale-state-meme-yes.webp",
+      "animation": "breathe-soft"
+    },
+    "night": {
+      "asset": "assets/generated/dsh-whale-state-night.webp",
+      "animation": "breathe-soft"
+    },
+    "pick-up": {
+      "asset": "assets/generated/dsh-whale-state-pick-up.webp",
+      "animation": "react-soft"
+    },
+    "react-belly": {
+      "asset": "assets/generated/dsh-whale-state-react-belly.webp",
+      "animation": "react-soft"
+    },
+    "react-head": {
+      "asset": "assets/generated/dsh-whale-state-react-head.webp",
+      "animation": "react-soft"
+    },
+    "react-tail": {
+      "asset": "assets/generated/dsh-whale-state-react-tail.webp",
+      "animation": "react-soft"
+    },
+    "star": {
+      "asset": "assets/generated/dsh-whale-state-star.webp",
+      "animation": "react-soft"
+    },
+    "sweep": {
+      "asset": "assets/generated/dsh-whale-state-sweep.webp",
+      "animation": "breathe-soft"
+    },
+    "tail-swing": {
+      "asset": "assets/generated/dsh-whale-state-tail-swing.webp",
+      "animation": "react-soft"
+    },
+    "teasing": {
+      "asset": "assets/generated/dsh-whale-state-teasing.webp",
+      "animation": "breathe-soft"
+    },
+    "tool": {
+      "asset": "assets/generated/dsh-whale-state-tool.webp",
+      "animation": "breathe-soft"
+    },
+    "valentine": {
+      "asset": "assets/generated/dsh-whale-state-valentine.webp",
+      "animation": "breathe-soft"
+    },
+    "waiting": {
+      "asset": "assets/generated/dsh-whale-state-waiting.webp",
+      "animation": "react-soft"
+    },
+    "weather-cold": {
+      "asset": "assets/generated/dsh-whale-state-weather-cold.webp",
+      "animation": "breathe-soft"
+    },
+    "weather-rain-happy": {
+      "asset": "assets/generated/dsh-whale-state-weather-rain-happy.webp",
+      "animation": "breathe-soft"
+    },
+    "weather-snow": {
+      "asset": "assets/generated/dsh-whale-state-weather-snow.webp",
+      "animation": "breathe-soft"
+    },
+    "weather-thunder": {
+      "asset": "assets/generated/dsh-whale-state-weather-thunder.webp",
+      "animation": "breathe-soft"
+    },
+    "weather-umbrella": {
+      "asset": "assets/generated/dsh-whale-state-weather-umbrella.webp",
+      "animation": "breathe-soft"
+    },
+    "wink": {
+      "asset": "assets/generated/dsh-whale-state-wink.webp",
+      "animation": "react-soft"
+    },
+    "work-celebrate": {
+      "asset": "assets/generated/dsh-whale-state-work-celebrate.webp",
+      "animation": "breathe-soft"
+    },
+    "work-deadline": {
+      "asset": "assets/generated/dsh-whale-state-work-deadline.webp",
+      "animation": "breathe-soft"
+    },
+    "work-meeting": {
+      "asset": "assets/generated/dsh-whale-state-work-meeting.webp",
+      "animation": "breathe-soft"
+    },
+    "work-pat": {
+      "asset": "assets/generated/dsh-whale-state-work-pat.webp",
+      "animation": "react-soft"
+    },
+    "work-ram": {
+      "asset": "assets/generated/dsh-whale-state-work-ram.webp",
+      "animation": "react-soft"
+    },
+    "work-slack": {
+      "asset": "assets/generated/dsh-whale-state-work-slack.webp",
+      "animation": "breathe-soft"
+    },
+    "work-slack-phone": {
+      "asset": "assets/generated/dsh-whale-state-work-slack-phone.webp",
+      "animation": "breathe-soft"
+    },
+    "work-sleep": {
+      "asset": "assets/generated/dsh-whale-state-work-sleep.webp",
+      "animation": "breathe-soft"
+    }
+  },
+  "interactions": {
+    "zones": [
+      {
+        "id": "head",
+        "x0": 0.2,
+        "y0": 0,
+        "x1": 0.8,
+        "y1": 0.45,
+        "poses": [
+          "react-head",
+          "blush",
+          "wink"
+        ]
+      },
+      {
+        "id": "belly",
+        "x0": 0.18,
+        "y0": 0.45,
+        "x1": 0.82,
+        "y1": 0.78,
+        "poses": [
+          "react-belly"
+        ]
+      },
+      {
+        "id": "tail",
+        "x0": 0,
+        "y0": 0.78,
+        "x1": 1,
+        "y1": 1,
+        "poses": [
+          "react-tail",
+          "tail-swing"
+        ]
+      }
+    ],
+    "busy_click": [
+      "work-pat",
+      "work-ram"
+    ],
+    "burst": [
+      "star",
+      "meme-kyun",
+      "meme-heart"
+    ],
+    "drag": "pick-up",
+    "menu": [
+      {
+        "id": "feed",
+        "label": "Cho ăn",
+        "poses": [
+          "eat",
+          "daily-eat"
+        ]
+      },
+      {
+        "id": "poke",
+        "label": "Chọc",
+        "poses": [
+          "angry",
+          "meme-no",
+          "waiting"
+        ]
+      },
+      {
+        "id": "praise",
+        "label": "Khen",
+        "poses": [
+          "meme-wakuwaku",
+          "bold"
+        ]
+      }
+    ],
+    "idle": [
+      {
+        "pose": "daily-coffee"
+      },
+      {
+        "pose": "daily-cooking"
+      },
+      {
+        "pose": "daily-fishing"
+      },
+      {
+        "pose": "daily-gaming"
+      },
+      {
+        "pose": "daily-painting"
+      },
+      {
+        "pose": "daily-picnic"
+      },
+      {
+        "pose": "daily-shower"
+      },
+      {
+        "pose": "daily-stretch"
+      },
+      {
+        "pose": "cool-shades"
+      },
+      {
+        "pose": "meme-smug"
+      },
+      {
+        "pose": "meme-music"
+      },
+      {
+        "pose": "meme-doge"
+      },
+      {
+        "pose": "meme-ojisan"
+      },
+      {
+        "pose": "meme-peace"
+      },
+      {
+        "pose": "sweep"
+      },
+      {
+        "pose": "teasing"
+      },
+      {
+        "pose": "game-cheat"
+      },
+      {
+        "pose": "weather-umbrella"
+      },
+      {
+        "pose": "weather-rain-happy"
+      },
+      {
+        "pose": "weather-thunder"
+      },
+      {
+        "pose": "balance-low"
+      },
+      {
+        "pose": "weather-snow",
+        "months": [
+          12,
+          1,
+          2
+        ]
+      },
+      {
+        "pose": "weather-cold",
+        "months": [
+          12,
+          1,
+          2
+        ]
+      },
+      {
+        "pose": "daily-melt",
+        "months": [
+          6,
+          7,
+          8
+        ]
+      }
+    ],
+    "night": [
+      "night",
+      "daily-pajama",
+      "work-sleep"
+    ],
+    "calendar": [
+      {
+        "date": "12-25",
+        "poses": [
+          "festival-christmas"
+        ]
+      },
+      {
+        "date": "10-31",
+        "poses": [
+          "festival-halloween"
+        ]
+      },
+      {
+        "date": "02-14",
+        "poses": [
+          "valentine"
+        ]
+      },
+      {
+        "date": "2026-02-17",
+        "poses": [
+          "festival-spring"
+        ]
+      },
+      {
+        "date": "2027-02-06",
+        "poses": [
+          "festival-spring"
+        ]
+      },
+      {
+        "date": "2028-01-26",
+        "poses": [
+          "festival-spring"
+        ]
+      },
+      {
+        "date": "2026-09-25",
+        "poses": [
+          "festival-mid-autumn"
+        ]
+      },
+      {
+        "date": "2027-09-15",
+        "poses": [
+          "festival-mid-autumn"
+        ]
+      },
+      {
+        "date": "2028-10-03",
+        "poses": [
+          "festival-mid-autumn"
+        ]
+      }
+    ],
+    "variants": {
+      "completed": [
+        "work-celebrate",
+        "celebrate",
+        "daily-done",
+        "meme-yes",
+        "levelup",
+        "achievement",
+        "game-win",
+        "game-happy"
+      ],
+      "interrupted": [
+        "meme-sike",
+        "meme-broke",
+        "meme-cry",
+        "meme-shock",
+        "meme-smile-pain",
+        "game-lose",
+        "meme-omg"
+      ],
+      "processing": [
+        "game-think"
+      ],
+      "working": [
+        "work-slack",
+        "work-slack-phone",
+        "work-meeting",
+        "work-deadline",
+        "tool"
+      ],
+      "reading": [
+        "curious"
+      ],
+      "unknown": [
+        "abstract"
+      ],
+      "greet": [
+        "idle-cute"
+      ]
+    }
+  }
 }

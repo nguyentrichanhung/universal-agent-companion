@@ -31,7 +31,8 @@ try:
         sys.exit('Gói nguồn phải là thư mục thật, không phải liên kết tượng trưng.')
     src = src.resolve(strict=True)
     with (dest / 'manifest.json').open(encoding='utf-8') as f:
-        assets = {s['asset'] for s in json.load(f)['states'].values()}
+        data = json.load(f)
+        assets = {s['asset'] for s in [*data['states'].values(), *data.get('poses', {}).values()]}
 except OSError:
     sys.exit('Không chuẩn bị được bản chép gói Rose.')
 for asset in sorted(assets):
@@ -50,11 +51,36 @@ for asset in sorted(assets):
     except OSError:
         sys.exit(f'Không đọc được ảnh nguồn của Rose: {asset}')
 PY
-if command -v u2ac-pack >/dev/null 2>&1; then
-  u2ac-pack install "$tmp" "$data/characters"
-else
-  cargo run -q --locked --offline --manifest-path "$root/Cargo.toml" -p u2ac-character-pack --bin u2ac-pack -- install "$tmp" "$data/characters"
+pack() {
+  if command -v u2ac-pack >/dev/null 2>&1; then
+    u2ac-pack "$@"
+  else
+    cargo run -q --locked --offline --manifest-path "$root/Cargo.toml" -p u2ac-character-pack --bin u2ac-pack -- "$@"
+  fi
+}
+# A v0.2.0 u2ac-pack ignores `poses` and would install the 18 state images only.
+# Probe it with a one-pose pack before touching the user's data.
+probe="$tmp/.probe"
+python3 - "$tmp" "$probe" <<'PY'
+import json, os, shutil, sys
+src, probe = sys.argv[1:]
+with open(os.path.join(src, 'manifest.json'), encoding='utf-8') as f:
+    m = json.load(f)
+idle = m['states']['idle']
+m['states'] = {'idle': idle}
+m['poses'] = {'probe': {'asset': idle['asset'], 'animation': 'none'}}
+m.pop('interactions', None)
+os.makedirs(os.path.dirname(os.path.join(probe, idle['asset'])))
+shutil.copyfile(os.path.join(src, idle['asset']), os.path.join(probe, idle['asset']))
+with open(os.path.join(probe, 'manifest.json'), 'w', encoding='utf-8') as f:
+    json.dump(m, f)
+PY
+if ! pack view "$probe" 2>/dev/null | grep -q '"probe"'; then
+  echo 'u2ac-pack đang dùng quá cũ, không chép ảnh tư thế phụ. Build u2ac-pack từ mã nguồn này rồi chạy lại.' >&2
+  exit 1
 fi
+rm -rf -- "$probe"
+pack install "$tmp" "$data/characters"
 python3 - "$config/prefs.json" <<'PY'
 import fcntl, json, os, sys, tempfile
 path = sys.argv[1]

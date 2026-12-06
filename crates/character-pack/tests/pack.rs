@@ -295,3 +295,153 @@ fn valid_webp_passes() {
     pack.use_idle_webp(&pack.webp());
     assert!(u2ac_character_pack::validate_dir(&pack.0).is_ok());
 }
+
+fn with(
+    edit: impl FnOnce(&mut serde_json::Value),
+) -> Result<u2ac_character_pack::manifest::PackManifest, String> {
+    let mut json: serde_json::Value = serde_json::from_str(EXAMPLE).unwrap();
+    json["poses"] =
+        serde_json::json!({ "p": { "asset": "assets/p.webp", "animation": "react-soft" } });
+    edit(&mut json);
+    load_manifest(&json.to_string())
+}
+
+#[test]
+fn manifest_without_interactions_is_valid() {
+    let m = load_manifest(include_str!("../../../characters/test-pack/manifest.json")).unwrap();
+    assert!(m.poses.is_empty());
+    assert!(m.interactions.zones.is_empty());
+    assert!(m.interactions.drag.is_none());
+}
+
+#[test]
+fn interaction_pose_must_exist() {
+    assert!(with(|j| j["interactions"] = serde_json::json!({ "drag": "p" })).is_ok());
+    let err = with(|j| j["interactions"] = serde_json::json!({ "drag": "nope" })).unwrap_err();
+    assert!(err.contains("interactions.drag"), "{err}");
+    let err = with(|j| {
+        j["interactions"] =
+            serde_json::json!({ "menu": [{ "id": "m", "label": "Cho ăn", "poses": ["x"] }] })
+    })
+    .unwrap_err();
+    assert!(err.contains("interactions.menu"), "{err}");
+}
+
+#[test]
+fn pose_asset_must_be_safe() {
+    let err = with(|j| j["poses"]["p"]["asset"] = "../x.webp".into()).unwrap_err();
+    assert!(err.contains("poses."), "{err}");
+    let err = with(|j| j["poses"]["p"]["animation"] = "spin".into()).unwrap_err();
+    assert!(err.contains("poses."), "{err}");
+}
+
+#[test]
+fn variants_reject_attention_states_and_unknown_states() {
+    for bad in ["waiting", "error", "disconnected", "bogus"] {
+        assert!(
+            with(|j| j["interactions"] = serde_json::json!({ "variants": { bad: ["p"] } }))
+                .is_err(),
+            "{bad}"
+        );
+    }
+    assert!(
+        with(|j| j["interactions"] = serde_json::json!({ "variants": { "completed": ["p"] } }))
+            .is_ok()
+    );
+}
+
+#[test]
+fn interaction_limits() {
+    let item =
+        |i: usize| serde_json::json!({ "id": format!("m{i}"), "label": "Khen", "poses": ["p"] });
+    let menu: Vec<_> = (0..7).map(item).collect();
+    assert!(with(|j| j["interactions"] = serde_json::json!({ "menu": menu })).is_err());
+    let long = "x".repeat(25);
+    assert!(with(|j| j["interactions"] =
+        serde_json::json!({ "menu": [{ "id": "m", "label": long, "poses": ["p"] }] }))
+    .is_err());
+    assert!(with(|j| j["interactions"] =
+        serde_json::json!({ "menu": [{ "id": "m", "label": "", "poses": ["p"] }] }))
+    .is_err());
+    let zone = |x0: f64, x1: f64| serde_json::json!({ "zones": [{ "id": "z", "x0": x0, "y0": 0, "x1": x1, "y1": 1, "poses": ["p"] }] });
+    assert!(with(|j| j["interactions"] = zone(0.5, 0.4)).is_err());
+    assert!(with(|j| j["interactions"] = zone(0.0, 1.5)).is_err());
+    assert!(with(|j| j["interactions"] = zone(0.0, 1.0)).is_ok());
+    assert!(with(
+        |j| j["interactions"] = serde_json::json!({ "idle": [{ "pose": "p", "months": [13] }] })
+    )
+    .is_err());
+    assert!(with(
+        |j| j["interactions"] = serde_json::json!({ "idle": [{ "pose": "p", "months": [12, 1] }] })
+    )
+    .is_ok());
+    let cal = |d: &str| serde_json::json!({ "calendar": [{ "date": d, "poses": ["p"] }] });
+    for bad in ["02-30", "13-01", "2027-02-29", "12/25", "2027-2-6"] {
+        assert!(with(|j| j["interactions"] = cal(bad)).is_err(), "{bad}");
+    }
+    for ok in ["12-25", "02-29", "2027-02-06", "2028-02-29"] {
+        assert!(with(|j| j["interactions"] = cal(ok)).is_ok(), "{ok}");
+    }
+    let many: Vec<_> = (0..65).map(|_| "p").collect();
+    assert!(with(|j| j["interactions"] = serde_json::json!({ "night": many })).is_err());
+}
+
+#[test]
+fn validate_dir_includes_pose_files() {
+    let pack = TempPack::new();
+    let path = pack.0.join("manifest.json");
+    let mut manifest: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    manifest["poses"] =
+        serde_json::json!({ "extra": { "asset": "poses/extra.png", "animation": "none" } });
+    std::fs::write(&path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+    assert!(
+        u2ac_character_pack::validate_dir(&pack.0).is_err(),
+        "missing pose file must fail"
+    );
+    assert!(!check_assets(
+        &load_manifest(&std::fs::read_to_string(&path).unwrap()).unwrap(),
+        &pack.0
+    )
+    .is_empty());
+    std::fs::copy(
+        pack.0.join("poses/idle.png"),
+        pack.0.join("poses/extra.png"),
+    )
+    .unwrap();
+    let valid = u2ac_character_pack::validate_dir(&pack.0).unwrap();
+    assert!(valid.files.iter().any(|f| f.ends_with("poses/extra.png")));
+}
+
+#[test]
+fn rose_example_reaches_89_poses() {
+    let m = load_manifest(EXAMPLE).unwrap();
+    let i = &m.interactions;
+    let mut ids: Vec<&String> = i.zones.iter().flat_map(|z| &z.poses).collect();
+    ids.extend(
+        i.busy_click
+            .iter()
+            .chain(&i.burst)
+            .chain(i.drag.iter())
+            .chain(&i.night),
+    );
+    ids.extend(i.menu.iter().flat_map(|x| &x.poses));
+    ids.extend(i.idle.iter().map(|x| &x.pose));
+    ids.extend(i.calendar.iter().flat_map(|x| &x.poses));
+    ids.extend(i.variants.values().flatten());
+    let mut assets: std::collections::BTreeSet<&String> =
+        m.states.values().map(|s| &s.asset).collect();
+    assets.extend(ids.iter().map(|id| &m.poses[*id].asset));
+    assert_eq!(assets.len(), 89);
+    assert!(assets
+        .iter()
+        .all(|a| a.starts_with("assets/generated/") && !a.ends_with("-peek.webp")));
+    assert_eq!(
+        m.poses.len(),
+        89 - 18
+            + m.poses
+                .values()
+                .filter(|p| m.states.values().any(|s| s.asset == p.asset))
+                .count()
+    );
+}

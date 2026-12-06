@@ -18,6 +18,8 @@
 | `sleeping` → `sleep` | `multi_agent` → `work-boss` |
 | `unknown` → `abstract` | `disconnected` → `afk` |
 
+Bổ sung 06/12/2026 (chủ dự án duyệt thiết kế [tương tác](../superpowers/specs/2026-12-06-rose-interactions-design.md)): manifest v1 có thể khai báo thêm `poses` và `interactions` (vùng bấm, bấm 3 lần, kéo, menu, lúc rảnh, đêm, lễ, biến thể theo trạng thái); cả hai tùy chọn, ảnh phụ qua cùng kiểm tra như ảnh trạng thái; chờ duyệt/lỗi/mất kết nối không có biến thể.
+
 ## Phương án khác
 
 `proposed`: Không dùng nguyên manifest/CSS upstream làm hợp đồng runtime: phụ thuộc tên pose và selector riêng. Chỉ chuyển các hiệu ứng phù hợp như `breathe-soft` với DOM/CSS của U2AC; sprite/ảnh động phải qua renderer và kiểm WebView trước khi bật.

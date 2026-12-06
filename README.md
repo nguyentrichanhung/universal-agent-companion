@@ -38,6 +38,10 @@ cargo build -p u2ac-character-pack --bin u2ac-pack
 
 Script kiểm tra pack, cài vào thư mục dữ liệu user và chọn pack trong preferences. Khởi động lại app để dùng pack. Không commit ảnh riêng hoặc ảnh chụp màn hình.
 
+### Tương tác với nhân vật
+
+Pack có thể khai báo thêm `poses` và `interactions` trong manifest (tùy chọn). Manifest Rose mẫu dùng 89/92 tư thế: bấm vào đầu, bụng hoặc đuôi để Rose phản ứng; bấm nhanh 3 lần để ra mắt sao; kéo cửa sổ thì Rose "bị nhấc lên"; chuột phải mở menu Cho ăn, Chọc, Khen. Khi agent rảnh trên 60 giây, Rose tự làm việc vặt; ban đêm (23:00–05:59) và ngày lễ có tư thế riêng; mỗi lần agent đổi trạng thái, Rose chọn một trong nhiều tư thế hợp nghĩa. Trạng thái chờ duyệt, lỗi và mất kết nối luôn giữ ảnh chính. Xem [thiết kế](docs/superpowers/specs/2026-12-06-rose-interactions-design.md).
+
 ## Giới hạn hiện tại
 
 - Gói macOS chỉ ký ad-hoc, không ký Developer ID và chưa công chứng; Linux chỉ có `.deb`, chỉ hỗ trợ X11/XWayland.

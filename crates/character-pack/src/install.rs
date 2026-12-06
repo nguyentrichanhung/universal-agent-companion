@@ -87,10 +87,8 @@ pub fn install_pack_then<T>(
     (|| {
         fs::write(staging.join("manifest.json"), json)
             .map_err(|_| file_error(&staging, "không chép được manifest"))?;
-        let assets: BTreeSet<_> = manifest
-            .states
-            .values()
-            .map(|entry| Path::new(&entry.asset))
+        let assets: BTreeSet<_> = crate::manifest::all_assets(&manifest)
+            .map(|(_, asset)| Path::new(asset))
             .collect();
         for asset in assets {
             copy_asset(&source, asset, &staging).map_err(|_| {

@@ -15,6 +15,206 @@ pub struct PackManifest {
     pub fallback_state: String,
     #[serde(default)]
     pub parents: BTreeMap<String, String>,
+    #[serde(default)]
+    pub poses: BTreeMap<String, PoseEntry>,
+    #[serde(default)]
+    pub interactions: Interactions,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct PoseEntry {
+    pub asset: String,
+    pub animation: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct Zone {
+    pub id: String,
+    pub x0: f64,
+    pub y0: f64,
+    pub x1: f64,
+    pub y1: f64,
+    pub poses: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct MenuItem {
+    pub id: String,
+    pub label: String,
+    pub poses: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct IdleEntry {
+    pub pose: String,
+    #[serde(default)]
+    pub months: Vec<u8>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct CalendarEntry {
+    pub date: String,
+    pub poses: Vec<String>,
+}
+
+/// Optional pack-declared interaction rules; every field defaults to empty.
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(default)]
+pub struct Interactions {
+    pub zones: Vec<Zone>,
+    pub busy_click: Vec<String>,
+    pub burst: Vec<String>,
+    pub drag: Option<String>,
+    pub menu: Vec<MenuItem>,
+    pub idle: Vec<IdleEntry>,
+    pub night: Vec<String>,
+    pub calendar: Vec<CalendarEntry>,
+    pub variants: BTreeMap<String, Vec<String>>,
+}
+
+const ANIMATIONS: [&str; 5] = [
+    "none",
+    "breathe-soft",
+    "sway-soft",
+    "hop-soft",
+    "react-soft",
+];
+const MAX_POSES: usize = 128;
+const MAX_ZONES: usize = 16;
+const MAX_LIST: usize = 64;
+const MAX_MENU: usize = 6;
+const MAX_LABEL: usize = 24;
+
+fn valid_date(date: &str) -> bool {
+    let parts: Vec<&str> = date.split('-').collect();
+    let (year, month, day) = match parts.as_slice() {
+        [m, d] => (None, *m, *d),
+        [y, m, d] if y.len() == 4 && y.bytes().all(|b| b.is_ascii_digit()) => (Some(*y), *m, *d),
+        _ => return false,
+    };
+    let num = |s: &str| {
+        (s.len() == 2 && s.bytes().all(|b| b.is_ascii_digit())).then(|| s.parse::<u32>().unwrap())
+    };
+    let (Some(month), Some(day)) = (num(month), num(day)) else {
+        return false;
+    };
+    let leap = year.is_none_or(|y| {
+        let y: u32 = y.parse().unwrap_or(1);
+        y.is_multiple_of(4) && (!y.is_multiple_of(100) || y.is_multiple_of(400))
+    });
+    let days = [
+        31,
+        if leap { 29 } else { 28 },
+        31,
+        30,
+        31,
+        30,
+        31,
+        31,
+        30,
+        31,
+        30,
+        31,
+    ];
+    (1..=12).contains(&month) && day >= 1 && day <= days[month as usize - 1]
+}
+
+fn check_interactions(m: &PackManifest) -> Result<(), String> {
+    if m.poses.len() > MAX_POSES {
+        return Err(format!("poses: tối đa {MAX_POSES} tư thế"));
+    }
+    for (id, pose) in &m.poses {
+        if !safe_asset(&pose.asset) {
+            return Err(format!(
+                "poses.{id}.asset: đường dẫn không an toàn hoặc sai định dạng"
+            ));
+        }
+        if !ANIMATIONS.contains(&pose.animation.as_str()) {
+            return Err(format!("poses.{id}.animation: hiệu ứng không hợp lệ"));
+        }
+    }
+    let i = &m.interactions;
+    let list = |field: &str, ids: &[String]| -> Result<(), String> {
+        if ids.len() > MAX_LIST {
+            return Err(format!("interactions.{field}: tối đa {MAX_LIST} mục"));
+        }
+        match ids.iter().find(|id| !m.poses.contains_key(*id)) {
+            Some(id) => Err(format!(
+                "interactions.{field}: tư thế {id} không có trong poses"
+            )),
+            None => Ok(()),
+        }
+    };
+    if i.zones.len() > MAX_ZONES {
+        return Err(format!("interactions.zones: tối đa {MAX_ZONES} vùng"));
+    }
+    for z in &i.zones {
+        let unit = |v: f64| (0.0..=1.0).contains(&v);
+        if !(unit(z.x0) && unit(z.x1) && unit(z.y0) && unit(z.y1) && z.x0 < z.x1 && z.y0 < z.y1) {
+            return Err(format!(
+                "interactions.zones.{}: toạ độ phải trong 0..1 và x0 < x1, y0 < y1",
+                z.id
+            ));
+        }
+        list(&format!("zones.{}", z.id), &z.poses)?;
+    }
+    list("busy_click", &i.busy_click)?;
+    list("burst", &i.burst)?;
+    list("drag", i.drag.as_slice())?;
+    if i.menu.len() > MAX_MENU {
+        return Err(format!("interactions.menu: tối đa {MAX_MENU} mục"));
+    }
+    for item in &i.menu {
+        let len = item.label.chars().count();
+        if len == 0 || len > MAX_LABEL {
+            return Err(format!(
+                "interactions.menu.{}: nhãn phải có 1–{MAX_LABEL} ký tự",
+                item.id
+            ));
+        }
+        list(&format!("menu.{}", item.id), &item.poses)?;
+    }
+    if i.idle.len() > MAX_LIST || i.calendar.len() > MAX_LIST {
+        return Err(format!("interactions.idle/calendar: tối đa {MAX_LIST} mục"));
+    }
+    for entry in &i.idle {
+        list("idle", std::slice::from_ref(&entry.pose))?;
+        if entry.months.len() > 12 || entry.months.iter().any(|m| !(1..=12).contains(m)) {
+            return Err(format!(
+                "interactions.idle.{}: tháng phải từ 1 đến 12",
+                entry.pose
+            ));
+        }
+    }
+    list("night", &i.night)?;
+    for entry in &i.calendar {
+        if !valid_date(&entry.date) {
+            return Err(format!(
+                "interactions.calendar: ngày {} không hợp lệ (MM-DD hoặc YYYY-MM-DD)",
+                entry.date
+            ));
+        }
+        list("calendar", &entry.poses)?;
+    }
+    for (state, ids) in &i.variants {
+        let allowed = PresentationState::ALL.iter().any(|s| s.as_str() == state)
+            && !["waiting", "error", "disconnected"].contains(&state.as_str());
+        if !allowed {
+            return Err(format!(
+                "interactions.variants.{state}: trạng thái không hợp lệ hoặc không được có biến thể"
+            ));
+        }
+        list(&format!("variants.{state}"), ids)?;
+    }
+    Ok(())
+}
+
+/// Every asset path the pack references: state images first, then extra poses.
+pub fn all_assets(m: &PackManifest) -> impl Iterator<Item = (&String, &String)> {
+    m.states
+        .iter()
+        .map(|(k, e)| (k, &e.asset))
+        .chain(m.poses.iter().map(|(k, p)| (k, &p.asset)))
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -97,15 +297,7 @@ pub fn load_manifest(json: &str) -> Result<PackManifest, String> {
                 "states.{state}.asset: đường dẫn không an toàn hoặc sai định dạng"
             ));
         }
-        if ![
-            "none",
-            "breathe-soft",
-            "sway-soft",
-            "hop-soft",
-            "react-soft",
-        ]
-        .contains(&entry.animation.as_str())
-        {
+        if !ANIMATIONS.contains(&entry.animation.as_str()) {
             return Err(format!("states.{state}.animation: hiệu ứng không hợp lệ"));
         }
     }
@@ -147,6 +339,7 @@ pub fn load_manifest(json: &str) -> Result<PackManifest, String> {
     if m.parents.contains_key("idle") {
         return Err("parents.idle không được có trạng thái cha".into());
     }
+    check_interactions(&m)?;
     Ok(m)
 }
 
@@ -163,14 +356,14 @@ pub fn check_assets(m: &PackManifest, pack_dir: &Path) -> Vec<String> {
         Err(err) => return vec![err.to_string()],
     };
     let mut errors = Vec::new();
-    for (state, entry) in &m.states {
-        if !safe_asset(&entry.asset) {
+    for (state, asset) in all_assets(m) {
+        if !safe_asset(asset) {
             errors.push(format!("{state}: unsafe asset path"));
             continue;
         }
         let mut path = pack_dir.clone();
         let mut valid = true;
-        for component in Path::new(&entry.asset).components() {
+        for component in Path::new(asset).components() {
             if let Component::Normal(part) = component {
                 path.push(part);
                 match std::fs::symlink_metadata(&path) {

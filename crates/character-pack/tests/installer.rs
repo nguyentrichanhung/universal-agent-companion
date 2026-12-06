@@ -17,7 +17,8 @@ fn setup() -> (PathBuf, PathBuf) {
         "../../../schemas/examples/rose-chibi.manifest.v1.json"
     ))
     .unwrap();
-    for entry in m["states"].as_object().unwrap().values() {
+    let poses = m["poses"].as_object().into_iter().flat_map(|p| p.values());
+    for entry in m["states"].as_object().unwrap().values().chain(poses) {
         let p = src.join(entry["asset"].as_str().unwrap());
         fs::create_dir_all(p.parent().unwrap()).unwrap();
         image::DynamicImage::new_rgba8(2, 2).save(p).unwrap();
@@ -48,12 +49,13 @@ fn cargo_fallback_is_locked_and_offline() {
     fs::remove_file(d.join("bin/u2ac-pack")).unwrap();
     script(
         &d.join("bin/cargo"),
-        "printf '%s\\n' \"$@\" > \"$TEST_DIR/args\"; exit 1",
+        // The probe `view` succeeds like a current CLI; the real install then fails.
+        "printf '%s\\n' \"$@\" > \"$TEST_DIR/args\"; case \" $* \" in *' view '*) echo '{\"poses\":{\"probe\":{}}}'; exit 0;; esac; exit 1",
     );
     // An installed u2ac-pack (e.g. from the .deb in /usr/bin) would bypass the fallback,
     // so expose only the tools the script needs.
     for tool in [
-        "dirname", "id", "uname", "mkdir", "rm", "mktemp", "cp", "python3",
+        "dirname", "id", "uname", "mkdir", "rm", "mktemp", "cp", "python3", "grep",
     ] {
         let found = ["/usr/bin", "/bin", "/usr/local/bin", "/opt/homebrew/bin"]
             .iter()
@@ -243,4 +245,39 @@ fn installer_reports_unreadable_source_asset_without_leaking_its_path() {
         stderr.contains(&format!("Không đọc được ảnh nguồn của Rose: {relative}")),
         "{stderr}"
     );
+}
+
+#[test]
+fn old_cli_that_drops_pose_images_is_rejected_before_prefs() {
+    let (d, src) = setup();
+    fs::remove_file(d.join("bin/u2ac-pack")).unwrap();
+    // Mimics the v0.2.0 CLI: copies the manifest and state images only.
+    script(
+        &d.join("bin/u2ac-pack"),
+        r#"mkdir -p "$3/rose-chibi" && cp "$2/manifest.json" "$3/rose-chibi/" && python3 -c "
+import json,os,shutil,sys
+s,t=sys.argv[1:]
+for e in json.load(open(s+'/manifest.json'))['states'].values():
+    os.makedirs(os.path.dirname(t+'/'+e['asset']),exist_ok=True); shutil.copy(s+'/'+e['asset'],t+'/'+e['asset'])
+" "$2" "$3/rose-chibi""#,
+    );
+    let output = command(&d, &src).output().unwrap();
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("u2ac-pack"),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(!d.join("config/io.u2ac.companion/prefs.json").exists());
+    let leftovers = std::process::Command::new("find")
+        .arg(d.join("data"))
+        .args(["-name", "rose-chibi"])
+        .output()
+        .unwrap();
+    assert!(
+        leftovers.stdout.is_empty(),
+        "pack written despite old CLI: {}",
+        String::from_utf8_lossy(&leftovers.stdout)
+    );
+    fs::remove_dir_all(d).unwrap();
 }

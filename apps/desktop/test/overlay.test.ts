@@ -142,3 +142,125 @@ it('settles the looping idle pose', async () => {
     expect(idle?.className).toBe(`anim-${view.states.idle.animation} anim-settle`);
   } finally { vi.unstubAllGlobals(); }
 });
+
+async function setupInteractive(failDrag = true) {
+  vi.resetModules();
+  vi.mocked(invoke).mockReset();
+  class ImageStub {
+    src = '';
+    hidden = true;
+    className = '';
+    getAttribute() { return this.src; }
+    async decode() {}
+  }
+  const layers = [new ImageStub(), new ImageStub()];
+  const handlers: Record<string, (event: Record<string, unknown>) => void> = {};
+  vi.stubGlobal('Image', ImageStub);
+  vi.stubGlobal('innerWidth', 320);
+  vi.stubGlobal('innerHeight', 320);
+  vi.stubGlobal('document', {
+    querySelectorAll: () => layers,
+    querySelector: (id: string) => id === '#badge' ? { hidden: true, dataset: {}, setAttribute() {} } : {},
+    addEventListener(name: string, handler: (event: Record<string, unknown>) => void) { handlers[name] = handler; },
+    documentElement: { classList: { toggle() {} } },
+  });
+  const snapshot: UiSnapshot = {
+    schema_version: '1.0', state: 'idle', seq: 1, active_sessions: 0, pending_approvals: 0,
+    connection: 'listening', source: 'live', transient_until_ms: null,
+  };
+  const menuHandlers: ((event: { payload: string }) => void)[] = [];
+  const moveHandlers: ((event: { payload: unknown }) => void)[] = [];
+  vi.mocked(listen).mockImplementation(async (name, handler) => {
+    if (name === 'u2ac://pose-menu') menuHandlers.push(handler as (event: { payload: string }) => void);
+    if (name === 'tauri://move') moveHandlers.push(handler as (event: { payload: unknown }) => void);
+    return () => {};
+  });
+  const interactive = {
+    ...view,
+    poses: { r: { asset_url: 'r.png', animation: 'react-soft' }, m: { asset_url: 'm.png', animation: 'react-soft' }, d: { asset_url: 'd.png', animation: 'react-soft' } },
+    interactions: { ...view.interactions, drag: 'd', zones: [{ id: 'head', x0: 0, y0: 0, x1: 1, y1: 0.5, poses: ['r'] }], menu: [{ id: 'feed', label: 'Cho ăn', poses: ['m'] }] },
+  };
+  vi.mocked(invoke).mockImplementation(async (cmd) => {
+    if (cmd === 'get_prefs') return { reduced_motion: false };
+    if (cmd === 'get_snapshot') return snapshot;
+    if (cmd === 'get_pack_view') return interactive;
+    if (cmd === 'start_drag' && failDrag) throw new Error('no drag');
+    return undefined;
+  });
+  await import('../src/overlay');
+  await vi.waitFor(() => expect(layers.some((layer) => !layer.hidden && layer.src === view.states.idle.asset_url)).toBe(true));
+  const shown = () => layers.filter((layer) => !layer.hidden).map((layer) => layer.src);
+  return { handlers, menuHandlers, moveHandlers, shown };
+}
+
+it('click_on_head_shows_zone_pose', async () => {
+  try {
+    const { handlers, shown } = await setupInteractive();
+    handlers.click({ clientX: 160, clientY: 40, button: 0 });
+    await vi.waitFor(() => expect(shown()).toEqual(['r.png']));
+    expect(invoke).toHaveBeenCalledWith('report_click');
+  } finally { vi.unstubAllGlobals(); }
+});
+
+it('contextmenu_invokes_show_pose_menu_and_menu_event_reacts', async () => {
+  try {
+    const { handlers, menuHandlers, shown } = await setupInteractive();
+    const event = { preventDefault: vi.fn() };
+    handlers.contextmenu(event);
+    expect(event.preventDefault).toHaveBeenCalled();
+    expect(invoke).toHaveBeenCalledWith('show_pose_menu');
+    menuHandlers.forEach((handler) => handler({ payload: 'feed' }));
+    await vi.waitFor(() => expect(shown()).toEqual(['m.png']));
+  } finally { vi.unstubAllGlobals(); }
+});
+
+it('failed_drag_returns_to_state_pose', async () => {
+  try {
+    const { handlers, shown } = await setupInteractive();
+    handlers.pointerdown({ button: 0, clientX: 100, clientY: 100 });
+    handlers.pointermove({ buttons: 1, clientX: 120, clientY: 120 });
+    await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith('start_drag'));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(shown()).toEqual([view.states.idle.asset_url]);
+  } finally { vi.unstubAllGlobals(); }
+});
+
+it('hidden_window_stops_the_tick', async () => {
+  const set = vi.spyOn(globalThis, 'setInterval');
+  const clear = vi.spyOn(globalThis, 'clearInterval');
+  try {
+    const { handlers } = await setupInteractive();
+    const started = set.mock.calls.filter(([, ms]) => ms === 1000).length;
+    expect(started).toBe(1);
+    (document as unknown as { hidden: boolean }).hidden = true;
+    handlers.visibilitychange({});
+    expect(clear).toHaveBeenCalled();
+    (document as unknown as { hidden: boolean }).hidden = false;
+    handlers.visibilitychange({});
+    expect(set.mock.calls.filter(([, ms]) => ms === 1000).length).toBe(2);
+  } finally { set.mockRestore(); clear.mockRestore(); vi.unstubAllGlobals(); }
+});
+
+it('native_drag_ends_when_window_stops_moving', async () => {
+  try {
+    const { handlers, moveHandlers, shown } = await setupInteractive(false);
+    handlers.pointerdown({ button: 0, clientX: 100, clientY: 100 });
+    handlers.pointermove({ buttons: 1, clientX: 120, clientY: 120 });
+    await vi.waitFor(() => expect(shown()).toEqual(['d.png']));
+    moveHandlers.forEach((handler) => handler({ payload: { x: 1, y: 2 } }));
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(shown()).toEqual(['d.png']);
+    await vi.waitFor(() => expect(shown()).toEqual([view.states.idle.asset_url]), { timeout: 1500 });
+  } finally { vi.unstubAllGlobals(); }
+});
+
+it('pointer_move_without_button_ends_drag', async () => {
+  try {
+    const { handlers, shown } = await setupInteractive(false);
+    handlers.pointerdown({ button: 0, clientX: 100, clientY: 100 });
+    handlers.pointermove({ buttons: 1, clientX: 120, clientY: 120 });
+    await vi.waitFor(() => expect(shown()).toEqual(['d.png']));
+    handlers.pointermove({ buttons: 0, clientX: 130, clientY: 130 });
+    await vi.waitFor(() => expect(shown()).toEqual([view.states.idle.asset_url]));
+  } finally { vi.unstubAllGlobals(); }
+});

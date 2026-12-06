@@ -294,3 +294,29 @@ fn cli_rejects_duplicate_manifest_fields_and_trailing_input() {
     }
     std::fs::remove_dir_all(d).unwrap();
 }
+
+#[test]
+fn pose_urls_are_resolved() {
+    let d = copy_pack();
+    std::fs::copy(d.join("poses/idle.png"), d.join("poses/p.png")).unwrap();
+    change_manifest(&d, |m| {
+        m["poses"] =
+            serde_json::json!({ "p": { "asset": "poses/p.png", "animation": "react-soft" } });
+        m["interactions"] = serde_json::json!({ "drag": "p", "variants": { "completed": ["p"] } });
+    });
+    let p = validate_dir(&d).unwrap();
+    let root = p.dir.clone();
+    let v = pack_view(&p, |path| {
+        path.strip_prefix(&root).unwrap().to_string_lossy().into()
+    });
+    assert_eq!(v.poses["p"].asset_url, "poses/p.png");
+    assert_eq!(v.poses["p"].animation, "react-soft");
+    assert_eq!(v.interactions.drag.as_deref(), Some("p"));
+    let schema =
+        serde_json::from_str(include_str!("../../../schemas/pack-view.v1.schema.json")).unwrap();
+    assert!(jsonschema::is_valid(
+        &schema,
+        &serde_json::to_value(&v).unwrap()
+    ));
+    std::fs::remove_dir_all(d).unwrap();
+}

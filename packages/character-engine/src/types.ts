@@ -28,7 +28,22 @@ export interface PackView {
   canvas: { width: number; height: number };
   anchor: { x: number; y: number };
   states: Record<PresentationState, ResolvedState>;
+  poses: Record<string, ResolvedPose>;
+  interactions: Interactions;
   warnings: string[];
+}
+export interface ResolvedPose { asset_url: string; animation: Animation }
+export interface Zone { id: string; x0: number; y0: number; x1: number; y1: number; poses: string[] }
+export interface Interactions {
+  zones: Zone[];
+  busy_click: string[];
+  burst: string[];
+  drag: string | null;
+  menu: { id: string; label: string; poses: string[] }[];
+  idle: { pose: string; months: number[] }[];
+  night: string[];
+  calendar: { date: string; poses: string[] }[];
+  variants: Partial<Record<PresentationState, string[]>>;
 }
 
 export type NoticeKind = 'approval' | 'done';
