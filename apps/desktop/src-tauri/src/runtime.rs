@@ -177,7 +177,10 @@ mod tests {
     #[test]
     fn stalled_peer_does_not_delay_application_until_second_periodic_tick() {
         use std::{thread, time::Duration};
-        const TICK_MS: u64 = 250;
+        // The test drives its own ticks; a long period gives the ordering deadline
+        // (~60 ms after the first tick) ~940 ms of headroom on a loaded CI VM.
+        const TICK_MS: u64 = 1_000;
+        const HOLD_MS: u64 = 250; // ingress::ORDER_HOLD_MS
 
         let mut runtime = Runtime::new(0);
         let inbox = runtime.event_inbox();
@@ -185,7 +188,7 @@ mod tests {
         let first_tick = inbox.now_ms() + TICK_MS;
         // Arrive out of phase: still blocked at the first periodic tick, but
         // eligible well before the second one.
-        thread::sleep(Duration::from_millis(60));
+        thread::sleep(Duration::from_millis(TICK_MS - HOLD_MS + 60));
         let opened_ms = inbox.now_ms();
         let stalled = inbox.open_connection();
         let later = inbox.open_connection();
@@ -199,9 +202,8 @@ mod tests {
             let applied_ms = inbox.now_ms();
             if let Some(snapshot) = snapshot {
                 assert_eq!(snapshot.state, P::Reading);
-                assert!(applied_ms >= opened_ms + TICK_MS, "bypassed a live blocker");
-                // The old code only applied at the second periodic tick; waking at the
-                // ordering deadline (first_tick + 60 ms) leaves ~190 ms for a loaded CI VM.
+                assert!(applied_ms >= opened_ms + HOLD_MS, "bypassed a live blocker");
+                // The old code only applied at the second periodic tick.
                 let delay = applied_ms - received_ms;
                 assert!(
                     applied_ms < first_tick + TICK_MS,
