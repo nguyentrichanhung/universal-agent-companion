@@ -1,6 +1,5 @@
 import type { Animation, PackView, PresentationState, UiSnapshot } from './types';
 
-export const CORE_STATES = ['idle', 'processing', 'working', 'waiting', 'completed', 'error'] as const;
 // Resting poses play their loop briefly, then hold still to keep idle CPU near zero.
 const resting: ReadonlySet<PresentationState> = new Set(['idle', 'sleeping', 'unknown', 'disconnected']);
 const working: ReadonlySet<PresentationState> = new Set(['working', 'coding', 'reading', 'searching', 'terminal', 'testing', 'processing']);

@@ -17,13 +17,14 @@ Viết trước khi đo; bảng dưới không phải kết quả. Đo bản rel
 
 ## Kết quả (05/12/2026)
 
-Máy Linux: Xeon Gold 6230 (20 lõi vật lý, 40 CPU logic), 125 GiB, Ubuntu 22.04.5, GNOME Xorg, NVIDIA RTX A5000, tải nền 18–33 (máy dùng chung). Mac: M1, macOS 15.7.7. Mỗi lượt đo 60 s, lấy mẫu mỗi giây; số trong bảng là trung bình của từng lượt, theo thứ tự chạy.
+Máy Linux: Xeon Gold 6230 (20 lõi vật lý, 40 CPU logic), 125 GiB, Ubuntu 22.04.5, GNOME Xorg, NVIDIA RTX A5000, tải nền 18–33 (máy dùng chung). Mac: M1, macOS 15.7.7. Các lượt đo CPU và RSS ban đầu: mỗi lượt 60 s, lấy mẫu mỗi giây; số trong bảng là trung bình của từng lượt, theo thứ tự chạy. Lượt đo PSS lấy mẫu mỗi 5 s (xem mục đổi chỉ tiêu).
 
 | Chỉ số | Mục tiêu | Linux | Mac |
 |---|---:|---|---|
-| RAM toàn cây, một nhân vật | < 150 MB | **không đạt:** RSS cộng dồn 323,6 MiB (pack thử, rảnh), 327,0 MiB (pack thử, đang chờ duyệt), 334,6 MiB (Rose, gói `rc.3`) | chưa kết luận (xem dưới) |
+| RAM toàn cây, một nhân vật — theo phương pháp ban đầu (RSS cộng dồn) | < 150 MB | **không đạt:** 323,6 MiB (pack thử, rảnh), 327,0 MiB (pack thử, đang chờ duyệt), 334,6 MiB (Rose, gói `rc.3`). Trên cấu hình Linux này, riêng cửa sổ WebKitGTK 4.1 trống đã vượt chỉ tiêu (xem mục đổi chỉ tiêu) | chưa kết luận (xem dưới) |
+| RAM toàn cây — chỉ tiêu PSS (đổi ngày 06/12/2026, sau khi đo) | < 150 MB | sau bản giảm RAM: Rose rảnh 138,0 / 138,1 / 139,3 MB **đạt**; Rose đang chờ duyệt 151,5 / 145,8 / 150,9 MB **sát ngưỡng, 2/3 lượt vượt**; pack thử rảnh 136,0–136,1 MB, đang chờ duyệt 137,8–139,1 MB **đạt** | footprint 77 MB trong một lần chụp trên gói thử `rc.4`: dưới 150 MB ở lần chụp đó, không phải kết quả PSS 3 lượt (xem dưới) |
 | CPU idle | < 1% một lõi | **đạt:** 0,47 / 0,38 / 0,18% (pack thử, bản build có bản sửa hoạt ảnh, trước khi đóng gói `rc.3`); 0,32% (Rose, gói `rc.3`) | chưa kết luận |
-| CPU animation | < 5% một lõi | **đạt:** 2,91 / 3,37 / 3,34% (đang chờ duyệt, dòng tin hiện; cùng bản build) | chưa đo |
+| CPU animation | < 5% một lõi | **đạt:** 2,91 / 3,37 / 3,34% (đang chờ duyệt, dòng tin hiện; cùng bản build). Sau bản giảm RAM: idle 0,35 / 0,37 / 0,33%, animation 3,71 / 3,55 / 3,66% | chưa đo |
 | Sự kiện đến khung hình p95 | < 100 ms | **chưa kết luận:** phương pháp đo cho 96/100 lần bỏ sót, p95 = +∞ (xem dưới) | chưa đo |
 | Đổi pack cache nóng | < 1 s | chưa đo | chưa đo |
 | Phiên đồng thời | ≥ 10 | 12 phiên tổng hợp qua socket thật (test tự động) | 4 phiên Codex thật song song |
@@ -34,3 +35,27 @@ Máy Linux: Xeon Gold 6230 (20 lõi vật lý, 40 CPU logic), 125 GiB, Ubuntu 22
 **Độ trễ (Linux):** 100 sự kiện xen kẽ hai pose Rose khác nhau 22% điểm ảnh, giảm chuyển động bật, hiệu chỉnh 74 ms (trong khoảng 0–1 s), timestamp ffmpeg là giây epoch. Theo phương pháp (khớp ảnh tham chiếu ≤ 2%): 96/100 bỏ sót, p95 = +∞. Lý do có thể: lỗi bóng ma của WebKitGTK để lại vết ảnh cũ nên khung mới không khớp ảnh tham chiếu ([báo lỗi](../upstream/webkitgtk-transparent-ghost.md)). Phép tính bổ sung **không thuộc phương pháp** (khung đầu tiên khác > 10% so với khung trước khi gửi) cho 0 bỏ sót, p50 21,5 ms, p95 33,0 ms, max 38,0 ms. Phép này không chứng minh khung đó là pose đích. Script đo chưa được review độc lập.
 
 **Mac:** đo cây tiến trình của app được CPU trung bình 0,07–0,40% và RSS trung bình 9–26 MiB mỗi lượt (mẫu đơn lẻ 8,75–32,03 MiB). Không kết luận được, vì trên macOS các tiến trình WebKit (WebContent, GPU, Networking) không thuộc cây tiến trình của app nên script bỏ sót chúng. Lúc đo, màn hình có thể đang khoá (RSS giảm dần giữa các lượt).
+
+## Đổi chỉ tiêu RAM (06/12/2026)
+
+Chỉ tiêu RAM ở trên viết trước khi đo, tính bằng tổng RSS của cây tiến trình. Cách tính này đếm thư viện dùng chung (WebKitGTK, JavaScriptCore, driver đồ hoạ) một lần cho mỗi tiến trình. Trên cấu hình Linux này, ngay cả một cửa sổ WebKitGTK 4.1 trống, không có mã app (chương trình C tối thiểu, 3 lượt × 60 s), đã vượt chỉ tiêu RSS ban đầu: 291,7–293,2 MiB (306–307 MB). Kết quả "không đạt" theo RSS ở bảng trên được giữ nguyên.
+
+Chủ dự án quyết định ngày 06/12/2026: đổi chỉ tiêu RAM sang **tổng PSS** (proportional set size: trang dùng chung được chia đều cho các tiến trình cùng dùng) và cắt giảm bộ nhớ. Đây là thay đổi chỉ tiêu **sau khi đã đo**.
+
+**Cách đo PSS (Linux):** tắt app thật; chạy app với HOME/XDG tạm, chờ 20 s (thêm 10 s sau khi gửi sự kiện nếu đo trạng thái chờ duyệt); kiểm, trong các tệp `/proc/PID/maps` đọc được tại thời điểm ngay trước khi lấy mẫu, không có tiến trình nào khác ánh xạ `libwebkit2gtk-4.1` hoặc `libjavascriptcoregtk-4.1` (nếu có, PSS bị chia nhỏ và kết quả không hợp lệ); lấy `/proc/PID/smaps_rollup` của cả cây mỗi 5 s trong 60 s, 3 lượt; so trung bình với 150.000.000 byte. Trạng thái "chờ duyệt" gồm một phiên đang chạy công cụ và một phiên chờ duyệt, dòng tin hiện. Script đo lưu ngoài repo và chưa được review độc lập.
+
+**Bản giảm RAM:** bộ nhớ đệm pose của overlay giữ tối đa hai mục (trước đây 24; WebKit có thể còn giữ ảnh đã giải mã riêng) và không giải mã sẵn các pose chính khi nạp pack; trên Linux, app đặt `WEBKIT_DISABLE_DMABUF_RENDERER=1` và `JSC_useJIT=false` khi khởi động, trừ khi người dùng đã tự đặt. Thử nghiệm cho thấy chế độ cache tối thiểu của WebKit (`DocumentViewer`) không giảm mà tăng nhẹ, nên không dùng.
+
+| Trường hợp (PSS, MB) | Trước | Sau |
+|---|---|---|
+| Rose rảnh | 159,7 / 159,8 / 160,2 | 138,0 / 138,1 / 139,3 |
+| Rose đang chờ duyệt | 166,8 / 167,9 / 170,1 | 151,5 / 145,8 / 150,9 |
+| Pack thử rảnh | 148,9 / 148,2 / 148,7 | 136,1 / 136,1 / 136,0 |
+| Pack thử đang chờ duyệt | 150,9 / 150,8 / 150,6 | 139,1 / 137,8 / 138,4 |
+
+**Giới hạn:**
+- Rose khi chờ duyệt vẫn sát ngưỡng: ở trạng thái này app giải mã thêm pose "chờ duyệt" riêng của Rose. Pack thử không có pose này nên dùng lại ảnh nghỉ; vì thế số đo của pack thử ở trạng thái chờ duyệt không đại diện cho pack có đủ pose. Bật giảm chuyển động không làm số đo của Rose giảm rõ (143,0–145,5 MiB).
+- PSS phụ thuộc kích thước ảnh của pack; chưa có giới hạn ngân sách ảnh cho pack.
+- Tắt dmabuf: một cặp ảnh chụp Rose sau nhiều lần đổi pose, trên bản thử nghiệm B, bật và tắt dmabuf: không thấy bóng ma nặng hơn rõ rệt trong cặp ảnh đó (`observed`). Bản cuối chưa được so bằng ảnh theo cách này. Chủ dự án báo đổi pose trên Mac mượt, không chớp trống, trên gói thử `rc.4` có phần giữ hai ảnh (`reported`).
+- **Mac:** đo bằng `footprint` của macOS (cùng số "Memory" của Activity Monitor) cho tiến trình app và 4 tiến trình WebKit khởi động cùng giây với app (GPU, Networking, hai WebContent cho cửa sổ nhân vật và dòng tin): tổng 77 MB (app 26, WebContent 20 và 12, GPU 13, Networking 6). Đây là một lần chụp trên gói thử `0.2.0-rc.4` (chỉ có phần giữ hai ảnh), sau khi chủ dự án chạy Claude và Codex; chưa đo 3 lượt × 60 s.
+

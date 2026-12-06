@@ -918,10 +918,28 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+/// WebKitGTK settings that cut ~10 MiB PSS for the character window (see PERFORMANCE.md);
+/// a value the user already set wins.
+#[cfg(target_os = "linux")]
+fn webkit_memory_env(is_set: impl Fn(&str) -> bool) -> Vec<(&'static str, &'static str)> {
+    [
+        ("WEBKIT_DISABLE_DMABUF_RENDERER", "1"),
+        ("JSC_useJIT", "false"),
+    ]
+    .into_iter()
+    .filter(|(name, _)| !is_set(name))
+    .collect()
+}
+
 fn main() -> tauri::Result<()> {
     // Everything the app creates (its dirs, prefs, the webview's data dir) stays private,
     // whatever the user's umask: u2ac-setup refuses a group-writable data dir it does not own.
     unsafe { libc::umask(0o077) };
+    // Before any thread starts; WebKit's helper processes inherit these.
+    #[cfg(target_os = "linux")]
+    for (name, value) in webkit_memory_env(|name| std::env::var_os(name).is_some()) {
+        std::env::set_var(name, value);
+    }
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
@@ -983,6 +1001,23 @@ mod common;
 mod tests {
     use super::{common::TestDir, Settings};
     use std::fs;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn webkit_memory_env_keeps_user_values() {
+        use super::webkit_memory_env;
+        assert_eq!(
+            webkit_memory_env(|_| false),
+            [
+                ("WEBKIT_DISABLE_DMABUF_RENDERER", "1"),
+                ("JSC_useJIT", "false")
+            ]
+        );
+        assert_eq!(
+            webkit_memory_env(|name| name == "JSC_useJIT"),
+            [("WEBKIT_DISABLE_DMABUF_RENDERER", "1")]
+        );
+    }
 
     #[test]
     fn notice_command_only_answers_the_notice_window() {

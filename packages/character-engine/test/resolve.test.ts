@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import viewJson from '../../../fixtures/golden/pack-view.test-pack.json';
-import { resolvePose, SnapshotGate, CORE_STATES, type PackView, type UiSnapshot, type PresentationState } from '../src/index';
+import { resolvePose, SnapshotGate, type PackView, type UiSnapshot, type PresentationState } from '../src/index';
 
 const view = viewJson as PackView;
 const snapshot: UiSnapshot = { schema_version: '1.0', state: 'working', active_sessions: 2, pending_approvals: 0, connection: 'listening', source: 'live', transient_until_ms: null, seq: 1 };
@@ -31,7 +31,6 @@ describe('presentation', () => {
     expect(resolvePose({ ...snapshot, source: 'demo' }, view, { reducedMotion: false }).label).toBe('demo');
     expect(pose('working').label).toBeNull();
   });
-  it('exports the core preload states', () => expect(CORE_STATES).toEqual(['idle', 'processing', 'working', 'waiting', 'completed', 'error']));
   it('rejects equal and older snapshots without changing the accepted sequence', () => {
     const gate = new SnapshotGate();
     expect(gate.accept({ ...snapshot, seq: 0 })).toBe(true);
