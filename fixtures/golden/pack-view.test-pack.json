@@ -121,5 +121,17 @@
       "from_state": "idle"
     }
   },
+  "poses": {},
+  "interactions": {
+    "zones": [],
+    "busy_click": [],
+    "burst": [],
+    "drag": null,
+    "menu": [],
+    "idle": [],
+    "night": [],
+    "calendar": [],
+    "variants": {}
+  },
   "warnings": []
 }

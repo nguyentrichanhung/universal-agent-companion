@@ -1,5 +1,5 @@
 use crate::{
-    manifest::{Anchor, Canvas},
+    manifest::{Anchor, Canvas, Interactions},
     ValidPack,
 };
 use serde::Serialize;
@@ -32,7 +32,14 @@ pub struct PackView {
     pub canvas: Canvas,
     pub anchor: Anchor,
     pub states: BTreeMap<S, ResolvedState>,
+    pub poses: BTreeMap<String, ResolvedPose>,
+    pub interactions: Interactions,
     pub warnings: Vec<String>,
+}
+#[derive(Debug, Clone, Serialize)]
+pub struct ResolvedPose {
+    pub asset_url: String,
+    pub animation: String,
 }
 pub fn pack_view(p: &ValidPack, url_for: impl Fn(&Path) -> String) -> PackView {
     let m = &p.manifest;
@@ -66,6 +73,23 @@ pub fn pack_view(p: &ValidPack, url_for: impl Fn(&Path) -> String) -> PackView {
             )
         })
         .collect();
+    let poses = m
+        .poses
+        .iter()
+        .map(|(id, pose)| {
+            let asset_path = p.dir.join(&pose.asset);
+            let path = p
+                .files
+                .iter()
+                .find(|path| **path == asset_path)
+                .expect("validated asset");
+            let resolved = ResolvedPose {
+                asset_url: url_for(path),
+                animation: pose.animation.clone(),
+            };
+            (id.clone(), resolved)
+        })
+        .collect();
     PackView {
         schema_version: "1.0".into(),
         id: m.id.clone(),
@@ -80,6 +104,8 @@ pub fn pack_view(p: &ValidPack, url_for: impl Fn(&Path) -> String) -> PackView {
             y: m.anchor.y,
         },
         states,
+        poses,
+        interactions: m.interactions.clone(),
         warnings: vec![],
     }
 }
