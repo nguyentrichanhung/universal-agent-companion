@@ -175,46 +175,22 @@ mod tests {
     }
 
     #[test]
-    fn stalled_peer_does_not_delay_application_until_second_periodic_tick() {
-        const TICK_MS: u64 = 1_000;
-        const HOLD_MS: u64 = 250; // ingress::ORDER_HOLD_MS
+    fn stalled_peer_blocks_the_tick_until_the_hold_expires() {
+        // The deadline wake itself is covered by
+        // ingress::tests::waiter_wakes_when_the_blocker_hold_expires.
+        let (mut runtime, clock) = runtime_with_clock();
+        assert_eq!(runtime.tick(0).unwrap().state, P::Idle);
+        let inbox = runtime.event_inbox();
+        let stalled = inbox.open_connection();
+        let later = inbox.open_connection();
+        inbox.push(later, demo_script()[2].1.clone());
+        inbox.close_connection(later);
 
-        // Retry if the machine stalls past the hold before the blocked tick is observed.
-        for _ in 0..5 {
-            let mut runtime = Runtime::new(0);
-            let inbox = runtime.event_inbox();
-            assert_eq!(runtime.tick(inbox.now_ms()).unwrap().state, P::Idle);
-            let opened_ms = inbox.now_ms();
-            let stalled = inbox.open_connection();
-            let later = inbox.open_connection();
-            inbox.push(later, demo_script()[2].1.clone());
-            inbox.close_connection(later);
-
-            let first_tick = inbox.now_ms();
-            let blocked = runtime.tick(first_tick);
-            if inbox.now_ms() >= opened_ms + HOLD_MS {
-                inbox.close_connection(stalled);
-                continue;
-            }
-            assert!(blocked.is_none(), "bypassed a live blocker");
-
-            // Wake at the ordering deadline, not at the next periodic tick.
-            let next_tick = first_tick + TICK_MS;
-            inbox.wait_for_tick(next_tick);
-            let applied_ms = inbox.now_ms();
-            let snapshot = runtime
-                .tick(applied_ms)
-                .expect("event applied after the hold");
-            assert_eq!(snapshot.state, P::Reading);
-            assert!(
-                applied_ms >= opened_ms + HOLD_MS,
-                "applied before the hold expired"
-            );
-            assert!(applied_ms < next_tick, "waited for the next periodic tick");
-            inbox.close_connection(stalled);
-            return;
-        }
-        panic!("too slow to observe the blocked tick in 5 attempts");
+        clock.store(10, Relaxed);
+        assert!(runtime.tick(10).is_none(), "bypassed a live blocker");
+        clock.store(250, Relaxed);
+        assert_eq!(runtime.tick(250).unwrap().state, P::Reading);
+        inbox.close_connection(stalled);
     }
 
     #[test]

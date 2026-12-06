@@ -75,6 +75,21 @@ impl InboxState {
             (age_ms < ORDER_HOLD_MS).then(|| (seq, ORDER_HOLD_MS - age_ms))
         })
     }
+
+    /// How long the runtime may sleep before draining or ticking; 0 means now.
+    fn wait_ms(&self, now_ms: u64, next_tick_ms: u64) -> u64 {
+        let wait_ms = next_tick_ms.saturating_sub(now_ms);
+        if self.pending.is_empty() {
+            return wait_ms;
+        }
+        match self.ordering_barrier(now_ms) {
+            // Wake when the oldest live blocker's hold expires, not at the next tick.
+            Some((seq, remaining_ms)) if self.pending.iter().all(|item| item.0 > seq) => {
+                wait_ms.min(remaining_ms)
+            }
+            _ => 0,
+        }
+    }
 }
 
 /// Shared bounded backlog between Unix socket workers and the runtime.
@@ -128,16 +143,7 @@ impl EventInbox {
         let (mutex, changed) = &*self.shared;
         let mut state = mutex.lock().unwrap();
         loop {
-            let now_ms = self.now_ms();
-            let mut wait_ms = next_tick_ms.saturating_sub(now_ms);
-            if !state.pending.is_empty() {
-                match state.ordering_barrier(now_ms) {
-                    Some((seq, remaining_ms)) if state.pending.iter().all(|item| item.0 > seq) => {
-                        wait_ms = wait_ms.min(remaining_ms);
-                    }
-                    _ => return,
-                }
-            }
+            let wait_ms = state.wait_ms(self.now_ms(), next_tick_ms);
             if wait_ms == 0 {
                 return;
             }
@@ -659,6 +665,32 @@ mod tests {
         let received = events.pop().unwrap();
         assert_eq!(received.event, event(2));
         assert_eq!(received.received_ms, 0);
+    }
+
+    #[test]
+    fn waiter_wakes_when_the_blocker_hold_expires() {
+        let (inbox, clock) = EventInbox::test_clock(0);
+        let wait =
+            |now_ms, next_tick_ms| inbox.shared.0.lock().unwrap().wait_ms(now_ms, next_tick_ms);
+        assert_eq!(
+            wait(10, 1_000),
+            990,
+            "nothing pending: sleep until the tick"
+        );
+        let _stuck = inbox.open_connection();
+        let b = inbox.open_connection();
+        inbox.push(b, event(2));
+        inbox.close_connection(b);
+
+        clock.store(10, Relaxed);
+        assert!(inbox.drain().is_empty(), "live blocker holds the event");
+        assert_eq!(
+            wait(10, 1_000),
+            240,
+            "wake at the hold deadline, not the tick"
+        );
+        assert_eq!(wait(10, 100), 90, "an earlier tick still wins");
+        assert_eq!(wait(250, 1_000), 0, "hold expired: drain now");
     }
 
     #[test]
