@@ -13,8 +13,10 @@ Máy Linux của chủ dự án, màn hình `:0` (GNOME Xorg). App build release
 | Rảnh > 60 s | `observed`: chụp mỗi 1,6 s. Có một ảnh hoạt động lúc rảnh hiện khoảng 8 s rồi về ảnh chính. |
 | Lượt Claude thật (`claude -p`, có gọi Bash) | `observed`: các trạng thái processing → terminal → processing → completed → idle. Lúc xong, Rose hiện ảnh biến thể (cười). |
 | App v0.2.0 cũ đọc manifest mới | `observed`: sau khi chạy lại v0.2.0 với gói Rose mới, log ghi `STATE idle`, không có lỗi. |
-| Ban đêm, ngày lễ, lọc theo tháng | `untested` khi chạy thật. Chỉ có unit test (`director.test.ts`). |
-| macOS | `untested`. |
+| Ban đêm | `observed` (07/12 00:2x, bản `.deb` cài từ `main`): ảnh nền là tư thế đêm. Khi bấm, bấm 3 lần, chọn menu "Chọc" hoặc kéo, Rose hiện ảnh phản ứng rồi trở lại tư thế đêm. |
+| Ngày lễ, lọc theo tháng | `untested` khi chạy thật. Chỉ có unit test (`director.test.ts`). |
+| Linux, bản `.deb` từ `main` | `observed` (07/12): đã cài bằng `dpkg -i`. Bấm đầu, bấm 3 lần, menu "Chọc" và kéo đều hoạt động. |
+| macOS 15.7.7 (M1), app build từ `main` | Đã cài vào `/Applications`; bản cũ sao lưu tại `~/u2ac-rose/U2AC.app.pre-rose`. Gói Rose 89 ảnh cài trong 1,11 s. `u2ac-pack view` mất 0,34–0,37 s, **đạt ngưỡng 2 s**. `observed` qua ảnh chụp (chạy trong Terminal sau khi chủ dự án cấp quyền ghi màn hình, lúc 00:4x): ảnh nền là tư thế đêm. Bấm đầu, bấm bụng và bấm nhanh 3 lần cho ra ba ảnh khác nhau, rồi Rose về tư thế đêm. Trong lúc kéo hiện `pick-up`, khoảng 2,5 s sau khi thả thì về tư thế đêm. Kéo được cả khi Finder đang là ứng dụng phía trước, nhưng sau khi kéo U2AC thành ứng dụng phía trước. Menu chuột phải `observed` (sau khi cấp quyền Accessibility cho Terminal): menu Cho ăn / Chọc / Khen mở ra, ứng dụng phía trước vẫn là Finder lúc menu mở và sau khi chọn (không lấy focus). Chọn "Cho ăn" thì Rose ăn bánh (`POSE_MENU pick=feed`). Lượt Claude thật (`claude -p` gọi Bash) `observed`: processing → terminal → processing → completed → idle, ảnh đổi theo. Lúc rảnh ban đêm: trong 67 s Rose giữ tư thế đêm, đúng thứ tự ưu tiên (đêm đứng trước hoạt động lúc rảnh). Hoạt động lúc rảnh ban ngày trên Mac `untested`. |
 | RAM / CPU | `untested` đợt này. Bộ nhớ đệm vẫn 2 ảnh. Đồng hồ 1 s chỉ vẽ lại khi ảnh đổi và dừng khi cửa sổ ẩn. |
 
 Giới hạn đã biết: ảnh cũ của WebKitGTK vẫn còn lóe lại khi đổi ảnh (lỗi đã ghi từ trước, xem README).
