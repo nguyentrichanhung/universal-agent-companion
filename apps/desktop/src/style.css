@@ -9,6 +9,13 @@
   user-select: none;
 }
 .overlay body { display: grid; place-items: center; font: 14px system-ui, sans-serif; }
+/* Must stay fully opaque: any alpha lets WebKitGTK ghosts show through (Linux only). */
+.overlay.opaque-backdrop body {
+  box-sizing: border-box;
+  background: #f7f2ee;
+  border: 1px solid #d9cfc8;
+  border-radius: 28px;
+}
 .overlay img {
   position: absolute;
   inset: 0;

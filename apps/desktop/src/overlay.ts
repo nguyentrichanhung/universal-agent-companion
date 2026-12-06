@@ -133,6 +133,9 @@ document.addEventListener('visibilitychange', () => {
   render();
 });
 document.documentElement.classList.toggle('hidden-window', document.hidden);
+// WebKitGTK keeps stale pixels in transparent areas (docs/upstream/webkitgtk-transparent-ghost.md);
+// an opaque backdrop is repainted on every swap, so no ghost can show through it.
+document.documentElement.classList.toggle('opaque-backdrop', /Linux/.test(navigator.userAgent));
 void init().catch(() => showStatus('Không tải được nhân vật'));
 
 // Wait for motion before dragging so a stationary press still emits a click.
