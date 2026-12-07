@@ -414,7 +414,7 @@ fn validate_dir_includes_pose_files() {
 }
 
 #[test]
-fn rose_example_reaches_89_poses() {
+fn rose_example_reaches_92_poses() {
     let m = load_manifest(EXAMPLE).unwrap();
     let i = &m.interactions;
     let mut ids: Vec<&String> = i.zones.iter().flat_map(|z| &z.poses).collect();
@@ -429,19 +429,75 @@ fn rose_example_reaches_89_poses() {
     ids.extend(i.idle.iter().map(|x| &x.pose));
     ids.extend(i.calendar.iter().flat_map(|x| &x.poses));
     ids.extend(i.variants.values().flatten());
+    ids.extend(
+        [&i.dock.left, &i.dock.right, &i.dock.bottom]
+            .into_iter()
+            .flatten()
+            .map(|d| &d.pose),
+    );
     let mut assets: std::collections::BTreeSet<&String> =
         m.states.values().map(|s| &s.asset).collect();
     assets.extend(ids.iter().map(|id| &m.poses[*id].asset));
-    assert_eq!(assets.len(), 89);
-    assert!(assets
-        .iter()
-        .all(|a| a.starts_with("assets/generated/") && !a.ends_with("-peek.webp")));
+    assert_eq!(assets.len(), 92);
+    assert!(assets.iter().all(|a| a.starts_with("assets/generated/")));
     assert_eq!(
         m.poses.len(),
-        89 - 18
+        92 - 18
             + m.poses
                 .values()
                 .filter(|p| m.states.values().any(|s| s.asset == p.asset))
                 .count()
     );
+}
+
+#[test]
+fn dock_and_effect_are_optional() {
+    let m = load_manifest(include_str!("../../../characters/test-pack/manifest.json")).unwrap();
+    assert!(m.interactions.dock.left.is_none());
+    assert!(m.interactions.dock.right.is_none());
+    assert!(m.interactions.dock.bottom.is_none());
+    assert!(m.interactions.menu.iter().all(|item| item.effect.is_none()));
+    let m = with(|j| {
+        j["interactions"] =
+            serde_json::json!({"menu":[{"id":"feed","label":"Cho ăn","poses":["p"]}]})
+    })
+    .unwrap();
+    assert!(m.interactions.menu[0].effect.is_none());
+}
+
+#[test]
+fn dock_rejects_unknown_pose() {
+    let err = with(|j| {
+        j["interactions"] = serde_json::json!({"dock":{"left":{"pose":"nope","inset":0.1}}})
+    })
+    .unwrap_err();
+    assert!(
+        err.contains("interactions.dock.left: tư thế nope không có trong poses"),
+        "{err}"
+    );
+}
+
+#[test]
+fn dock_rejects_bad_inset() {
+    for inset in [-0.1, 0.5] {
+        let err = with(|j| {
+            j["interactions"] = serde_json::json!({"dock":{"left":{"pose":"p","inset":inset}}})
+        })
+        .unwrap_err();
+        assert!(err.contains("interactions.dock.left.inset"), "{err}");
+    }
+}
+
+#[test]
+fn dock_rejects_unknown_side() {
+    assert!(with(
+        |j| j["interactions"] = serde_json::json!({"dock":{"top":{"pose":"p","inset":0.1}}})
+    )
+    .is_err());
+}
+
+#[test]
+fn menu_effect_rejects_unknown_value() {
+    let err = with(|j| j["interactions"] = serde_json::json!({"menu":[{"id":"feed","label":"Cho ăn","poses":["p"],"effect":"fire"}]})).unwrap_err();
+    assert!(err.contains("interactions.menu.feed.effect"), "{err}");
 }

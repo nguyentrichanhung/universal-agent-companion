@@ -266,6 +266,14 @@
                 "items": {
                   "type": "string"
                 }
+              },
+              "effect": {
+                "enum": [
+                  "hearts",
+                  "anger",
+                  "sparkle",
+                  null
+                ]
               }
             }
           }
@@ -351,6 +359,66 @@
             "maxItems": 64,
             "items": {
               "type": "string"
+            }
+          }
+        },
+        "dock": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "left": {
+              "type": "object",
+              "required": [
+                "pose",
+                "inset"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "pose": {
+                  "type": "string"
+                },
+                "inset": {
+                  "type": "number",
+                  "minimum": 0,
+                  "exclusiveMaximum": 0.5
+                }
+              }
+            },
+            "right": {
+              "type": "object",
+              "required": [
+                "pose",
+                "inset"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "pose": {
+                  "type": "string"
+                },
+                "inset": {
+                  "type": "number",
+                  "minimum": 0,
+                  "exclusiveMaximum": 0.5
+                }
+              }
+            },
+            "bottom": {
+              "type": "object",
+              "required": [
+                "pose",
+                "inset"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "pose": {
+                  "type": "string"
+                },
+                "inset": {
+                  "type": "number",
+                  "minimum": 0,
+                  "exclusiveMaximum": 0.5
+                }
+              }
             }
           }
         }
