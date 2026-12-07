@@ -33,6 +33,18 @@ describe('dialogue schemas', () => {
     expect(viewOk({ ...view, dialogue: { ...parsed, lines: { 'future.key': [{ text: 'Em đây!' }] } } })).toBe(true);
   });
 
+  it('enforces language, address, and text property bounds', () => {
+    for (const lang of ['', 'vi!']) {
+      expect(manifestOk({ ...manifest, dialogue: { file: 'dialogue.vi.json', lang } })).toBe(false);
+    }
+    for (const value of ['', '😀'.repeat(49)]) {
+      expect(viewOk({ ...view, dialogue: { ...parsed, address: { ...parsed.address, default: value } } })).toBe(false);
+      expect(viewOk({ ...view, dialogue: { ...parsed, address: { ...parsed.address, choices: [value] } } })).toBe(false);
+    }
+    expect(viewOk({ ...view, dialogue: { ...parsed, lines: { key: [{ text: '' }] } } })).toBe(false);
+    expect(viewOk({ ...view, dialogue: { ...parsed, address: { default: '😀'.repeat(48), choices: ['😀'.repeat(48)] }, lines: { key: [{ text: '😀'.repeat(140) }] } } })).toBe(true);
+  });
+
   it('parsed_shape_is_strict', () => {
     for (const dialogue of [
       { file: 'dialogue.vi.json', lang: 'vi' },

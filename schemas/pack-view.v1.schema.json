@@ -514,12 +514,16 @@
           "additionalProperties": false,
           "properties": {
             "default": {
-              "type": "string"
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 48
             },
             "choices": {
               "type": "array",
               "items": {
-                "type": "string"
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 48
               }
             }
           }
@@ -544,7 +548,8 @@
       "properties": {
         "text": {
           "type": "string",
-          "maxLength": 140
+          "maxLength": 140,
+          "minLength": 1
         },
         "pose": {
           "type": "string"
