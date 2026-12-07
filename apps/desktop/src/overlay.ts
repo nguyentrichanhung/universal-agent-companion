@@ -2,7 +2,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { ExtendedCues, weatherEffect, LruCache, MAX_PARTICLES, particleBurst, inSpeechQuietHours, PoseDirector, SnapshotGate, SpeechDirector, speechBlocked, tiltFor, zoneAt } from '@u2ac/character-engine';
 import type { ExtendedSpeechKey, GrowthSpeechKey, PackView, Reaction, Shape, SpeechEvent, SpeechOffer, SpeechPrefs, UiSnapshot } from '@u2ac/character-engine';
-import { watchPack, watchPrefs, watchValue, watchWeather, type Feature, type Prefs, type WeatherView } from './ipc';
+import { watchPack, watchPrefs, watchValue, watchWeather, type BubbleAck, type Feature, type Prefs, type WeatherView } from './ipc';
 import { growthEvent, watchGrowth } from './growth-ipc';
 import type { GrowthCue, GrowthKind, GrowthSummary } from './growth-ipc';
 import { modeLabel, showBusyGlow, stateLabels } from './label';
@@ -868,16 +868,16 @@ function createSpeechWiring() {
     inFlightKey = offer.key;
     const voiceId = offer.audioUrl && voiceAllowed() ? ++nextVoiceId : undefined;
     pendingVoiceId = voiceId;
-    const displayed = await invoke<boolean>('show_bubble', {
+    const ack = await invoke<BubbleAck>('show_bubble', {
       text: offer.text, durationMs: offer.durationMs, ...(voiceId === undefined ? {} : { voiceId, audioUrl: offer.audioUrl }),
-    }).catch(() => false);
+    }).catch(() => undefined);
     showInFlight = false;
     inFlightKey = undefined;
     const voiceCurrent = voiceId !== undefined && pendingVoiceId === voiceId;
     pendingVoiceId = undefined;
-    if (requested === revision && growthIsSafe() && selector.settle(offer.offerId, displayed === true ? performance.now() : null)) {
+    if (requested === revision && growthIsSafe() && selector.settle(offer.offerId, ack?.displayed === true ? performance.now() : null)) {
       stopVoice(); // A replacement needs to stop the previous line even if the new one has no clip.
-      if (voiceCurrent && offer.audioUrl && voiceAllowed()) {
+      if (ack?.voiceAuthorized === true && voiceCurrent && offer.audioUrl && voiceAllowed()) {
         voicePlayer ??= createVoicePlayer(new Audio(), () => console.error('Không phát được giọng đọc Rose'));
         playingVoiceId = voiceId;
         voicePlayer.start(offer.audioUrl, appPrefs?.voice_volume ?? 60);

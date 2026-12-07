@@ -594,51 +594,79 @@ pub(super) fn attention(snapshot: &UiSnapshot) -> bool {
     )
 }
 
+#[derive(Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct BubbleAck {
+    displayed: bool,
+    voice_authorized: bool,
+}
+
+fn present_line(
+    prefs: &Prefs,
+    voice: Option<(u64, String)>,
+    grant: impl FnOnce(&str) -> Result<(), &'static str>,
+    display: impl FnOnce(Option<u64>) -> Result<bool, &'static str>,
+) -> Result<BubbleAck, &'static str> {
+    // Native prefs may be newer than the overlay's; revoking voice must not discard text.
+    let voice_id = if let Some((id, url)) = voice.filter(|_| prefs.feature_enabled(Feature::Voice))
+    {
+        grant(&url)?;
+        Some(id)
+    } else {
+        None
+    };
+    let displayed = display(voice_id)?;
+    Ok(BubbleAck {
+        displayed,
+        voice_authorized: displayed && voice_id.is_some(),
+    })
+}
+
 fn show_line(
     main: &WebviewWindow,
     shell: &Shell,
     line: (String, u64),
     audition: bool,
     voice: Option<(u64, String)>,
-) -> Result<bool, &'static str> {
+) -> Result<BubbleAck, &'static str> {
     if !shell.avatar_visible.load(Ordering::Relaxed)
         || shell.pack.lock().unwrap().dialogue().is_none()
     {
-        return Ok(false);
+        return Ok(BubbleAck::default());
     }
     let prefs = shell.settings.lock().unwrap().prefs.clone();
     if prefs.click_through || !main.is_visible().map_err(|_| NATIVE_ERROR)? {
-        return Ok(false);
+        return Ok(BubbleAck::default());
     }
     let notices = {
         let presentation = shell.presentation.lock().unwrap();
         if attention(&presentation.1) || (!audition && presentation.1.source != Source::Live) {
-            return Ok(false);
+            return Ok(BubbleAck::default());
         }
         presentation.0.current_notices()
     };
-    let voice_id = if let Some((id, url)) = voice {
-        if !prefs.feature_enabled(Feature::Voice) {
-            return Ok(false);
-        }
-        let path = shell
-            .pack
-            .lock()
-            .unwrap()
-            .dialogue()
-            .and_then(|dialogue| packs::voice_clip_path(dialogue, &url))
-            .ok_or(packs::ASSET_ERROR)?;
-        main.app_handle()
-            .asset_protocol_scope()
-            .allow_file(path)
-            .map_err(|_| packs::ASSET_ERROR)?;
-        Some(id)
-    } else {
-        None
-    };
-    shell
-        .bubble
-        .show(main, &prefs, &notices, line.0, line.1, voice_id)
+    present_line(
+        &prefs,
+        voice,
+        |url| {
+            let path = shell
+                .pack
+                .lock()
+                .unwrap()
+                .dialogue()
+                .and_then(|dialogue| packs::voice_clip_path(dialogue, url))
+                .ok_or(packs::ASSET_ERROR)?;
+            main.app_handle()
+                .asset_protocol_scope()
+                .allow_file(path)
+                .map_err(|_| packs::ASSET_ERROR)
+        },
+        |voice_id| {
+            shell
+                .bubble
+                .show(main, &prefs, &notices, line.0, line.1, voice_id)
+        },
+    )
 }
 
 #[tauri::command]
@@ -649,7 +677,7 @@ pub(super) fn show_bubble(
     duration_ms: u64,
     voice_id: Option<u64>,
     audio_url: Option<String>,
-) -> Result<bool, &'static str> {
+) -> Result<BubbleAck, &'static str> {
     check_show(window.label(), &text, duration_ms)?;
     if voice_id.is_some() != audio_url.is_some() {
         return Err(packs::ASSET_ERROR);
@@ -771,7 +799,7 @@ pub(super) fn try_dialogue(
     let Some(main) = window.app_handle().get_webview_window("main") else {
         return Ok(false);
     };
-    show_line(&main, &shell, line, true, None)
+    show_line(&main, &shell, line, true, None).map(|ack| ack.displayed)
 }
 
 const MODES: [(SpeechMode, &str, &str); 3] = [
@@ -926,6 +954,45 @@ mod tests {
         assert!(check_show("main", "x\u{202e}y", 8000).is_err());
         assert!(check_show("main", "Em đây!", 8001).is_err());
         assert!(check_show("main", "Em đây!", 2999).is_err());
+    }
+
+    #[test]
+    fn stale_voiced_request_still_publishes_text_without_granting_audio() {
+        let mut prefs = Prefs::default();
+        prefs.set_feature(Feature::Voice, true);
+        let request = Some((42, "asset://voice.mp3".into()));
+        prefs.set_feature(Feature::Voice, false);
+        let mut state = Lifecycle::default();
+        let ack = present_line(
+            &prefs,
+            request,
+            |_| panic!("revoked voice must not grant access to the clip"),
+            |voice_id| {
+                let text = "Chào bạn!";
+                let mut payload = payload(text);
+                payload.voice_id = voice_id;
+                state
+                    .show(
+                        true,
+                        Some((rect(0, 0, 260, 96), Tail::Down)),
+                        payload,
+                        3000,
+                        |_, payload| {
+                            assert!(payload.visible);
+                            assert_eq!(payload.text, text);
+                            Ok(())
+                        },
+                    )
+                    .map(|generation| generation.is_some())
+            },
+        )
+        .unwrap();
+        assert!(
+            ack.displayed,
+            "voice revocation must not suppress the bubble"
+        );
+        assert!(!ack.voice_authorized);
+        assert_eq!(state.voice_id(), None);
     }
 
     #[test]

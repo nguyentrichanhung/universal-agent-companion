@@ -567,6 +567,7 @@ const speechPack = {
     zones: [{ id: 'head', x0: 0, y0: 0, x1: 1, y1: 1, poses: [] }],
   },
 };
+const shown = { displayed: true, voiceAuthorized: false };
 const greeting = { text: 'Em đây, chị!', durationMs: 3220 };
 
 function deferred<T>() {
@@ -630,7 +631,7 @@ async function setupSpeech(options: {
     if (cmd === 'get_avatar_visible') return true;
     if (cmd === 'get_user_idle_ms') return options.ipc?.(cmd) ?? 'unknown';
     if (options.ipc) return options.ipc(cmd);
-    if (cmd === 'show_bubble') return true;
+    if (cmd === 'show_bubble') return shown;
   });
   // Import spies after resetModules, so the overlay shares the same class prototypes.
   const engine = await import('@u2ac/character-engine');
@@ -709,7 +710,7 @@ it('live_overlay_interaction_routes', async () => {
   const nativeStart = deferred<void>();
   const dock = deferred<[number, number]>();
   const overlay = await setupSpeech({ state: 'working', ipc(cmd) {
-    if (cmd === 'show_bubble') return true;
+    if (cmd === 'show_bubble') return shown;
     if (cmd === 'start_drag') return nativeStart.promise;
     if (cmd === 'dock_on_drop') return dock.promise;
   } });
@@ -750,7 +751,7 @@ it.each(['not docked', 'sparse pack', 'dock failed'])('offers drop after the doc
   const overlay = await setupSpeech({ state: 'working', pack: {
     ...speechPack, dialogue: { ...dialogue, lines: kind === 'sparse pack' ? lines : dialogue.lines },
   }, ipc(cmd) {
-    if (cmd === 'show_bubble') return true;
+    if (cmd === 'show_bubble') return shown;
     if (cmd === 'dock_on_drop') {
       if (kind === 'dock failed') throw new Error('dock failed');
       return kind === 'not docked' ? null : [0, 0];
@@ -773,7 +774,7 @@ it('preserves comeback when a poll reaches the native throttle early', async () 
       ...dialogue.lines, 'greet.comeback': [{ text: 'Mừng chị trở lại!' }],
     } },
   }, ipc(cmd) {
-    if (cmd === 'show_bubble') return true;
+    if (cmd === 'show_bubble') return shown;
     if (cmd !== 'get_user_idle_ms') return;
     const probe = ++probes;
     return new Promise((resolve) => setTimeout(() => {
@@ -793,9 +794,9 @@ it.each(['false', 'error'])('rejected_show_leaves_greeting_available (%s)', asyn
   let shows = 0;
   const overlay = await setupSpeech({ ipc(cmd) {
     if (cmd !== 'show_bubble') return null;
-    if (++shows > 1) return true;
+    if (++shows > 1) return shown;
     if (failure === 'error') throw new Error('show failed');
-    return false;
+    return { ...shown, displayed: false };
   } });
   expect(invoke).toHaveBeenCalledWith('show_bubble', { text: 'Em đây, chị!', durationMs: 3220 });
   expect(overlay.react).not.toHaveBeenCalled();
@@ -807,10 +808,10 @@ it.each(['false', 'error'])('rejected_show_leaves_greeting_available (%s)', asyn
 });
 
 it.each(['attention', 'click-through'])('attention_hide_cancels_inflight_pose (%s)', async (kind) => {
-  const first = deferred<boolean>();
+  const first = deferred<typeof shown>();
   let shows = 0;
   const overlay = await setupSpeech({ ipc(cmd) {
-    if (cmd === 'show_bubble') return ++shows === 1 ? first.promise : true;
+    if (cmd === 'show_bubble') return ++shows === 1 ? first.promise : shown;
     return null;
   } });
   const decode = deferred<void>();
@@ -831,7 +832,7 @@ it.each(['attention', 'click-through'])('attention_hide_cancels_inflight_pose (%
   overlay.update({ state: 'idle' });
   await advance(1000);
   expect(shows).toBe(1);
-  first.resolve(true);
+  first.resolve(shown);
   await advance();
   expect(overlay.calls('show_bubble')).toEqual([['show_bubble', greeting], ['show_bubble', greeting]]);
   expect(overlay.react).toHaveBeenCalledTimes(1);
@@ -843,10 +844,10 @@ it.each(['attention', 'click-through'])('attention_hide_cancels_inflight_pose (%
 });
 
 it('only the latest queued input is evaluated after settlement', async () => {
-  const first = deferred<boolean>();
+  const first = deferred<typeof shown>();
   let shows = 0;
   const overlay = await setupSpeech({ ipc(cmd) {
-    if (cmd === 'show_bubble') return ++shows === 1 ? first.promise : true;
+    if (cmd === 'show_bubble') return ++shows === 1 ? first.promise : shown;
     return null;
   } });
   overlay.tap();
@@ -854,7 +855,7 @@ it('only the latest queued input is evaluated after settlement', async () => {
   overlay.update({ state: 'working' });
   await advance();
   expect(shows).toBe(1);
-  first.resolve(true);
+  first.resolve(shown);
   await advance();
   expect(overlay.calls('show_bubble').map(([, args]) => args?.text)).toEqual(['Em đây, chị!', 'Em cảm ơn!']);
   expect(overlay.pick.mock.lastCall?.[0].snapshot.state).toBe('working');
@@ -864,7 +865,7 @@ it('reports system motion before showing without writing saved prefs', async () 
   const motion = deferred<void>();
   const overlay = await setupSpeech({ ipc(cmd) {
     if (cmd === 'set_bubble_system_motion') return motion.promise;
-    if (cmd === 'show_bubble') return true;
+    if (cmd === 'show_bubble') return shown;
     return null;
   } });
   expect(overlay.calls('set_bubble_system_motion')).toEqual([['set_bubble_system_motion', { on: true }]]);
@@ -912,7 +913,7 @@ it('does not replay a drop from before a speech preference change if native star
   const overlay = await setupSpeech({ state: 'working', ipc(cmd) {
     if (cmd === 'start_drag') return nativeStart.promise;
     if (cmd === 'dock_on_drop') return [0, 0];
-    if (cmd === 'show_bubble') return true;
+    if (cmd === 'show_bubble') return shown;
     return null;
   } });
   overlay.drag();
@@ -933,7 +934,7 @@ it.each(['startup', 'media change'])('blocks speech after failed motion sync unt
       if (++sends === failOn) throw new Error('motion IPC unavailable');
       if (sends > failOn) return retry.promise;
     }
-    if (cmd === 'show_bubble') return true;
+    if (cmd === 'show_bubble') return shown;
     return null;
   } });
   if (!startup) {
