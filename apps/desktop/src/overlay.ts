@@ -4,6 +4,7 @@ import { LruCache, PoseDirector, SnapshotGate } from '@u2ac/character-engine';
 import type { PackView, UiSnapshot } from '@u2ac/character-engine';
 import { watchPack, watchPrefs } from './ipc';
 import { modeLabel, showBusyGlow } from './label';
+import { createSwapper } from './swap';
 import '@u2ac/character-engine/animations.css';
 import './style.css';
 
@@ -21,11 +22,14 @@ let cache = new LruCache<Promise<HTMLImageElement> | undefined>(2);
 const gate = new SnapshotGate();
 let active = 0;
 let generation = 0;
+let currentAnimation = '';
+let popTimer: ReturnType<typeof setTimeout> | undefined;
 let snapshot: UiSnapshot | undefined;
 let pack: PackView | undefined;
 let reducedMotion = false;
 let scale = 1;
 const director = new PoseDirector();
+const swapper = createSwapper({ squashMs: 90, popMs: 180, safetyMs: 1600, reduced: () => reducedMotion || !!globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches });
 const DRAG_MAX_MS = 10_000;
 let dragTimer: ReturnType<typeof setTimeout> | undefined;
 let dragging = false;
@@ -47,6 +51,10 @@ function preload(asset: string): Promise<HTMLImageElement> {
 
 function render() {
   const request = ++generation;
+  swapper.cancel();
+  clearTimeout(popTimer);
+  const current = layers[active];
+  if (current.className === 'anim-squash' || current.className === 'anim-pop') current.className = currentAnimation;
   if (document.hidden || !snapshot) return;
   const pose = pack ? director.pick(new Date(), reducedMotion) : undefined;
   const modeText = modeLabel(snapshot.source, snapshot.state, scale);
@@ -54,12 +62,22 @@ function render() {
   mode.textContent = modeText;
   mode.hidden = !modeText;
   if (!pose) return;
+  const place = () => {
+    const root = document.documentElement;
+    if (pose.reason === 'dock' && pose.dock) {
+      root.dataset.dock = pose.dock;
+      root.style.setProperty('--inset', String(pose.inset));
+    } else delete root.dataset.dock;
+  };
   const settle = pose.settle && pose.animation !== 'none' ? ' anim-settle' : '';
   const animation = `anim-${pose.animation}${settle}`;
   const visible = layers[active];
   if (visible.getAttribute('src') === pose.asset && !visible.hidden) {
+    swapper.cancel();
+    place();
     showBadge(pose.badge);
     visible.className = animation;
+    currentAnimation = animation;
     return;
   }
   const next = layers[1 - active];
@@ -68,14 +86,26 @@ function render() {
     next.src = pose.asset;
     await next.decode();
     if (generation !== request) return;
-    visible.hidden = true;
-    next.className = animation;
-    next.hidden = false;
-    showBadge(pose.badge);
-    status.hidden = true;
-    active = 1 - active;
+    const land = () => {
+      if (generation !== request) return;
+      place();
+      visible.hidden = true;
+      next.className = animation;
+      currentAnimation = animation;
+      next.hidden = false;
+      showBadge(pose.badge);
+      status.hidden = true;
+      active = 1 - active;
+    };
+    if (pose.badge) { swapper.cancel(); land(); return; }
+    swapper.request(land, () => { visible.className = 'anim-squash'; }, () => {
+      if (generation !== request) return;
+      next.className = 'anim-pop';
+      popTimer = setTimeout(() => { next.className = animation; }, 180);
+    });
   }).catch(() => {
     if (generation !== request) return;
+    swapper.cancel();
     visible.hidden = true;
     showBadge('error');
     const message = 'Không hiển thị được ảnh nhân vật';
