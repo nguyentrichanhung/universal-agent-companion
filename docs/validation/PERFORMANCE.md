@@ -102,3 +102,7 @@ Bản release `main` (`15287ee`) được build lại trong thư mục tạm v�
 | 3 | 146,92 (145,93–147,76) | 1,30 [1,20–1,40] |
 
 Các lượt baseline này không có thao tác app, và lần quét trước mỗi lượt chỉ thấy WebKitGTK/JSC ở cây thử. Ở bản Nhóm 1 đã xác nhận bật click-through, nhưng ngay trước lượt một log lại có `DRAG result=ok`, prefs ghi click-through tắt và cửa sổ đã bám dưới tại `(1600,760)`; harness không yêu cầu các thay đổi đó. Dừng thay vì dùng một lượt đo đã đổi tải. Bằng chứng: `/tmp/u2ac-live-g1/r2-ct-perf.log`, `perf-r2ct-*.{cpu,pss,maps}` và `evidence/r2/perf-interference-{prefs.json,geometry.log}`. **Trần +15 MB và CPU idle không tăng vẫn chưa được đánh giá**; cần phiên riêng không có thao tác để chạy đủ hai bản.
+
+### Vòng sửa 3: phép đo dừng trước mẫu đầu
+
+Thử lại cặp `main`/Nhóm 1 trên `:0` với bus D-Bus riêng không kích hoạt dịch vụ, để icon thử không nhận lệnh từ khay của phiên đang dùng. Bật click-through cho cả hai bằng lệnh kiểm qua socket riêng trước thời gian chờ ổn định. Ngay trong 30 s chờ của baseline, app ghi `DRAG result=ok` và prefs trở về `click_through: false`; harness không gửi chuột hoặc lệnh tắt. Dừng trước mẫu đầu và thoát bản thử, không dùng lượt này để so CPU/PSS. Log và prefs: `/tmp/u2ac-live-g1/r3-perf.log`, `perf-r3-main.log`, `evidence/r3/perf-interference-prefs.json`. Chưa có kết luận **+15 MB PSS / CPU idle không tăng**; **pending owner**: dành màn hình không có thao tác khác cho đủ ba lượt 60 s mỗi bản.

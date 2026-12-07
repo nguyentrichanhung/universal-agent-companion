@@ -1,5 +1,5 @@
-//! GTK owns the pointer during a Rose drag on X11. A window-manager move grab
-//! (notably Mutter's) can discard configure requests until the button is up.
+//! GTK drives window moves during a Rose drag on X11. A window-manager move
+//! grab (notably Mutter's) can discard configure requests until button-up.
 
 use gtk::{gdk, glib, prelude::*};
 use std::{cell::RefCell, time::Duration};
@@ -26,7 +26,6 @@ impl Anchor {
 
 struct Drag {
     anchor: Anchor,
-    seat: gdk::Seat,
     timer: glib::SourceId,
 }
 
@@ -36,7 +35,6 @@ thread_local! {
 
 pub fn cancel() {
     if let Some(drag) = DRAG.take() {
-        drag.seat.ungrab();
         drag.timer.remove();
     }
 }
@@ -49,33 +47,26 @@ pub fn start(window: &WebviewWindow) -> Result<bool, &'static str> {
         return Ok(false);
     }
     cancel();
-    let surface = native.window().ok_or(FAILED)?;
-    let seat = display.default_seat().ok_or(FAILED)?;
-    let pointer = seat.pointer().ok_or(FAILED)?;
+    use gdk::ModifierType;
+    let pointer = display
+        .default_seat()
+        .and_then(|seat| seat.pointer())
+        .ok_or(FAILED)?;
     let root = display.default_screen().root_window().ok_or(FAILED)?;
     let (_, x, y, buttons) = root.device_position(&pointer);
-    if !buttons.contains(gdk::ModifierType::BUTTON1_MASK)
-        || seat.grab(
-            &surface,
-            gdk::SeatCapabilities::POINTER,
-            false,
-            None,
-            None,
-            None,
-        ) != gdk::GrabStatus::Success
-    {
+    if !buttons.contains(ModifierType::BUTTON1_MASK) {
         return Err(FAILED);
     }
+    // Leave the implicit grab of the initiating press with WebKit. Grabbing the
+    // seat on the toplevel intercepts ButtonRelease and loses the next press.
     let anchor = Anchor {
         pointer: (x, y),
         window: native.position(),
     };
     let timer = glib::timeout_add_local(Duration::from_millis(16), move || {
         let (_, x, y, buttons) = root.device_position(&pointer);
-        if !native.is_visible() || !buttons.contains(gdk::ModifierType::BUTTON1_MASK) {
-            if let Some(drag) = DRAG.take() {
-                drag.seat.ungrab();
-            }
+        if !native.is_visible() || !buttons.contains(ModifierType::BUTTON1_MASK) {
+            DRAG.take();
             return glib::ControlFlow::Break;
         }
         let position = DRAG.with_borrow_mut(|drag| drag.as_mut()?.anchor.follow((x, y)));
@@ -84,11 +75,7 @@ pub fn start(window: &WebviewWindow) -> Result<bool, &'static str> {
         }
         glib::ControlFlow::Continue
     });
-    DRAG.replace(Some(Drag {
-        anchor,
-        seat,
-        timer,
-    }));
+    DRAG.replace(Some(Drag { anchor, timer }));
     Ok(true)
 }
 
