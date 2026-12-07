@@ -32,9 +32,7 @@ use u2ac_character_pack::{
 };
 use u2ac_companion_core::{NoticeList, Source, UiSnapshot};
 use u2ac_desktop::{
-    body::{
-        dock_target_on_monitors, on_drag_start, resized_position, still_docked, DockSide, Rect,
-    },
+    body::{dock_target_on_monitors, on_drag_start, resized_position, DockSide, Rect},
     growth::service::{local_time, receipt_time, GrowthService, GrowthSummary},
     ingress::{self, ControlMsg, EventInbox},
     notice::{self, NOTICE_WINDOW},
@@ -116,6 +114,18 @@ impl PackOutput {
         match self {
             Self::Loaded { view, .. } => &view.warnings,
             Self::Missing { warnings } => warnings,
+        }
+    }
+
+    fn supports_dock(&self, side: DockSide) -> bool {
+        let Self::Loaded { view, .. } = self else {
+            return false;
+        };
+        let dock = &view.interactions.dock;
+        match side {
+            DockSide::Left => dock.left.is_some(),
+            DockSide::Right => dock.right.is_some(),
+            DockSide::Bottom => dock.bottom.is_some(),
         }
     }
 
@@ -426,6 +436,77 @@ fn size_fits_work_area(width: u32, height: u32, work_width: u32, work_height: u3
     width <= work_width && height <= work_height
 }
 
+fn startup_geometry(
+    prefs: &mut Prefs,
+    work: Rect,
+    scale_factor: f64,
+    outer_edge: impl FnOnce(Rect, DockSide) -> bool,
+) -> (LogicalSize<f64>, PhysicalPosition<i32>) {
+    let logical = |scale| LogicalSize::new(320.0 * scale, 320.0 * scale);
+    let fits = |size: tauri::PhysicalSize<u32>| {
+        size_fits_work_area(size.width, size.height, work.w, work.h)
+    };
+    let mut size = logical(prefs.scale);
+    let physical = size.to_physical::<u32>(scale_factor);
+    let saved = prefs.x.zip(prefs.y);
+    prefs.docked = prefs.docked.filter(|&side| {
+        saved.is_some_and(|(x, y)| {
+            let win = Rect {
+                x,
+                y,
+                w: physical.width,
+                h: physical.height,
+            };
+            work.contains(win) && outer_edge(win, side)
+        })
+    });
+    if !fits(physical) {
+        // Startup recovery only: live size changes still reject oversized presets.
+        prefs.scale = SIZES
+            .iter()
+            .rev()
+            .map(|&(scale, _, _)| scale)
+            .find(|&scale| fits(logical(scale).to_physical::<u32>(scale_factor)))
+            .unwrap_or(SIZES[0].0);
+        size = logical(prefs.scale);
+        if !fits(size.to_physical::<u32>(scale_factor)) {
+            // Even Mini cannot fit. Keep the Mini preference but fit this work area.
+            let side = (f64::from(work.w.min(work.h)) / scale_factor)
+                .floor()
+                .max(1.0);
+            size = LogicalSize::new(side, side);
+        }
+    }
+    let physical = size.to_physical::<u32>(scale_factor);
+    let (x, y) = saved.unwrap_or_else(|| {
+        let x = work
+            .x
+            .saturating_add((work.w.saturating_sub(physical.width) / 2) as i32);
+        let y = work
+            .y
+            .saturating_add((work.h.saturating_sub(physical.height) / 2) as i32);
+        (x, y)
+    });
+    let win = Rect {
+        x,
+        y,
+        w: physical.width,
+        h: physical.height,
+    };
+    let (x, y) = resized_position(win, win.w, win.h, work, None);
+    if saved.is_some() {
+        (prefs.x, prefs.y) = (Some(x), Some(y));
+    }
+    (size, PhysicalPosition::new(x, y))
+}
+
+fn clear_unsupported_dock(prefs: &mut Prefs, pack: &PackOutput) -> bool {
+    prefs
+        .docked
+        .take_if(|side| !pack.supports_dock(*side))
+        .is_some()
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ResizeOutcome {
     Unchanged,
@@ -646,6 +727,29 @@ fn monitor_rect(monitor: &tauri::Monitor) -> Rect {
     }
 }
 
+fn monitor_dock_target(
+    win: Rect,
+    monitor: &tauri::Monitor,
+    monitors: &[tauri::Monitor],
+    available: &[DockSide],
+    threshold: i32,
+) -> Option<(DockSide, i32, i32)> {
+    let (others, physical_others): (Vec<_>, Vec<_>) = monitors
+        .iter()
+        .filter(|other| other.position() != monitor.position() || other.size() != monitor.size())
+        .map(|other| (work_rect(other), monitor_rect(other)))
+        .unzip();
+    dock_target_on_monitors(
+        win,
+        work_rect(monitor),
+        &others,
+        available,
+        threshold,
+        monitor_rect(monitor),
+        &physical_others,
+    )
+}
+
 #[tauri::command]
 fn dock_on_drop(
     window: WebviewWindow,
@@ -656,48 +760,23 @@ fn dock_on_drop(
         .current_monitor()
         .map_err(|_| "Không tìm được màn hình")?
         .ok_or("Không tìm được màn hình")?;
-    let work = work_rect(&monitor);
     let monitors = window
         .available_monitors()
         .map_err(|_| "Không tìm được màn hình")?;
-    let other_monitors: Vec<_> = monitors
-        .iter()
-        .filter(|other| other.position() != monitor.position() || other.size() != monitor.size())
-        .collect();
-    let others: Vec<_> = other_monitors
-        .iter()
-        .map(|other| work_rect(other))
-        .collect();
-    let physical_others: Vec<_> = other_monitors
-        .iter()
-        .map(|other| monitor_rect(other))
-        .collect();
-    let available = {
+    let available: Vec<_> = {
         let pack = shell.pack.lock().unwrap();
-        match &*pack {
-            PackOutput::Loaded { view, .. } => {
-                let dock = &view.interactions.dock;
-                [
-                    (DockSide::Left, dock.left.is_some()),
-                    (DockSide::Right, dock.right.is_some()),
-                    (DockSide::Bottom, dock.bottom.is_some()),
-                ]
-                .into_iter()
-                .filter_map(|(side, present)| present.then_some(side))
-                .collect::<Vec<_>>()
-            }
-            PackOutput::Missing { .. } => vec![],
-        }
+        [DockSide::Left, DockSide::Right, DockSide::Bottom]
+            .into_iter()
+            .filter(|&side| pack.supports_dock(side))
+            .collect()
     };
     let win = window_rect(&window).map_err(|_| "Không tìm được cửa sổ")?;
-    let target = dock_target_on_monitors(
+    let target = monitor_dock_target(
         win,
-        work,
-        &others,
+        &monitor,
+        &monitors,
         &available,
         (24.0 * monitor.scale_factor()).round() as i32,
-        monitor_rect(&monitor),
-        &physical_others,
     );
     if let Some((_, x, y)) = target {
         let target = PhysicalPosition::new(x, y);
@@ -846,6 +925,14 @@ fn show_pose_menu(
         if result.is_ok() { "ok" } else { "err" }
     );
     result.map_err(fail)
+}
+
+fn dispatch_menu_event(id: &str, open_notebook: impl FnOnce(), other: impl FnOnce(&str)) {
+    if id == notebook::MENU_ID {
+        open_notebook();
+    } else {
+        other(id);
+    }
 }
 
 fn pose_menu_event(app: &AppHandle, id: &str) -> bool {
@@ -1195,11 +1282,20 @@ fn finish_pack_action(
     let tray = &shell.character_tray;
     let notice = packs::publish_switch(imported, result, |view| {
         let _ = shell.bubble.hard_hide();
-        shell.settings.lock().unwrap().prefs.active_pack =
-            (view.id != BUNDLED_ID).then(|| view.id.clone());
+        let active_pack = (view.id != BUNDLED_ID).then(|| view.id.clone());
         let output = PackOutput::Loaded {
             view,
             selectable: true,
+        };
+        let updated = {
+            let mut settings = shell.settings.lock().unwrap();
+            settings.prefs.active_pack = active_pack;
+            if clear_unsupported_dock(&mut settings.prefs, &output) {
+                settings.changed();
+                Some(settings.prefs.clone())
+            } else {
+                None
+            }
         };
         {
             let growth = app.state::<Mutex<GrowthService>>();
@@ -1210,7 +1306,11 @@ fn finish_pack_action(
         if let Some(main) = app.get_webview_window("main") {
             update_speech(&main);
         }
+        // Flush the renderer's old-pack intents before a prefs update can pump speech.
         let _ = app.emit(PACK_EVENT, output);
+        if let Some(prefs) = updated {
+            let _ = app.emit(PREFS_EVENT, prefs);
+        }
     });
     *tray.notice.lock().unwrap() = Some(notice);
     let selected = shell.selected_pack();
@@ -1325,57 +1425,60 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
     let main = app
         .get_webview_window("main")
         .ok_or_else(|| io::Error::other("Không có cửa sổ nhân vật"))?;
-    let logical_size = LogicalSize::new(320.0 * settings.prefs.scale, 320.0 * settings.prefs.scale);
-    resize_avatar(&main, logical_size)?;
-    let saved = settings.prefs.x.zip(settings.prefs.y);
-    if let Some(side) = settings.prefs.docked {
-        // The toolkit can queue the startup move and size until the window is mapped.
-        // Validate the saved position, not the still-unmapped window geometry.
-        let valid = if let Some((x, y)) = saved {
-            main.monitor_from_point(f64::from(x), f64::from(y))?
-                .is_some_and(|monitor| {
-                    let size = logical_size.to_physical::<u32>(monitor.scale_factor());
-                    still_docked(
-                        Rect {
-                            x,
-                            y,
-                            w: size.width,
-                            h: size.height,
-                        },
-                        work_rect(&monitor),
-                        side,
-                    )
-                })
-        } else {
-            false
-        };
-        if !valid {
-            settings.prefs.docked = None;
-            settings.changed();
-        }
-    }
-    match saved {
-        Some((x, y)) => main.set_position(PhysicalPosition::new(x, y))?,
-        None => main.center()?,
-    }
-    let prefs = &settings.prefs;
-    notice::create_notice_window(&main)?;
     let pack_snapshots = data_dir
         .as_deref()
         .and_then(|dir| PackSnapshots::new(dir).ok());
     let pack = load_pack(
         &main,
-        prefs,
+        &settings.prefs,
         data_dir.as_deref(),
         &bundled,
         pack_snapshots.as_ref(),
         warnings,
     );
+    let old_prefs = settings.prefs.clone();
+    clear_unsupported_dock(&mut settings.prefs, &pack);
+    let monitors = main.available_monitors()?;
+    // Saved positions are physical pixels, as are Tauri's monitor rectangles.
+    let saved_monitor = settings.prefs.x.zip(settings.prefs.y).and_then(|(x, y)| {
+        monitors
+            .iter()
+            .find(|m| monitor_rect(m).contains(Rect { x, y, w: 1, h: 1 }))
+    });
+    let monitor = match saved_monitor {
+        Some(monitor) => Some(monitor.clone()),
+        None => main
+            .primary_monitor()?
+            .or_else(|| monitors.first().cloned()),
+    };
+    if let Some(monitor) = monitor {
+        let (size, position) = startup_geometry(
+            &mut settings.prefs,
+            work_rect(&monitor),
+            monitor.scale_factor(),
+            |win, side| {
+                saved_monitor.is_some()
+                    && monitor_dock_target(win, &monitor, &monitors, &[side], 2).is_some()
+            },
+        );
+        resize_avatar(&main, size)?;
+        main.set_position(position)?;
+    } else {
+        settings.prefs.docked = None;
+        let side = 320.0 * settings.prefs.scale;
+        resize_avatar(&main, LogicalSize::new(side, side))?;
+        main.center()?;
+    }
+    if settings.prefs != old_prefs {
+        settings.changed();
+    }
+    let prefs = &settings.prefs;
+    notice::create_notice_window(&main)?;
     let mut runtime = Runtime::new(0);
     let initial = runtime.tick(0).expect("first snapshot");
     log_snapshot(&initial);
     let inbox = runtime.event_inbox();
-    app.manage(Mutex::new(GrowthService::open(
+    app.manage(Mutex::new(GrowthService::open_app_data(
         data_dir.as_deref(),
         local_time(),
         inbox.now_ms(),
@@ -1628,10 +1731,10 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
                     let _ = app.emit_to("main", SNAPSHOT_EVENT, snapshot);
                 }
                 if let Some(mut update) = update {
-                    // A reset/import command may have run while this publish was queued.
+                    // A reset/import or pack replacement may have run while this was queued.
                     let state = app.state::<Mutex<GrowthService>>();
                     let growth = state.lock().unwrap();
-                    if growth.summary().epoch != update.epoch {
+                    if !growth.is_current_publication(&update) {
                         return;
                     }
                     growth.filter_outdated_update(&mut update, stale_hints);
@@ -1672,19 +1775,23 @@ fn observe_growth_idle(app: &AppHandle) {
 }
 
 fn publish_growth(app: &AppHandle, update: &GrowthSummary) {
-    let Ok(payload) = serde_json::to_string(update) else {
-        return;
-    };
-    // Tauri's event bus always matches Any listeners, even with emit_filter.
-    // Dispatch a document event inside each authorized webview instead.
-    let script = format!(
-        "document.dispatchEvent(new CustomEvent('{GROWTH_EVENT}', {{detail: {payload}}}));"
-    );
     for label in ["main", notebook::LABEL] {
         if let Some(window) = app.get_webview_window(label) {
-            let _ = window.eval(&script);
+            let _ = dispatch_document_event(&window, GROWTH_EVENT, update);
         }
     }
+}
+
+fn dispatch_document_event(
+    window: &WebviewWindow,
+    event: &'static str,
+    payload: &impl serde::Serialize,
+) -> tauri::Result<()> {
+    // Tauri's event bus also matches Any listeners in unrelated windows.
+    let payload = serde_json::to_string(payload)?;
+    window.eval(format!(
+        "document.dispatchEvent(new CustomEvent('{event}', {{detail: {payload}}}));"
+    ))
 }
 
 /// WebKitGTK settings that cut ~10 MiB PSS for the character window (see PERFORMANCE.md);
@@ -1768,15 +1875,19 @@ fn main() -> tauri::Result<()> {
             growth_commands::reset,
         ])
         .on_menu_event(|app, event| {
-            if event.id().as_ref() == notebook::MENU_ID {
-                if notebook::open_notebook(app).is_err() {
-                    eprintln!("Không mở được Sổ tay");
-                } else {
-                    extended_desktop::set_notebook_open(app, true);
-                }
-            } else {
-                pose_menu_event(app, event.id().as_ref());
-            }
+            dispatch_menu_event(
+                event.id().as_ref(),
+                || {
+                    if notebook::open_notebook(app).is_err() {
+                        eprintln!("Không mở được Sổ tay");
+                    } else {
+                        extended_desktop::set_notebook_open(app, true);
+                    }
+                },
+                |id| {
+                    pose_menu_event(app, id);
+                },
+            );
         })
         .on_window_event(|window, event| {
             let policy = close_policy(window.label());
@@ -1867,6 +1978,23 @@ mod tests {
     use std::fs;
 
     #[test]
+    fn notebook_menu_selection_dispatches_open_and_other_ids_do_not() {
+        use std::cell::RefCell;
+        let calls = RefCell::new(Vec::new());
+        for id in ["open-notebook", "pose-menu:feed", "other"] {
+            super::dispatch_menu_event(
+                id,
+                || calls.borrow_mut().push("open".to_string()),
+                |id| calls.borrow_mut().push(format!("pose:{id}")),
+            );
+        }
+        assert_eq!(
+            calls.into_inner(),
+            ["open", "pose:pose-menu:feed", "pose:other"]
+        );
+    }
+
+    #[test]
     fn child_close_does_not_stop_the_runtime() {
         use super::{close_policy, ClosePolicy};
         assert_eq!(close_policy("preview"), ClosePolicy::DestroyChild);
@@ -1888,7 +2016,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     #[ignore = "requires a disposable Xvfb display; run with xvfb-run -a"]
-    fn growth_delivery_excludes_preview_even_with_an_any_listener() {
+    fn private_delivery_excludes_preview_even_with_any_listeners() {
         use super::*;
         assert!(env::var("DISPLAY")
             .ok()
@@ -1903,7 +2031,7 @@ mod tests {
         let app = tauri::Builder::default()
             .any_thread()
             .setup(move |app| {
-                for label in ["main", notebook::LABEL, "preview"] {
+                for label in ["main", notebook::LABEL, "preview", "bubble"] {
                     let titles = tx.clone();
                     WebviewWindowBuilder::new(app, label, WebviewUrl::App("bubble.html".into()))
                         .visible(false)
@@ -1915,24 +2043,32 @@ mod tests {
                             if page.event() != tauri::webview::PageLoadEvent::Finished {
                                 return;
                             }
-                            window.eval(if label == "preview" {
-                                r#"
-                                window.previewGrowthCount = 0;
-                                document.addEventListener('u2ac://growth', () => window.previewGrowthCount++);
-                                window.__TAURI_INTERNALS__.invoke('plugin:event|listen', {
-                                    event: 'u2ac://growth', target: {kind: 'Any'},
-                                    handler: window.__TAURI_INTERNALS__.transformCallback(() => {
-                                        document.title = 'any-' + ++window.previewGrowthCount;
-                                    })
-                                }).then(() => document.title = 'ready', error => document.title = 'ipc-error: ' + String(error));
-                                "#
-                            } else {
-                                r#"
-                                document.addEventListener('u2ac://growth', ({detail}) => {
-                                    document.title = detail.nickname === 'quote: " and \' & <' ? 'received' : 'invalid';
-                                });
-                                document.title = 'ready';
-                                "#
+                            window.eval(match label {
+                                "preview" => r#"
+                                    window.privateCounts = {growth: 0, bubble: 0};
+                                    Promise.all(['growth', 'bubble'].map(kind => {
+                                        const event = 'u2ac://' + kind;
+                                        document.addEventListener(event, () => ++window.privateCounts[kind]);
+                                        return window.__TAURI_INTERNALS__.invoke('plugin:event|listen', {
+                                            event, target: {kind: 'Any'},
+                                            handler: window.__TAURI_INTERNALS__.transformCallback(() => {
+                                                document.title = 'any-' + kind + '-' + ++window.privateCounts[kind];
+                                            })
+                                        });
+                                    })).then(() => document.title = 'ready', error => document.title = 'ipc-error: ' + String(error));
+                                "#,
+                                "bubble" => r#"
+                                    document.addEventListener('u2ac://bubble', ({detail}) => {
+                                        document.title = detail.text === 'Chào Mây: " and \' & <' ? 'received' : 'invalid';
+                                    });
+                                    document.title = 'ready';
+                                "#,
+                                _ => r#"
+                                    document.addEventListener('u2ac://growth', ({detail}) => {
+                                        document.title = detail.nickname === 'quote: " and \' & <' ? 'received' : 'invalid';
+                                    });
+                                    document.title = 'ready';
+                                "#,
                             }).unwrap();
                         })
                         .build()?;
@@ -1966,30 +2102,148 @@ mod tests {
                 ("main", "ready"),
                 ("notebook", "ready"),
                 ("preview", "ready"),
+                ("bubble", "ready"),
             ]);
             // Positive control: the preview really does receive Tauri Any events.
             handle.emit(GROWTH_EVENT, ()).unwrap();
-            wait_for(&[("preview", "any-1")]);
+            wait_for(&[("preview", "any-growth-1")]);
+            handle.emit("u2ac://bubble", ()).unwrap();
+            wait_for(&[("preview", "any-bubble-1")]);
             let app = handle.clone();
             handle
                 .run_on_main_thread(move || {
                     let mut summary = GrowthService::open(None, local_time(), 0).summary();
                     summary.nickname = "quote: \" and ' & <".into();
                     publish_growth(&app, &summary);
+                    bubble::dispatch_test_line(&app);
                     app.get_webview_window("preview")
                         .unwrap()
-                        .eval("document.title = 'count-' + window.previewGrowthCount;")
+                        .eval("document.title = 'count-' + window.privateCounts.growth + '-' + window.privateCounts.bubble;")
                         .unwrap();
                 })
                 .unwrap();
             wait_for(&[
                 ("main", "received"),
                 ("notebook", "received"),
-                ("preview", "count-1"),
+                ("bubble", "received"),
+                ("preview", "count-1-1"),
             ]);
         });
         app.run_return(|_, _| {});
         check.join().unwrap();
+    }
+
+    #[test]
+    fn startup_revalidates_saved_dock_and_recovers_visible_geometry() {
+        use super::{startup_geometry, DockSide, Prefs, Rect};
+        use tauri::PhysicalPosition;
+
+        let work = Rect {
+            x: 0,
+            y: 27,
+            w: 1000,
+            h: 773,
+        };
+        let mut prefs = Prefs {
+            x: Some(680),
+            y: Some(400),
+            docked: Some(DockSide::Right),
+            ..Prefs::default()
+        };
+        let (_, pos) = startup_geometry(&mut prefs, work, 1.0, |_, _| true);
+        assert_eq!(prefs.docked, Some(DockSide::Right));
+        assert_eq!(pos, PhysicalPosition::new(680, 400));
+
+        startup_geometry(&mut prefs, work, 1.0, |win, side| {
+            let monitor = Rect {
+                x: 0,
+                y: 0,
+                w: 1000,
+                h: 800,
+            };
+            let neighbour = Rect { x: 1000, ..monitor };
+            let neighbour_work = Rect {
+                x: 1020,
+                w: 980,
+                ..work
+            };
+            super::dock_target_on_monitors(
+                win,
+                work,
+                &[neighbour_work],
+                &[side],
+                2,
+                monitor,
+                &[neighbour],
+            )
+            .is_some()
+        });
+        assert_eq!(prefs.docked, None, "new shared seam");
+
+        prefs.y = Some(650);
+        prefs.docked = Some(DockSide::Right);
+        let (_, pos) = startup_geometry(&mut prefs, work, 1.0, |_, _| true);
+        assert_eq!(prefs.docked, None, "rectangle extends below work area");
+        assert_eq!(pos, PhysicalPosition::new(680, 480));
+
+        let smaller = Rect {
+            w: 800,
+            h: 400,
+            ..work
+        };
+        prefs.scale = 1.5;
+        prefs.x = Some(0);
+        prefs.docked = Some(DockSide::Left);
+        let (size, pos) = startup_geometry(&mut prefs, smaller, 1.0, |_, _| true);
+        assert_eq!(prefs.docked, None);
+        assert_eq!(prefs.scale, 1.0);
+        assert_eq!(size.width, 320.0);
+        assert_eq!(pos, PhysicalPosition::new(0, 107));
+
+        let tiny = Rect {
+            w: 90,
+            h: 80,
+            ..work
+        };
+        let (size, pos) = startup_geometry(&mut prefs, tiny, 1.0, |_, _| true);
+        assert_eq!(prefs.scale, 0.5);
+        assert_eq!(size, tauri::LogicalSize::new(80.0, 80.0));
+        assert_eq!(pos, PhysicalPosition::new(0, 27));
+    }
+
+    #[test]
+    fn switching_to_non_docking_pack_restores_bottom_centre_resize_anchor() {
+        use super::{clear_unsupported_dock, resized_position, DockSide, PackOutput, Prefs, Rect};
+
+        let mut prefs = Prefs {
+            docked: Some(DockSide::Right),
+            ..Prefs::default()
+        };
+        let path =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../characters/test-pack");
+        let pack = super::packs::revalidate(&path).unwrap();
+        let bundled = PackOutput::Loaded {
+            view: super::packs::pack_view(&pack, |_| String::new()),
+            selectable: true,
+        };
+        let work = Rect {
+            x: 0,
+            y: 0,
+            w: 1000,
+            h: 800,
+        };
+        let win = Rect {
+            x: 680,
+            y: 300,
+            w: 320,
+            h: 320,
+        };
+        assert!(clear_unsupported_dock(&mut prefs, &bundled));
+        assert_eq!(
+            resized_position(win, 160, 160, work, prefs.docked),
+            (760, 460)
+        );
+        assert!(!clear_unsupported_dock(&mut prefs, &bundled));
     }
 
     #[test]

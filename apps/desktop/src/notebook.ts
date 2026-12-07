@@ -70,7 +70,8 @@ export function mountNotebook(root: HTMLElement, api: typeof notebookApi, mountG
       else panel.append(el('p', 'Không có ảnh nhân vật'));
       panel.append(el('h2', v.growth.nickname || v.display_name), el('p', `Cấp ${v.growth.level}${v.title ? ` · ${v.title}` : ''}`), el('p', `Thời gian ở cùng: ${Math.floor(v.companion_ms / 3600000)} giờ`));
       for (const [label, value, max] of [['Tâm trạng', v.growth.mood, 100], ['Độ thân', v.growth.affinity, 10000], ['Độ no', v.growth.satiety, 100]] as const) {
-        const row = el('div'); const meter = el('meter'); meter.min = 0; meter.max = max; meter.value = value; meter.setAttribute('aria-label', label); row.append(el('span', `${label}: ${value} / ${max} `), meter); panel.append(row);
+        const rounded = Math.round(value);
+        const row = el('div'); const meter = el('meter'); meter.min = 0; meter.max = max; meter.value = rounded; meter.setAttribute('aria-label', label); meter.setAttribute('aria-valuenow', String(rounded)); row.append(el('span', `${label}: ${rounded} / ${max} `), meter); panel.append(row);
       }
       panel.append(el('h2', `Điểm danh tuần ${v.week.week}`)); const week = el('div'); week.className = 'week';
       const start = new Date(`${v.week.week}T12:00:00`);

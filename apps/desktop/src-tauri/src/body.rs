@@ -16,6 +16,15 @@ pub struct Rect {
     pub h: u32,
 }
 
+impl Rect {
+    pub fn contains(self, inner: Self) -> bool {
+        inner.x >= self.x
+            && inner.y >= self.y
+            && i64::from(inner.x) + i64::from(inner.w) <= i64::from(self.x) + i64::from(self.w)
+            && i64::from(inner.y) + i64::from(inner.h) <= i64::from(self.y) + i64::from(self.h)
+    }
+}
+
 pub fn resized_position(
     old: Rect,
     new_w: u32,

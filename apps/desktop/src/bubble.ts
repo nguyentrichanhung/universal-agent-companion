@@ -1,5 +1,3 @@
-import { listen } from '@tauri-apps/api/event';
-
 type BubblePayload = {
   text: string;
   tail: 'left' | 'right' | 'down';
@@ -8,13 +6,14 @@ type BubblePayload = {
   visible: boolean;
 };
 
-export async function bindBubble(node: HTMLElement): Promise<void> {
+export function bindBubble(node: HTMLElement): void {
   const text = node.querySelector<HTMLElement>('.bubble-text');
   if (!text) throw new Error('Missing bubble text');
   let clearTimer: ReturnType<typeof setTimeout> | undefined;
   let generation = 0;
 
-  await listen<BubblePayload>('u2ac://bubble', ({ payload }) => {
+  document.addEventListener('u2ac://bubble', (event) => {
+    const payload = (event as CustomEvent<BubblePayload>).detail;
     generation += 1;
     const current = generation;
     clearTimeout(clearTimer);
@@ -44,4 +43,4 @@ export async function bindBubble(node: HTMLElement): Promise<void> {
 }
 
 const root = globalThis.document?.getElementById('bubble');
-if (root) void bindBubble(root).catch(() => console.error('Không tải được bong bóng'));
+if (root) bindBubble(root);

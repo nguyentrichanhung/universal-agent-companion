@@ -61,9 +61,10 @@
   rotate: var(--tilt, 0deg);
   transition: rotate 200ms ease-out;
 }
-.overlay img.body-effect { animation-delay: var(--body-effect-delay); animation-iteration-count: 1; }
-.overlay img.body-effect.anim-hop-soft { animation-duration: 240ms; }
-.overlay img.body-effect.anim-spin-soft { transform-origin: center; }
+/* Body motion uses transform while the pose transition uses the separate scale property. */
+.overlay img.body-effect { animation: var(--body-motion) var(--body-effect-delay), var(--pose-transition, none); }
+.overlay img.body-effect.anim-hop-soft { --body-motion: hop-soft 240ms ease-out; }
+.overlay img.body-effect.anim-spin-soft { --body-motion: spin-soft 600ms ease-in-out; transform-origin: center; }
 .hidden-window img, .reduced-motion img { animation: none !important; transition: none; rotate: none; }
 #fx { position: absolute; inset: 0; overflow: hidden; pointer-events: none; z-index: 1; }
 .opaque-backdrop #fx { border-radius: inherit; }
