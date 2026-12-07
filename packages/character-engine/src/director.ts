@@ -16,6 +16,9 @@ const IDLE_SHOW_MS = 8000;
 const IDLE_GAP_MIN_MS = 45_000;
 const IDLE_GAP_SPAN_MS = 45_000;
 const restful: ReadonlySet<PresentationState> = new Set(['idle', 'sleeping', 'greet']);
+function needsAttention(state: PresentationState): state is 'waiting' | 'error' | 'disconnected' {
+  return state === 'waiting' || state === 'error' || state === 'disconnected';
+}
 
 export function zoneAt(zones: Zone[], nx: number, ny: number): Zone | undefined {
   return zones.find((z) => nx >= z.x0 && nx <= z.x1 && ny >= z.y0 && ny <= z.y1);
@@ -142,7 +145,11 @@ export class PoseDirector {
       return { ...base, asset: resolved.asset_url, animation: reducedMotion ? 'none' : resolved.animation, reason, inset: 0, dock: null };
     };
     const plain: Pose = { ...base, reason: 'state', inset: 0, dock: null };
-    if (snap.source !== 'live' || speechBlocked(snap)) return plain;
+    if (snap.source !== 'live') return plain;
+    if (needsAttention(base.state)) {
+      return this.dock ? { ...plain, badge: base.state } : plain;
+    }
+    if (speechBlocked(snap)) return plain;
     const t = now.getTime();
     const i = view.interactions;
     if (this.dragging && i.drag) return as(i.drag, 'drag') ?? plain;

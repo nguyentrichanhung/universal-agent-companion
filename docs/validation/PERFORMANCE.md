@@ -59,3 +59,71 @@ Chủ dự án quyết định ngày 06/12/2026: đổi chỉ tiêu RAM sang **t
 - Tắt dmabuf: một cặp ảnh chụp Rose sau nhiều lần đổi pose, trên bản thử nghiệm B, bật và tắt dmabuf: không thấy bóng ma nặng hơn rõ rệt trong cặp ảnh đó (`observed`). Bản cuối chưa được so bằng ảnh theo cách này. Chủ dự án báo đổi pose trên Mac mượt, không chớp trống, trên gói thử `rc.4` có phần giữ hai ảnh (`reported`).
 - **Mac:** đo bằng `footprint` của macOS (cùng số "Memory" của Activity Monitor) cho tiến trình app và 4 tiến trình WebKit khởi động cùng giây với app (GPU, Networking, hai WebContent cho cửa sổ nhân vật và dòng tin): tổng 77 MB (app 26, WebContent 20 và 12, GPU 13, Networking 6). Đây là một lần chụp trên gói thử `0.2.0-rc.4` (chỉ có phần giữ hai ảnh), sau khi chủ dự án chạy Claude và Codex; chưa đo 3 lượt × 60 s.
 
+
+## Rose Nhóm 1 — so sánh lúc rảnh trên X11 (07/12/2026)
+
+So sánh `main` (`15287ee`) với Nhóm 1 (`ae73655`): bản release, một cửa sổ Rose cỡ Vừa, không gửi sự kiện, giảm chuyển động tắt, cửa sổ dòng tin ẩn. Cùng bộ ảnh Rose 512×512 (89 ảnh được dùng trên `main`, 92 ảnh trên Nhóm 1). Máy Linux như trên, màn hình thật `:0`, 1920×1080, 96 DPI, máy chủ không có pin trong `/sys/class/power_supply`; tải nền 1 phút khoảng 16–18 ở đầu/cuối các phép đo. Hai bản dùng HOME/XDG tạm và socket riêng, không làm lạnh cache hệ điều hành. Mỗi bản chờ 30 s sau khi cửa sổ hiện, rồi đo ba lượt 60 s; CPU dùng `perf.py tree` mỗi giây, PSS cộng `smaps_rollup` toàn cây mỗi 5 s.
+
+**Giới hạn của lượt đo này:** không được phép tắt U2AC 0.2.0 đang chạy của chủ dự án; tiến trình đó và cây WebKit của nó cũng ánh xạ thư viện WebKitGTK/JSC. Các trang chia sẻ có thể bị chia PSS sang cây khác. Vì vậy PSS chỉ là số quan sát song song, **không dùng để xác nhận trần +15 MB**. Phải đo lại theo phương pháp PSS ở trên trong phiên riêng do chủ dự án cho phép.
+
+Baseline vẽ Rose bình thường (`perf-main-start.png`); bản Nhóm 1 chỉ vẽ báo lỗi “Không tải được nhân vật” (`perf-g1-start.png`). Do hai bản không chạy cùng tải hiển thị, không dùng chênh lệch CPU hoặc PSS để kết luận đạt. Baseline nhận focus ngoài dự kiến khi hiện; đã trả focus về cửa sổ cũ khi phát hiện trong lượt một. Baseline vì thế cũng không có cùng điều kiện focus ở lượt một. Bản Nhóm 1 không chiếm focus khi hiện.
+
+| Bản | Lượt | PSS, MB thập phân: trung bình (min–max) | CPU, % một lõi: trung bình [khoảng] |
+|---|---:|---:|---:|
+| `main` (`15287ee`) | 1 | 122,06 (120,63–123,17) | 1,45 [1,35–1,55] |
+| `main` (`15287ee`) | 2 | 123,31 (122,31–124,52) | 3,01 [2,91–3,11] |
+| `main` (`15287ee`) | 3 | 122,73 (121,69–124,05) | 2,94 [2,84–3,04] |
+| Nhóm 1 (`ae73655`) | 1 | 112,59 (112,46–112,73) | 0,58 [0,48–0,68] |
+| Nhóm 1 (`ae73655`) | 2 | 112,31 (112,10–112,54) | 0,47 [0,37–0,57] |
+| Nhóm 1 (`ae73655`) | 3 | 112,10 (112,10–112,11) | 0,43 [0,33–0,53] |
+
+Trung bình ba lượt: `main` 122,70 MB và 2,47%; Nhóm 1 112,33 MB và 0,49%. Chênh lệch PSS quan sát −10,37 MB không phải kết quả đạt trần, và CPU thấp hơn không chứng minh không có hồi quy. Cây ở cả sáu lượt có tiến trình WebKitWebProcess, không có tiến trình con thoát giữa các mẫu CPU. Dữ liệu gốc: `/tmp/u2ac-live-g1/perf-{main,g1}-*` (ngoài Git).
+
+### Vòng sửa 1: đo lại khi bản Nhóm 1 đã vẽ Rose
+
+Đã đo lại ba lượt 60 s với bản có sửa hiển thị, cùng cỡ Vừa và cấu hình riêng (`perf-r1c-*.{cpu,pss,maps}`). WebKitWebProcess có trong cây; các lần quét trước ba lượt chỉ thấy thư viện WebKitGTK/JSC trong cây thử. Không dừng tiến trình của chủ dự án để tạo điều kiện này. Tuy nhiên log app ghi ba `DRAG result=ok` ngoài kịch bản trong khoảng đo, nên không coi đây là tải idle. Không so các mẫu này với `main` ở bảng trước, vì baseline có WebKit dùng chung và không được đo cùng điều kiện.
+
+| Lượt | PSS, MB thập phân: trung bình (min–max) | CPU, % một lõi: trung bình [khoảng] |
+|---|---:|---:|
+| 1 | 145,62 (142,99–150,07) | 6,25 [6,15–6,34] |
+| 2 | 148,96 (147,19–153,73) | 0,58 [0,48–0,68] |
+| 3 | 149,47 (148,87–150,47) | 2,35 [2,25–2,45] |
+
+Không xác nhận trần +15 MB hoặc CPU idle không tăng. Cần phiên X11 dành riêng để lấy lại cả hai tập mẫu sạch sau cùng.
+
+### Vòng sửa 2: baseline sạch, dừng phép so sánh vì có thao tác ngoài kịch bản
+
+Bản release `main` (`15287ee`) được build lại trong thư mục tạm với duy nhất `focusable: false` để không lấy focus khi mở. Cả hai bản vẽ Rose cỡ Vừa ở `(900,390)` trên `:0`, dùng cấu hình riêng và không gửi sự kiện. Lượt đầu phải dừng phía Nhóm 1 do log có `DRAG result=ok` dù harness không gửi chuột. Thử lại với click-through bật ở **cả hai** bản trước 30 s chờ ổn định, cùng phương pháp 60 s như trên.
+
+| `main`, click-through bật | PSS, MB thập phân: trung bình (min–max) | CPU, % một lõi: trung bình [khoảng] |
+|---|---:|---:|
+| 1 | 142,94 (141,13–144,71) | 1,35 [1,25–1,45] |
+| 2 | 145,38 (144,37–146,21) | 1,31 [1,21–1,41] |
+| 3 | 146,92 (145,93–147,76) | 1,30 [1,20–1,40] |
+
+Các lượt baseline này không có thao tác app, và lần quét trước mỗi lượt chỉ thấy WebKitGTK/JSC ở cây thử. Ở bản Nhóm 1 đã xác nhận bật click-through, nhưng ngay trước lượt một log lại có `DRAG result=ok`, prefs ghi click-through tắt và cửa sổ đã bám dưới tại `(1600,760)`; harness không yêu cầu các thay đổi đó. Dừng thay vì dùng một lượt đo đã đổi tải. Bằng chứng: `/tmp/u2ac-live-g1/r2-ct-perf.log`, `perf-r2ct-*.{cpu,pss,maps}` và `evidence/r2/perf-interference-{prefs.json,geometry.log}`. **Trần +15 MB và CPU idle không tăng vẫn chưa được đánh giá**; cần phiên riêng không có thao tác để chạy đủ hai bản.
+
+### Vòng sửa 3: phép đo dừng trước mẫu đầu
+
+Thử lại cặp `main`/Nhóm 1 trên `:0` với bus D-Bus riêng không kích hoạt dịch vụ, để icon thử không nhận lệnh từ khay của phiên đang dùng. Bật click-through cho cả hai bằng lệnh kiểm qua socket riêng trước thời gian chờ ổn định. Ngay trong 30 s chờ của baseline, app ghi `DRAG result=ok` và prefs trở về `click_through: false`; harness không gửi chuột hoặc lệnh tắt. Dừng trước mẫu đầu và thoát bản thử, không dùng lượt này để so CPU/PSS. Log và prefs: `/tmp/u2ac-live-g1/r3-perf.log`, `perf-r3-main.log`, `evidence/r3/perf-interference-prefs.json`. Chưa có kết luận **+15 MB PSS / CPU idle không tăng**; **pending owner**: dành màn hình không có thao tác khác cho đủ ba lượt 60 s mỗi bản.
+
+### Vòng sửa 4: đo lại trên màn hình thật với đầu vào chuột tách khỏi cửa sổ thử
+
+So sánh baseline release `main` (`15287ee`, chỉ đặt `focusable: false` ở cấu hình build kiểm chứng để không lấy focus) với `.deb` release Nhóm 1 (mã `2e92e6d`). Chạy tuần tự trên `DISPLAY=:0`; một Rose cỡ Vừa 320×320 tại `(900,390)`, không bám mép, giảm chuyển động tắt, không gửi sự kiện, không hiện dòng tin. Mỗi bản dùng config/cache riêng, bus D-Bus riêng không kích hoạt dịch vụ; không bật lệnh điều khiển thử qua socket. Harness đặt vùng nhận đầu vào X11 rỗng cho riêng cửa sổ thử của **cả hai** bản, không sửa prefs click-through, để thao tác chuột ngoài kịch bản không đổi tải của Rose. Thấy một cảnh báo GDK ở lúc khởi động baseline, trước khi bắt đầu lấy mẫu (`perf-r4-main.log`); không dùng giai đoạn khởi động làm mẫu.
+
+Sau 30 s chờ, đo PSS của cây qua `smaps_rollup` mỗi 5 s và CPU bằng `perf.py tree` mỗi 1 s, trong 60 s mỗi lượt. Trước và sau mỗi lượt kiểm tra tiến trình ánh xạ WebKitGTK 4.1 / JSC trong `/proc/*/maps` đọc được, cây WebKit, geometry, prefs và log thao tác. Bằng chứng ở `/tmp/u2ac-live-g1/perf-r4-*`, `/tmp/u2ac-live-g1/r4-perf.log` và ảnh `evidence/r4/perf-*.png` (ngoài Git).
+
+Chỉ thiết lập vùng nhận chuột rỗng một lần không đủ: baseline vẫn ghi `DRAG result=ok` cuối lượt thứ ba và prefs đổi sang `(1536,745)`. Loại lượt ba và không dùng hai lượt đầu làm tập đối chiếu hoàn chỉnh. Lượt lặp dùng thêm bộ lọc GDK **chỉ trong tiến trình đo** (`r4/idle-gtk.c`, `LD_PRELOAD` giống nhau ở cả hai bản) để bỏ sự kiện phím và chuột/chạm trước khi giao cho GTK. Không sửa binary, không lọc đầu vào của màn hình hay ứng dụng khác. Tập lặp và ảnh dùng tiền tố `perf-r4b-*` và `evidence/r4/perf-b-*.png`.
+
+| Bản | Lượt | PSS, MB thập phân: trung bình (min–max) | CPU, % một lõi: trung bình [khoảng] |
+|---|---:|---:|---:|
+| `main` | 1 | 142,95 (141,07–144,63) | 1,08 [0,98–1,18] |
+| `main` | 2 | 144,51 (143,64–145,74) | 1,43 [1,33–1,53] |
+| `main` | 3 | 143,52 (142,49–145,42) | 0,91 [0,81–1,01] |
+| Nhóm 1 | 1 | 143,92 (142,18–145,74) | 2,22 [2,12–2,32] |
+| Nhóm 1 | 2 | 145,17 (144,78–146,23) | 1,00 [0,90–1,10] |
+| Nhóm 1 | 3 | 146,41 (145,75–147,80) | 0,32 [0,22–0,42] |
+
+Cả sáu lượt có đủ 13 mẫu PSS, WebKitWebProcess ổn định, không tiến trình con nào thoát theo mẫu CPU và không tìm thấy ánh xạ WebKitGTK 4.1/JSC bên ngoài cây trong 12 lần quét trước/sau. Tải nền 1 phút khoảng 29–46. Ảnh idle sau warm-up giống hệt ở hai bản; geometry/prefs không đổi, không có `CLICK`, `DRAG` hay `POSE_MENU`. Bộ lọc đã bỏ 2 lần nhấn chuột ở `main`, 6 ở Nhóm 1. Cả hai bản đều có một cảnh báo `gdk_window_thaw_toplevel_updates` lúc khởi động, trước mẫu đầu; không có lại trong phép đo. Lượt tìm ID lúc khởi động baseline gặp `BadWindow` một lần rồi tìm lại đúng ID trước warm-up; không dùng ID cũ để lấy mẫu.
+
+**PSS: đạt trần +15 MB trong phép đo có kiểm soát.** Trung bình 143,66 → 145,17 MB, tăng **1,50 MB** (tính từ số chưa làm tròn). **CPU không tăng: chưa kết luận.** Trung bình 1,14% → 1,18% (+0,04 điểm phần trăm), hai khoảng sai số bộ đếm trung bình chồng nhau (1,04–1,24% và 1,08–1,28%) và các lượt dao động. Các khoảng này không bao hàm nhiễu tải nền. Không xác nhận ngưỡng CPU; cần phiên yên tĩnh không cần lọc đầu vào để đo lại nếu dùng kết quả làm điều kiện nghiệm thu (**pending owner**).

@@ -622,7 +622,7 @@ it.each(['visibility', 'document', 'pack'])('poll_visible_at_10s_and_ignore_stal
 
 it('live_overlay_interaction_routes', async () => {
   const nativeStart = deferred<void>();
-  const dock = deferred<'left'>();
+  const dock = deferred<[number, number]>();
   let shows = 0;
   const overlay = await setupSpeech({ state: 'working', ipc(cmd) {
     if (cmd === 'show_bubble') return ++shows !== 6; // decline drag.drop, allowing dock.enter
@@ -650,7 +650,7 @@ it('live_overlay_interaction_routes', async () => {
   }
   overlay.handlers.pointerup({ button: 0 }); await advance();
   expect(overlay.calls('show_bubble').at(-1)?.[1]?.text).toBe('Chạm đất!');
-  dock.resolve('left'); await advance();
+  dock.resolve([0, 0]); await advance();
   expect(overlay.calls('show_bubble').at(-1)?.[1]?.text).toBe('Tới mép rồi!');
   overlay.emit('tauri://move', { x: 0, y: 0 });
   overlay.emit('tauri://resize', { width: 200, height: 200 });
@@ -782,7 +782,7 @@ it('does not replay a drop from before a speech preference change if native star
   const nativeStart = deferred<void>();
   const overlay = await setupSpeech({ state: 'working', ipc(cmd) {
     if (cmd === 'start_drag') return nativeStart.promise;
-    if (cmd === 'dock_on_drop') return 'left';
+    if (cmd === 'dock_on_drop') return [0, 0];
     if (cmd === 'show_bubble') return true;
     return null;
   } });
@@ -927,26 +927,53 @@ it('window_moves_tilt_against_the_drag_and_release_resets_it', async () => {
 });
 
 
-it('a_native_drag_pauses_and_resumes_without_docking_until_release', async () => {
+it('a native drag docks during a pause, ignores its own snap, and can resume', async () => {
   const { handlers, moveHandlers, shown, visible } = await setupInteractive(false);
   let held = true;
-  vi.mocked(invoke).mockImplementation(async (cmd) => cmd === 'drag_button_held' ? held : undefined);
+  vi.mocked(invoke).mockImplementation(async (cmd) => cmd === 'drag_button_held' ? held : cmd === 'dock_on_drop' ? [0, 0] : undefined);
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  const calls = (command: string) => vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === command);
   startDrag(handlers);
   const move = (x: number) => moveHandlers.forEach((handler) => handler({ payload: { x, y: 0 } }));
   move(1);
-  handlers.pointercancel({}); // Native ownership can cancel the webview pointer stream, not the drag.
-  await vi.advanceTimersByTimeAsync(1250);
-  expect(invoke).toHaveBeenCalledWith('drag_button_held');
-  expect(invoke).not.toHaveBeenCalledWith('dock_on_drop');
+  handlers.pointercancel({}); // The WM takes ownership of the native pointer stream.
+  await vi.advanceTimersByTimeAsync(599);
+  expect(calls('dock_on_drop')).toHaveLength(0);
   expect(shown()).toEqual(['d.png']);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(visible().classList.contains('anim-hop-soft')).toBe(true);
+  handlers.animationend({ target: visible(), animationName: 'hop-soft' });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(calls('dock_on_drop')).toHaveLength(1);
+  move(0); // Applied snap.
+  move(1); // A queued copy of the pre-snap position.
+  expect(calls('resume_drag')).toHaveLength(0);
   move(2);
+  expect(calls('resume_drag')).toHaveLength(1);
+  expect(calls('start_drag')).toHaveLength(1);
   held = false;
   await vi.advanceTimersByTimeAsync(600);
-  expect(shown()).toEqual([view.states.idle.asset_url]);
-  expect(invoke).not.toHaveBeenCalledWith('dock_on_drop');
   handlers.animationend({ target: visible(), animationName: 'hop-soft' });
-  expect(vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === 'dock_on_drop')).toHaveLength(1);
+  expect(calls('dock_on_drop')).toHaveLength(2);
+});
+
+it.each([false, true])('retries on release only if the WM withheld the paused snap (%s applied)', async (applied) => {
+  const { handlers, moveHandlers } = await setupInteractive(false, true);
+  let held = true;
+  vi.mocked(invoke).mockImplementation(async (cmd) => cmd === 'drag_button_held' ? held : cmd === 'dock_on_drop' ? [0, 0] : undefined);
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  const move = (x: number) => moveHandlers.forEach(fn => fn({ payload: { x, y: 0 } }));
+  const docks = () => vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === 'dock_on_drop');
+  startDrag(handlers);
+  move(12);
+  await vi.advanceTimersByTimeAsync(600);
+  expect(docks()).toHaveLength(1);
+  if (applied) move(0);
+  held = false;
+  await vi.advanceTimersByTimeAsync(600);
+  expect(docks()).toHaveLength(applied ? 1 : 2);
+  await vi.advanceTimersByTimeAsync(600);
+  expect(docks()).toHaveLength(applied ? 1 : 2);
 });
 
 it('quick_click_after_a_swallowed_release_still_docks_once', async () => {
