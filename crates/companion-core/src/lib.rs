@@ -30,6 +30,7 @@ pub struct Core {
     last_seen_ms: u64,
     connection: Connection,
     previous: Option<UiSnapshot>,
+    activity_seq: u64,
 }
 
 impl Core {
@@ -41,6 +42,7 @@ impl Core {
             last_seen_ms: start_ms,
             connection: Connection::Listening,
             previous: None,
+            activity_seq: 0,
         }
     }
 
@@ -55,6 +57,7 @@ impl Core {
         if !self.sessions.apply(ev, now_ms) {
             return false;
         }
+        self.activity_seq = self.activity_seq.saturating_add(1);
         self.last_seen_ms = self.last_seen_ms.max(now_ms);
         true
     }
@@ -81,12 +84,19 @@ impl Core {
     }
 
     pub fn observe(&mut self, now_ms: u64) -> UiSnapshot {
-        let (mut state, mut transient_until_ms, active_sessions, pending_approvals, mut context) =
-            self.sessions.presentation(now_ms);
+        let sessions::Presentation {
+            mut state,
+            mut transient_until_ms,
+            active_sessions,
+            pending_approvals,
+            mut context,
+            mut tool_category,
+        } = self.sessions.presentation(now_ms);
         if self.connection != Connection::Listening {
             state = P::Disconnected;
             context = None;
             transient_until_ms = None;
+            tool_category = None;
         } else if state == P::Idle && now_ms.saturating_sub(self.last_seen_ms) >= SLEEP_MS {
             state = P::Sleeping;
         }
@@ -99,6 +109,8 @@ impl Core {
             source: Source::Live,
             transient_until_ms,
             context,
+            tool_category,
+            activity_seq: (self.activity_seq != 0).then_some(self.activity_seq),
             seq: self.previous.as_ref().map_or(0, |previous| previous.seq),
         };
         if self.previous.as_ref() != Some(&snapshot) {

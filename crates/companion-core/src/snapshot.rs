@@ -54,4 +54,8 @@ pub struct UiSnapshot {
     pub seq: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context: Option<LiveContext>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_category: Option<ToolCategory>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub activity_seq: Option<u64>,
 }

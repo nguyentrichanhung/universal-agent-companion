@@ -36,6 +36,56 @@ fn apply(s: &mut Core, k: E, id: &str, c: Option<T>, session: &str, t: u64) {
     s.apply(&event(k, id, c, session), t);
 }
 #[test]
+fn working_keeps_category_and_activity() {
+    let mut core = Core::new(0);
+    assert_eq!(core.observe(0).activity_seq, None);
+    let mcp_event = event(E::ToolStarted, "a", Some(T::Mcp), "s");
+    assert!(core.apply(&mcp_event, 1));
+    let mcp = core.observe(1);
+    let other_event = event(E::ToolStarted, "b", Some(T::Other), "s");
+    assert!(core.apply(&other_event, 2));
+    let other = core.observe(2);
+    assert_eq!((mcp.state, other.state), (P::Working, P::Working));
+    assert_eq!(mcp.tool_category, Some(T::Mcp));
+    assert_eq!(other.tool_category, Some(T::Other));
+    assert_eq!(other.activity_seq, mcp.activity_seq.map(|n| n + 1));
+    assert!(!core.apply(&other_event, 3));
+    assert_eq!(core.observe(3).activity_seq, other.activity_seq);
+    let same = event(E::ToolStarted, "b", Some(T::Other), "s");
+    assert!(core.apply(&same, 4));
+    let next = core.observe(4);
+    assert_eq!(
+        next,
+        UiSnapshot {
+            activity_seq: other.activity_seq.map(|n| n + 1),
+            seq: other.seq + 1,
+            ..other
+        }
+    );
+    let ov = Override {
+        state: P::Working,
+        source: Source::Preview,
+        until_ms: 100,
+    };
+    let (preview, _) = present(&next, Some(&ov), 4);
+    assert_eq!((preview.tool_category, preview.activity_seq), (None, None));
+    apply(&mut core, E::ApprovalRequested, "b", None, "s", 5);
+    let waiting = core.observe(5);
+    assert_eq!((waiting.state, waiting.tool_category), (P::Waiting, None));
+}
+
+#[test]
+fn category_belongs_to_winning_session_only() {
+    let mut core = Core::new(0);
+    apply(&mut core, E::ToolStarted, "a", Some(T::Shell), "a", 1);
+    apply(&mut core, E::ApprovalRequested, "b", None, "b", 2);
+    let waiting = core.observe(2);
+    assert_eq!((waiting.state, waiting.tool_category), (P::Waiting, None));
+    core.set_connection(Connection::Disconnected);
+    assert_eq!(core.observe(3).tool_category, None);
+}
+
+#[test]
 fn turn_lifecycle() {
     let mut s = Core::new(0);
     apply(&mut s, E::TurnStarted, "", None, "s", 0);
@@ -396,7 +446,12 @@ fn seq_increments_only_on_change() {
     assert_eq!(two_waiting.state, waiting.state);
     assert_eq!(two_waiting.pending_approvals, 2);
     apply(&mut s, E::ApprovalRequested, "b", None, "s", 4);
-    assert_eq!(s.observe(5), two_waiting);
+    let repeated = s.observe(5);
+    assert_eq!(
+        repeated.activity_seq,
+        two_waiting.activity_seq.map(|n| n + 1)
+    );
+    assert_eq!(repeated.seq, two_waiting.seq + 1);
 }
 
 #[test]
@@ -496,6 +551,8 @@ fn override_shown_when_live_is_working() {
             state: P::Completed,
             source: Source::Preview,
             transient_until_ms: Some(1000),
+            tool_category: None,
+            activity_seq: None,
             ..live
         }
     );

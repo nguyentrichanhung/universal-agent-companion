@@ -50,7 +50,7 @@ fn cargo_fallback_is_locked_and_offline() {
     script(
         &d.join("bin/cargo"),
         // The probe `view` succeeds like a current CLI; the real install then fails.
-        "printf '%s\\n' \"$@\" > \"$TEST_DIR/args\"; case \" $* \" in *' view '*) echo '{\"poses\":{\"probe\":{}}}'; exit 0;; esac; exit 1",
+        "printf '%s\\n' \"$@\" > \"$TEST_DIR/args\"; case \" $* \" in *' view '*) echo '{\"poses\":{\"probe\":{}},\"dialogue\":{\"lines\":{\"idle.chat\":[{\"text\":\"probe dialogue\",\"pose\":\"probe\"}]}}}'; exit 0;; esac; exit 1",
     );
     // An installed u2ac-pack (e.g. from the .deb in /usr/bin) would bypass the fallback,
     // so expose only the tools the script needs.
@@ -278,6 +278,71 @@ for e in json.load(open(s+'/manifest.json'))['states'].values():
         leftovers.stdout.is_empty(),
         "pack written despite old CLI: {}",
         String::from_utf8_lossy(&leftovers.stdout)
+    );
+    fs::remove_dir_all(d).unwrap();
+}
+
+#[test]
+fn dialogue_comes_from_repo_and_old_cli_or_missing_dialogue_is_refused() {
+    let (d, src) = setup();
+    let repo = d.join("repo");
+    fs::create_dir_all(repo.join("tools")).unwrap();
+    fs::create_dir_all(repo.join("schemas/examples")).unwrap();
+    fs::create_dir_all(repo.join("characters/rose-chibi")).unwrap();
+    fs::copy(
+        "../../tools/install-rose-chibi.sh",
+        repo.join("tools/install-rose-chibi.sh"),
+    )
+    .unwrap();
+    let mut manifest: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../schemas/examples/rose-chibi.manifest.v1.json"
+    ))
+    .unwrap();
+    manifest["dialogue"] = serde_json::json!({"file":"dialogue.vi.json", "lang":"vi"});
+    fs::write(
+        repo.join("schemas/examples/rose-chibi.manifest.v1.json"),
+        serde_json::to_vec(&manifest).unwrap(),
+    )
+    .unwrap();
+    let dialogue = r#"{"schema_version":"1.0","address":{"default":"anh","choices":["anh","chị"]},"lines":{"idle.chat":[{"text":"Xin chào"}]}}"#.as_bytes();
+    let path = repo.join("characters/rose-chibi/dialogue.vi.json");
+    fs::write(&path, dialogue).unwrap();
+    fs::write(src.join("dialogue.vi.json"), "wrong source").unwrap();
+    let run = || {
+        let mut c = command(&d, &src);
+        c = {
+            let mut x = Command::new(repo.join("tools/install-rose-chibi.sh"));
+            x.args(c.get_args())
+                .envs(c.get_envs().filter_map(|(k, v)| v.map(|v| (k, v))));
+            x
+        };
+        c.output().unwrap()
+    };
+    let (data, config) = platform_dirs(&d, cfg!(target_os = "macos"));
+    fs::remove_file(d.join("bin/u2ac-pack")).unwrap();
+    script(
+        &d.join("bin/u2ac-pack"),
+        "echo '{\"poses\":{\"probe\":{}}}'",
+    );
+    assert!(!run().status.success());
+    assert!(!data.join("characters/rose-chibi").exists());
+    assert!(!config.join("prefs.json").exists());
+    fs::remove_file(d.join("bin/u2ac-pack")).unwrap();
+    std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_u2ac-pack"), d.join("bin/u2ac-pack")).unwrap();
+    fs::remove_file(&path).unwrap();
+    assert!(!run().status.success());
+    assert!(!data.join("characters/rose-chibi").exists());
+    assert!(!config.join("prefs.json").exists());
+    fs::write(&path, dialogue).unwrap();
+    let output = run();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        fs::read(data.join("characters/rose-chibi/dialogue.vi.json")).unwrap(),
+        dialogue
     );
     fs::remove_dir_all(d).unwrap();
 }

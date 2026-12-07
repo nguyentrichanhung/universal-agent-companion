@@ -206,7 +206,7 @@ fn deserialize_keywords<'de, D: serde::Deserializer<'de>>(
     Ok(keywords)
 }
 
-pub(crate) fn label_char_ok(c: char) -> bool {
+pub fn label_char_ok(c: char) -> bool {
     !c.is_control()
         && !matches!(c, '/' | '\\' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
 }

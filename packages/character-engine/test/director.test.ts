@@ -257,3 +257,45 @@ describe('dock and reaction results', () => {
     expect(d.menu('missing', T0)).toBeUndefined();
   });
 });
+
+describe('speech pose reactions', () => {
+  const pack = view({ drag: 'a', zones: [{ id: 'head', x0: 0, y0: 0, x1: 1, y1: 1, poses: ['b'] }], dock: { left: { pose: 'c', inset: 0.25 } } });
+
+  it('beats ordinary reaction and dock, but not drag or attention', () => {
+    const d = director(pack);
+    d.setDock('left');
+    d.click(0.5, 0.5, T0);
+    d.reactToSpeech('d', T0);
+    expect(d.pick(at(0), false)?.asset).toBe('d.png');
+    d.setDragging(true);
+    expect(d.pick(at(1), false)?.asset).toBe('a.png');
+    d.setSnapshot(snap('waiting'), T0 + 2);
+    expect(d.pick(at(2), false)?.reason).toBe('state');
+    d.setDragging(false);
+    d.setSnapshot(snap('idle'), T0 + 3);
+    expect(d.pick(at(3), false)?.asset).toBe('b.png');
+  });
+
+  it('expires at exactly 2600 ms and clears independently of an ordinary reaction', () => {
+    const d = director(pack);
+    d.setDock('left');
+    d.reactToSpeech('d', T0);
+    expect(d.pick(at(2599), false)?.asset).toBe('d.png');
+    expect(d.pick(at(2600), false)?.asset).toBe('c.png');
+    d.click(0.5, 0.5, T0 + 3000);
+    d.reactToSpeech('d', T0 + 3000);
+    d.clearSpeechReaction();
+    expect(d.pick(at(3000), false)?.asset).toBe('b.png');
+  });
+
+  it('clears on a non-live observation or pack replacement', () => {
+    const d = director(pack);
+    d.reactToSpeech('d', T0);
+    d.setSnapshot(snap('idle', 'demo'), T0 + 1);
+    d.setSnapshot(snap('idle'), T0 + 2);
+    expect(d.pick(at(2), false)?.reason).toBe('state');
+    d.reactToSpeech('d', T0 + 3);
+    d.setView(view());
+    expect(d.pick(at(3), false)?.reason).toBe('state');
+  });
+});

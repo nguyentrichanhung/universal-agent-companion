@@ -269,7 +269,17 @@ fn codex_idless_completion_does_not_consume_open_notice_turn() {
         (applied, items(&core.notices(2))),
         (true, vec![(Some("after"), 2, NoticeKind::Done)])
     );
-    assert_eq!(core.observe(2), completed);
+    let after = core.observe(2);
+    assert_eq!(after.activity_seq, completed.activity_seq.map(|n| n + 1));
+    assert_eq!(after.seq, completed.seq + 1);
+    assert_eq!(
+        after,
+        u2ac_companion_core::UiSnapshot {
+            activity_seq: after.activity_seq,
+            seq: after.seq,
+            ..completed
+        }
+    );
 }
 
 #[test]

@@ -155,6 +155,15 @@ impl SessionState {
     }
 }
 
+pub(crate) struct Presentation {
+    pub(crate) state: P,
+    pub(crate) transient_until_ms: Option<u64>,
+    pub(crate) active_sessions: u32,
+    pub(crate) pending_approvals: u32,
+    pub(crate) context: Option<LiveContext>,
+    pub(crate) tool_category: Option<T>,
+}
+
 type SessionKey = (Provider, String, String);
 
 fn stable_key((provider, host, id): &SessionKey) -> (&'static str, &str, &str) {
@@ -545,26 +554,23 @@ impl Sessions {
         }
     }
 
-    pub(crate) fn presentation(
-        &mut self,
-        now_ms: u64,
-    ) -> (P, Option<u64>, u32, u32, Option<LiveContext>) {
+    pub(crate) fn presentation(&mut self, now_ms: u64) -> Presentation {
         self.prune(now_ms);
-        let mut active: u32 = 0;
-        let mut pending: u32 = 0;
-        let (state, until, context) = self
+        let mut active_sessions: u32 = 0;
+        let mut pending_approvals: u32 = 0;
+        let (state, transient_until_ms, context, tool_category) = self
             .sessions
             .iter()
             .map(|(key, s)| {
-                active = active.saturating_add(u32::from(s.active()));
-                pending =
-                    pending.saturating_add(u32::try_from(s.approvals.len()).unwrap_or(u32::MAX));
+                active_sessions = active_sessions.saturating_add(u32::from(s.active()));
+                pending_approvals = pending_approvals
+                    .saturating_add(u32::try_from(s.approvals.len()).unwrap_or(u32::MAX));
                 let (priority, state, until) = s.presentation(now_ms);
+                let tool = s.tools.last();
                 let context = if !s.ended
                     && !s.stale(now_ms)
                     && !matches!(state, P::Waiting | P::Error | P::Unknown | P::Disconnected)
                 {
-                    let tool = s.tools.last();
                     let kind = tool.and_then(|t| t.2);
                     let category = if s.topic.is_some() || kind.is_some() {
                         tool.map(|t| t.1)
@@ -584,17 +590,27 @@ impl Sessions {
                 } else {
                     None
                 };
+                let tool_category = tool.filter(|_| priority == 5).map(|t| t.1);
                 (
                     (priority, s.last_seen_ms, stable_key(key)),
                     state,
                     until,
                     context,
+                    tool_category,
                 )
             })
-            .max_by_key(|(key, _, _, _)| *key)
-            .map_or((P::Idle, None, None), |(_, state, until, context)| {
-                (state, until, context)
-            });
-        (state, until, active, pending, context)
+            .max_by_key(|(key, _, _, _, _)| *key)
+            .map_or(
+                (P::Idle, None, None, None),
+                |(_, state, until, context, category)| (state, until, context, category),
+            );
+        Presentation {
+            state,
+            transient_until_ms,
+            active_sessions,
+            pending_approvals,
+            context,
+            tool_category,
+        }
     }
 }

@@ -326,3 +326,90 @@ fn pose_urls_are_resolved() {
     ));
     std::fs::remove_dir_all(d).unwrap();
 }
+
+#[test]
+fn test_pack_dialogue_variant_serializes() {
+    let d = copy_pack();
+    let legacy = validate_dir(&d).unwrap();
+    let legacy_view =
+        serde_json::to_value(pack_view(&legacy, |p| p.to_string_lossy().into())).unwrap();
+    assert!(legacy_view.get("dialogue").is_none());
+    std::fs::copy(
+        "../../characters/test-pack/dialogue.vi.json",
+        d.join("dialogue.vi.json"),
+    )
+    .unwrap();
+    change_manifest(&d, |m| {
+        m["id"] = serde_json::json!("test-dialogue");
+        m["dialogue"] = serde_json::json!({"file":"dialogue.vi.json", "lang":"vi"});
+        m["poses"] =
+            serde_json::json!({"sample":{"asset":"poses/idle.png", "animation":"breathe-soft"}});
+        m["interactions"] = serde_json::json!({
+            "zones": [
+                {"id":"head", "x0":0, "x1":1, "y0":0, "y1":0.3, "poses":[]},
+                {"id":"belly", "x0":0, "x1":1, "y0":0.35, "y1":0.65, "poses":[]},
+                {"id":"tail", "x0":0, "x1":1, "y0":0.7, "y1":1, "poses":[]}
+            ],
+            "menu": [{"id":"sample", "label":"Thử", "poses":["sample"]}],
+            "calendar": [{"date":"12-25", "poses":["sample"]}]
+        });
+    });
+    let p = validate_dir(&d).unwrap();
+    let v = pack_view(&p, |p| p.to_string_lossy().into());
+    assert!(v.warnings.is_empty());
+    let dialogue = v.dialogue.as_ref().unwrap();
+    assert_eq!(dialogue.address.choices, ["anh", "chị"]);
+    let lines = &dialogue.lines;
+    let expected = [
+        "greet.morning",
+        "greet.forenoon",
+        "greet.noon",
+        "greet.afternoon",
+        "greet.evening",
+        "greet.comeback",
+        "idle.chat",
+        "idle.night",
+        "click.head",
+        "click.belly",
+        "click.tail",
+        "click.busy",
+        "click.burst",
+        "menu.sample",
+        "drag.start",
+        "drag.drop",
+        "dock.enter",
+        "work.start",
+        "work.thinking",
+        "work.tool.read",
+        "work.tool.code_edit",
+        "work.tool.search",
+        "work.tool.shell",
+        "work.tool.test",
+        "work.tool.mcp",
+        "work.tool.subagent",
+        "work.tool.other",
+        "work.success",
+        "work.failure",
+        "work.long",
+        "work.multi",
+        "care.late-night",
+        "care.stuck",
+        "care.sit",
+        "festival.sample",
+    ];
+    assert_eq!(lines.len(), expected.len());
+    for key in expected {
+        assert_eq!(lines[key].len(), 1, "{key}");
+    }
+    assert_eq!(lines["click.head"].len(), 1);
+    assert_eq!(lines["menu.sample"].len(), 1);
+    assert_eq!(lines["festival.sample"].len(), 1);
+    assert_eq!(lines["work.tool.mcp"].len(), 1);
+    let schema =
+        serde_json::from_str(include_str!("../../../schemas/pack-view.v1.schema.json")).unwrap();
+    assert!(jsonschema::is_valid(
+        &schema,
+        &serde_json::to_value(&v).unwrap()
+    ));
+    std::fs::remove_dir_all(d).unwrap();
+}
