@@ -21,11 +21,11 @@ trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
 tmp=$(mktemp -d "$data/.rose-chibi.XXXXXX")
 cp "$root/schemas/examples/rose-chibi.manifest.v1.json" "$tmp/manifest.json"
-python3 - "$src" "$tmp" <<'PY'
+python3 - "$src" "$tmp" "$root/characters/rose-chibi" <<'PY'
 import json, shutil, sys
 from pathlib import Path
 
-src, dest = map(Path, sys.argv[1:])
+src, dest, dialogue_src = map(Path, sys.argv[1:])
 try:
     if src.is_symlink() or not src.is_dir():
         sys.exit('Gói nguồn phải là thư mục thật, không phải liên kết tượng trưng.')
@@ -35,6 +35,22 @@ try:
         assets = {s['asset'] for s in [*data['states'].values(), *data.get('poses', {}).values()]}
 except OSError:
     sys.exit('Không chuẩn bị được bản chép gói Rose.')
+if 'dialogue' in data:
+    try:
+        name = data['dialogue']['file']
+        parts = name.split('/')
+        if any(not p or p.startswith('.') or '..' in p or ':' in p or '\\' in p for p in parts):
+            sys.exit('Đường dẫn thoại của Rose không hợp lệ.')
+        source = dialogue_src
+        for part in parts:
+            source /= part
+            if source.is_symlink():
+                sys.exit('Tệp thoại Rose không được dùng liên kết tượng trưng.')
+        target = dest.joinpath(*parts)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, target)
+    except (OSError, KeyError, TypeError):
+        sys.exit('Không đọc được tệp thoại của Rose.')
 for asset in sorted(assets):
     try:
         source = src
@@ -70,12 +86,26 @@ idle = m['states']['idle']
 m['states'] = {'idle': idle}
 m['poses'] = {'probe': {'asset': idle['asset'], 'animation': 'none'}}
 m.pop('interactions', None)
+m['dialogue'] = {'file': 'probe-dialogue.json', 'lang': 'vi'}
+os.makedirs(probe, exist_ok=True)
+with open(os.path.join(probe, 'probe-dialogue.json'), 'w', encoding='utf-8') as f:
+    json.dump({'schema_version': '1.0', 'address': {'default': 'anh', 'choices': ['anh']},
+               'lines': {'idle.chat': [{'text': 'probe dialogue', 'pose': 'probe'}]}}, f)
+
 os.makedirs(os.path.dirname(os.path.join(probe, idle['asset'])))
 shutil.copyfile(os.path.join(src, idle['asset']), os.path.join(probe, idle['asset']))
 with open(os.path.join(probe, 'manifest.json'), 'w', encoding='utf-8') as f:
     json.dump(m, f)
 PY
-if ! pack view "$probe" 2>/dev/null | grep -q '"probe"'; then
+if ! pack view "$probe" 2>/dev/null | python3 -c '
+import json, sys
+try:
+    view = json.load(sys.stdin)
+    line = view["dialogue"]["lines"]["idle.chat"][0]
+    assert "probe" in view["poses"] and line == {"text": "probe dialogue", "pose": "probe"}
+except (ValueError, KeyError, IndexError, TypeError, AssertionError):
+    sys.exit(1)
+'; then
   echo 'u2ac-pack đang dùng quá cũ, không chép ảnh tư thế phụ. Build u2ac-pack từ mã nguồn này rồi chạy lại.' >&2
   exit 1
 fi
