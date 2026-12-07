@@ -103,12 +103,12 @@ pub fn classify_prompt(prompt: &str) -> (Option<Topic>, Vec<Keyword>) {
     if prefix.trim().is_empty() {
         return (None, Vec::new());
     }
-    let mut words: Vec<_> = prefix
+    let lower = prefix.to_lowercase();
+    let mut words: Vec<_> = lower
         .split(|c: char| !c.is_alphanumeric())
         .filter(|word| !word.is_empty())
-        .map(str::to_lowercase)
         .collect();
-    if prefix.len() < prompt.len() && prefix.ends_with(char::is_alphanumeric) {
+    if prefix.len() < prompt.len() && lower.ends_with(char::is_alphanumeric) {
         words.pop();
     }
     let topic = matching_aliases(&words, TOPICS)
@@ -119,7 +119,7 @@ pub fn classify_prompt(prompt: &str) -> (Option<Topic>, Vec<Keyword>) {
 }
 
 fn matching_aliases<'a, T: Copy>(
-    words: &'a [String],
+    words: &'a [&str],
     table: &'a [(T, [&str; 3])],
 ) -> impl Iterator<Item = T> + 'a {
     table.iter().filter_map(|&(id, aliases)| {
@@ -129,7 +129,7 @@ fn matching_aliases<'a, T: Copy>(
                 let alias = alias.split_ascii_whitespace();
                 words
                     .windows(alias.clone().count())
-                    .any(|window| window.iter().map(String::as_str).eq(alias.clone()))
+                    .any(|window| window.iter().copied().eq(alias.clone()))
             })
             .then_some(id)
     })
@@ -284,6 +284,18 @@ mod tests {
                 Some(Topic::Deploy),
                 vec![Keyword::Thanks, Keyword::Hungry, Keyword::Goodnight]
             )
+        );
+    }
+
+    #[test]
+    fn prompt_lowercases_before_tokenization() {
+        // Lowercasing U+0130 introduces a combining dot, a token separator.
+        assert_eq!(classify_prompt("İbug"), (Some(Topic::Bug), vec![]));
+        let cutoff = " ".repeat(4091) + "İbug";
+        assert_eq!(classify_prompt(&cutoff), (Some(Topic::Bug), vec![]));
+        assert_eq!(
+            classify_prompt(&(cutoff + "gy")),
+            (Some(Topic::General), vec![])
         );
     }
 
