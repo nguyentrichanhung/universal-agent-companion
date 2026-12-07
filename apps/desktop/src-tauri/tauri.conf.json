@@ -36,7 +36,11 @@
         "enable": true
       },
       "capabilities": [
-        "default"
+        "default",
+        "avatar-commands",
+        "preview-commands",
+        "notice-commands",
+        "notebook-commands"
       ]
     }
   },

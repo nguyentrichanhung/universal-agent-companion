@@ -1,6 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import type { GrowthSummary } from './growth-ipc';
+import { listenGrowth, type GrowthSummary } from './growth-ipc';
 import type { Game, GameResult, Grade } from './games/rules';
 import { mountGamePanel } from './games/panel';
 import './notebook.css';
@@ -97,10 +97,10 @@ export function mountNotebook(root: HTMLElement, api: typeof notebookApi, mountG
   }
   async function refresh() { const request = ++revision; try { const next = await api.get(); if (!disposed && request === revision) { view = next; packPending = false; if (selected !== 5 || !panel.contains(doc.activeElement)) render(); } } catch { if (!disposed && request === revision) status.textContent = 'Không tải được sổ tay.'; } }
   select(0);
-  const unlisteners: (() => void)[] = [];
+  const unlisteners = [listenGrowth(() => { if (!disposed) void refresh(); }, doc)];
   void (async () => {
     try {
-      for (const event of ['u2ac://growth', 'u2ac://pack', 'u2ac://prefs']) {
+      for (const event of ['u2ac://pack', 'u2ac://prefs']) {
         const unlisten = await listen(event, () => {
           if (disposed) return;
           if (event === 'u2ac://pack') {
