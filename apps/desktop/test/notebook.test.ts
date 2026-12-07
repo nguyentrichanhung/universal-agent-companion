@@ -25,10 +25,13 @@ class ElementStub {
   replaceChildren(...nodes: ElementStub[]) { this.children = nodes; }
   addEventListener(name: string, cb: (event: { preventDefault(): void }) => void) { this.handlers[name] = cb; }
   click() { if (!this.disabled) this.handlers.click?.({ preventDefault() {} }); }
-  contains() { return false; }
+  contains(node: ElementStub | null) { return node !== null && descendants(this).includes(node); }
+  focus() { documentStub.activeElement = this; this.handlers.focus?.({ preventDefault() {} }); }
+  getAttribute(key: string) { return this.attributes[key] ?? null; }
+  querySelectorAll(selector: string) { return selector === "[data-focus-key]" ? descendants(this).filter(x => x.attributes["data-focus-key"] !== undefined) : []; }
   set innerHTML(_: string) { throw new Error('HTML sink'); }
 }
-const documentStub = { createElement: (tag: string) => new ElementStub(tag), createElementNS: (_ns: string, tag: string) => new ElementStub(tag), activeElement: null };
+const documentStub = { createElement: (tag: string) => new ElementStub(tag), createElementNS: (_ns: string, tag: string) => new ElementStub(tag), activeElement: null as ElementStub | null };
 const fixture: NotebookView = {
   growth: { seq: 1, epoch: 1, mood: 39, mood_tier: 'low', affinity: 2000, satiety: 29.85, level: 5, nickname: '<b>tên</b>', newly_unlocked: [], cues: [] },
   display_name: 'Rose', title: 'Người giữ hoa hồng', portrait_url: null, companion_ms: 0,
@@ -55,4 +58,87 @@ it('renders the projection safely and forwards quest claims', async () => {
   descendants(root).find(x => x.textContent === 'Nhật ký' && x.tag === 'button')!.click();
   expect(descendants(root).filter(x => x.tag === 'li')).toHaveLength(12);
   dispose();
+});
+
+function setup(apiOverrides: Partial<typeof notebookApi> = {}) {
+  const events: Record<string, () => void> = {};
+  vi.mocked(listen).mockImplementation(async (event, handler) => { events[event] = () => handler({ payload: undefined } as never); return () => {}; });
+  const api = { ...notebookApi, get: vi.fn().mockResolvedValue(fixture), ...apiOverrides };
+  const root = new ElementStub('main');
+  const dispose = mountNotebook(root as unknown as HTMLElement, api);
+  const button = (text: string) => descendants(root).find(x => x.tag === 'button' && x.textContent === text)!;
+  return { root, api, events, dispose, button };
+}
+async function ready(s: ReturnType<typeof setup>) { await vi.waitFor(() => expect(s.api.get).toHaveBeenCalled()); await vi.waitFor(() => expect(s.button('Điểm danh')).toBeDefined()); }
+function deferred<T>() { let resolve!: (value: T) => void; const promise = new Promise<T>(r => { resolve = r; }); return { promise, resolve }; }
+
+it('preserves focused quest and achievement controls through invalidations', async () => {
+  const s = setup(); await ready(s);
+  s.button('Nhiệm vụ').click(); const claim = s.button('Nhận thưởng'); claim.focus();
+  s.events['u2ac://growth'](); await vi.waitFor(() => expect(s.api.get).toHaveBeenCalledTimes(2));
+  await vi.waitFor(() => expect(documentStub.activeElement).toBe(s.button('Nhận thưởng')));
+  s.button('Thành tựu').click();
+  const cards = () => descendants(s.root).filter(x => x.attributes.role === 'gridcell');
+  cards()[4].focus();
+  s.events['u2ac://prefs'](); await vi.waitFor(() => expect(s.api.get).toHaveBeenCalledTimes(3));
+  await vi.waitFor(() => expect(documentStub.activeElement).toBe(cards()[4]));
+  expect((cards()[4] as unknown as HTMLButtonElement).tabIndex).toBe(0);
+  s.dispose();
+});
+
+it('cancels a preview without importing', async () => {
+  const importCode = vi.fn().mockResolvedValue(undefined);
+  const s = setup({ importCode, previewImport: vi.fn().mockResolvedValue({ token: 'staged', level: 5, achievement_count: 4, first_seen: 0 }) }); await ready(s);
+  s.button('Cài đặt').click(); s.button('Xem trước mã nhập').click();
+  await vi.waitFor(() => expect(s.button('Hủy nhập')).toBeDefined());
+  expect(importCode).not.toHaveBeenCalled(); s.button('Hủy nhập').click();
+  expect(importCode).not.toHaveBeenCalled(); expect(s.button('Xác nhận nhập')).toBeUndefined(); s.dispose();
+});
+
+it('imports only the staged token after confirmation', async () => {
+  const importCode = vi.fn().mockResolvedValue(undefined);
+  const s = setup({ importCode, previewImport: vi.fn().mockResolvedValue({ token: 'staged', level: 5, achievement_count: 4, first_seen: 0 }) }); await ready(s);
+  s.button('Cài đặt').click(); s.button('Xem trước mã nhập').click();
+  await vi.waitFor(() => expect(s.button('Xác nhận nhập')).toBeDefined());
+  expect(importCode).not.toHaveBeenCalled(); s.button('Xác nhận nhập').click();
+  await vi.waitFor(() => expect(importCode).toHaveBeenCalledWith({ token: 'staged' })); s.dispose();
+});
+
+it('requires two separate reset confirmations', async () => {
+  const reset = vi.fn().mockResolvedValue(undefined); const s = setup({ reset }); await ready(s);
+  s.button('Cài đặt').click(); s.button('Đặt lại dữ liệu').click();
+  expect(reset).not.toHaveBeenCalled(); expect(s.button('Xác nhận đặt lại')).toBeUndefined();
+  s.button('Tiếp tục').click(); expect(reset).not.toHaveBeenCalled();
+  s.button('Xác nhận đặt lại').click(); await vi.waitFor(() => expect(reset).toHaveBeenCalledOnce()); s.dispose();
+});
+
+it('discards an older projection that resolves after a newer one', async () => {
+  const old = deferred<NotebookView>(); const recent = deferred<NotebookView>();
+  const get = vi.fn().mockResolvedValueOnce(fixture).mockReturnValueOnce(old.promise).mockReturnValueOnce(recent.promise);
+  const s = setup({ get }); await ready(s);
+  s.events['u2ac://growth'](); s.events['u2ac://pack']();
+  recent.resolve({ ...fixture, growth: { ...fixture.growth, nickname: 'Mới' } });
+  await vi.waitFor(() => expect(descendants(s.root).some(x => x.textContent === 'Mới')).toBe(true));
+  old.resolve({ ...fixture, growth: { ...fixture.growth, nickname: 'Cũ' } });
+  await old.promise; await Promise.resolve();
+  expect(descendants(s.root).some(x => x.textContent === 'Cũ')).toBe(false); s.dispose();
+});
+
+it('reuses a game mount, updates rewards and remounts only when its inputs change', async () => {
+  const s = setup(); s.dispose();
+  const events: Record<string, () => void> = {};
+  vi.mocked(listen).mockImplementation(async (event, handler) => { events[event] = () => handler({ payload: undefined } as never); return () => {}; });
+  const get = vi.fn().mockResolvedValue(fixture);
+  const root = new ElementStub('main'); const cleanup = vi.fn(); const mount = vi.fn(() => cleanup);
+  const dispose = mountNotebook(root as unknown as HTMLElement, { ...notebookApi, get }, mount);
+  await vi.waitFor(() => expect(descendants(root).some(x => x.textContent === 'Điểm danh')).toBe(true));
+  descendants(root).find(x => x.tag === 'button' && x.textContent === 'Trò chơi')!.click();
+  expect(mount).toHaveBeenCalledTimes(1);
+  get.mockResolvedValueOnce({ ...fixture, rewarded_rounds_left: 2 }); events['u2ac://growth']();
+  await vi.waitFor(() => expect(descendants(root).some(x => x.textContent === 'Lượt có thưởng còn lại: 2')).toBe(true));
+  expect(mount).toHaveBeenCalledTimes(1); expect(cleanup).not.toHaveBeenCalled();
+  get.mockResolvedValueOnce({ ...fixture, reduced_motion: true }); events['u2ac://prefs']();
+  await vi.waitFor(() => expect(mount).toHaveBeenCalledTimes(2)); expect(cleanup).toHaveBeenCalledTimes(1);
+  descendants(root).find(x => x.tag === 'button' && x.textContent === 'Tổng quan')!.click();
+  expect(cleanup).toHaveBeenCalledTimes(2); dispose();
 });
