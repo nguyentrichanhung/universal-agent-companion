@@ -29,9 +29,13 @@
 
 [Hiệu năng](PERFORMANCE.md): vòng 4 ghi PSS tăng **1,50 MB** và CPU tăng quan sát **0,04 điểm phần trăm**. Đây là số lịch sử, không dùng để nghiệm thu.
 
-Kiểm tra phát hành ngày 08/12/2026 (UTC+09:00) trên bản `bfe17bda433d0dd15d12d3cd6b8e81e12f23e065`: **không đạt (FAIL)** trên Xvfb riêng `:97`. Đủ 3 cặp hợp lệ, cả 6 lượt đo CPU ≥600 giây. Trung vị chênh lệch theo cặp: USS lúc rảnh **+27,96 MB** [+27,31 đến +30,20] — FAIL (trần +15 MB); CPU lúc rảnh **+1,3617 điểm phần trăm** [+0,9950 đến +1,8517] — FAIL (nhiễu baseline 0,2900 điểm); USS khi ứng viên hiện lời thoại so với baseline cùng tải **+28,48 MB** [+27,99 đến +32,01] — PASS (trần +40 MB).
+Phép đo trước khi sửa ngày 08/12/2026 (UTC+09:00) trên bản `bfe17bda433d0dd15d12d3cd6b8e81e12f23e065`: **không đạt (FAIL)** trên Xvfb riêng `:97`. Đủ 3 cặp hợp lệ, cả 6 lượt đo CPU ≥600 giây. Trung vị chênh lệch theo cặp: USS lúc rảnh **+27,96 MB** [+27,31 đến +30,20] — FAIL (trần +15 MB); CPU lúc rảnh **+1,3617 điểm phần trăm** [+0,9950 đến +1,8517] — FAIL (nhiễu baseline 0,2900 điểm); USS khi ứng viên hiện lời thoại so với baseline cùng tải **+28,48 MB** [+27,99 đến +32,01] — PASS (trần +40 MB).
 
 Theo [quyết định của chủ dự án](/home/workspace/u2ac-evidence/release-checks/owner/DECISIONS.md), dùng USS để chấm, PSS chỉ tham khảo. Xvfb kết xuất phần mềm và không có compositor của phiên thật; không suy rộng kết quả CPU sang `:0`. Máy vẫn có tải chung. Xem [phương pháp đối chiếu](PERFORMANCE.md#kiểm-tra-phát-hành--08122026-utc0900) và [`PERF.md`](/home/workspace/u2ac-evidence/release-checks/perf/PERF.md).
+
+Đăng ký trước 1.272 đường dẫn MP3 tốn 10,7 MB heap riêng dù tắt giọng; `3e00c1a` chỉ cấp quyền khi cần phát clip. `ea73b99` bỏ các lần gửi phần lẻ độ no và đồng hồ chỉ dùng trong Sổ tay sang WebKit khoảng mỗi giây khi Sổ tay đóng; phép thử có kiểm soát giảm CPU 0,56 điểm phần trăm. Chưa cô lập được phần hồi quy CPU còn lại. Xem [nguyên nhân và bản sửa](PERFORMANCE.md#nguyên-nhân-và-bản-sửa).
+
+**Đo lại sau khi sửa (`bbec487`): vẫn không đạt (FAIL).** Ba cặp xen kẽ cho mỗi phép so sánh, cả 9 lượt đo CPU lúc rảnh ≥600 giây trên Xvfb riêng. So với binary đã cài 0.2.0, USS lúc rảnh **+15,83 MB** (trần +15 MB) và CPU **+0,5100 điểm phần trăm** (nhiễu baseline 0,2433 điểm). Bong bóng **đạt** so với bản sau Nhóm 1 (`5414954`) cùng tải: **+9,72 MB USS**, **+10,68 MB PSS** (trần +40 MB). Xvfb kết xuất phần mềm; không suy rộng CPU sang màn hình thật. Xem [SHA-256, phương pháp và dữ liệu đo lại](PERFORMANCE.md#đo-lại-sau-khi-sửa).
 
 **Cài gói trong Ubuntu sạch: đạt** ngày 07/12/2026 (UTC). Cùng bản `bfe17bda433d0dd15d12d3cd6b8e81e12f23e065` được cài bằng `apt-get install -y --no-install-recommends /tmp/u2ac_0.2.0_amd64.deb` vào Ubuntu 22.04.5 trong Docker, dùng cơ sở dữ liệu gói của container; không cài đè máy thật. Giọng Rose phát ở **25/25** lượt đủ điều kiện. Xem [`AUDIO.md`](/home/workspace/u2ac-evidence/release-checks/audio/AUDIO.md).
 

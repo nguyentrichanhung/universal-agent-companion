@@ -39,6 +39,16 @@ Cài bằng `apt-get install -y --no-install-recommends /tmp/u2ac_0.2.0_amd64.de
 
 Chạy [`gate.sh`](/home/workspace/u2ac-evidence/release-checks/docs/gate.sh) trên `bfe17bda433d0dd15d12d3cd6b8e81e12f23e065` với Node 22.23.3 và Rust 1.100.1. Lượt đầu dừng ở `cargo test --workspace` (mã `101`): `runtime::keyword_cues_expire_on_tick_and_pending_hints_stay_cleared_after_reenable` thất bại tại `runtime.rs:719`. Kiểm thử riêng và lượt chạy lại toàn bộ đều đạt mà không đổi mã nguồn. Lượt cuối thoát `0`: **490 kiểm thử Rust đạt, 4 bỏ qua**, **309 kiểm thử Vitest** và **1 kiểm thử notice** đạt; build, format, Clippy và typecheck đều đạt. Log: [`lượt đầu`](/home/workspace/u2ac-evidence/release-checks/docs/gate.log), [`kiểm tra riêng`](/home/workspace/u2ac-evidence/release-checks/docs/follow-up.log), [`lượt chạy lại`](/home/workspace/u2ac-evidence/release-checks/docs/gate-retry.log).
 
+**Tái diễn trên Xvfb riêng:** cùng kiểm thử Rust thất bại tại `runtime.rs:719` (`cargo test --workspace`, mã `101`) rồi lượt chạy lại đạt (mã `0`) mà không đổi mã nguồn. Đây là kiểm thử flaky, chưa xác định nguyên nhân. Xem [lượt lỗi](/home/workspace/u2ac-evidence/release-checks/docs/rose-xvfb-gate.Sj0wy7.log) và [lượt chạy lại](/home/workspace/u2ac-evidence/release-checks/docs/rose-xvfb-retry.j72Jwk/gate.log).
+
+## Hiệu năng phát hành — 08/12/2026 (UTC+09:00)
+
+**Trước khi sửa (`bfe17bd`): không đạt (FAIL).** Trên Xvfb riêng, ba cặp, cả sáu lượt đo CPU ≥600 giây. So với 0.2.0 đã cài, lúc rảnh USS **+27,96 MB** (trần +15 MB), CPU **+1,3617 điểm phần trăm** (nhiễu baseline 0,2900 điểm); USS khi hiện bong bóng **+28,48 MB** so với baseline cùng tải, đạt trần +40 MB. Xem [phép đo ban đầu](PERFORMANCE.md#kiểm-tra-phát-hành--08122026-utc0900).
+
+Đăng ký trước 1.272 đường dẫn MP3 tốn 10,7 MB heap riêng dù tắt giọng; `3e00c1a` chỉ cấp quyền khi cần phát clip. `ea73b99` bỏ các lần gửi phần lẻ độ no và đồng hồ chỉ dùng trong Sổ tay sang WebKit khoảng mỗi giây khi Sổ tay đóng; phép thử có kiểm soát giảm CPU 0,56 điểm phần trăm. Chưa cô lập được phần hồi quy CPU còn lại. Xem [nguyên nhân và bản sửa](PERFORMANCE.md#nguyên-nhân-và-bản-sửa).
+
+**Đo lại sau khi sửa (`bbec487`): vẫn không đạt (FAIL).** Ba cặp xen kẽ cho mỗi phép so sánh, cả 9 lượt đo CPU lúc rảnh ≥600 giây trên Xvfb riêng. So với binary đã cài 0.2.0, USS lúc rảnh **+15,83 MB** (trần +15 MB) và CPU **+0,5100 điểm phần trăm** (nhiễu baseline 0,2433 điểm). Bong bóng **đạt** so với bản sau Nhóm 1 (`5414954`) cùng tải: **+9,72 MB USS**, **+10,68 MB PSS** (trần +40 MB). Xvfb kết xuất phần mềm; không suy rộng CPU sang màn hình thật. Xem [SHA-256, phương pháp và dữ liệu đo lại](PERFORMANCE.md#đo-lại-sau-khi-sửa).
+
 ## Reproduce release checks
 
 From a checkout with Node/Rust and project Linux build dependencies. Keep
