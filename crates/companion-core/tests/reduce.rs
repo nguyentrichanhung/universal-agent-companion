@@ -821,6 +821,35 @@ fn winning_tool_context_is_scoped() {
 }
 
 #[test]
+fn same_kind_tools_expose_distinct_winning_start_ids() {
+    use u2ac_event_protocol::event::{ToolKind, Topic};
+    let mut core = Core::new(0);
+    let prompt = event(E::TurnStarted, "", None, "s").with_hints(Some(Topic::Code), vec![], None);
+    let start = |id| {
+        event(E::ToolStarted, id, Some(T::Shell), "s").with_hints(
+            None,
+            vec![],
+            Some(ToolKind::Review),
+        )
+    };
+    let a = start("a");
+    let b = start("b");
+    core.apply(&prompt, 1);
+    core.apply(&a, 2);
+    let context_at =
+        |core: &mut Core, at| serde_json::to_value(core.observe(at).context.unwrap()).unwrap();
+    assert_eq!(context_at(&mut core, 2)["tool_run_id"], a.event_id);
+    core.apply(&b, 3);
+    assert_eq!(context_at(&mut core, 3)["tool_run_id"], b.event_id);
+    apply(&mut core, E::ToolCompleted, "a", None, "s", 4);
+    assert_eq!(context_at(&mut core, 4)["tool_run_id"], b.event_id);
+    core.clear_hints(true, false);
+    let cleared = context_at(&mut core, 5);
+    assert!(cleared.get("tool_run_id").is_none());
+    assert!(cleared.get("tool_kind").is_none());
+}
+
+#[test]
 fn only_live_fresh_context() {
     use u2ac_event_protocol::event::{Keyword, Topic};
     let mut core = Core::new(0);

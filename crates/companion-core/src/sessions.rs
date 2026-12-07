@@ -27,12 +27,17 @@ struct ApprovalKey {
     tool_id: Option<String>,
 }
 
+struct ToolHint {
+    kind: ToolKind,
+    start_event_id: String,
+}
+
 #[derive(Default)]
 struct SessionState {
     ended: bool,
     // An open turn may have no ID (e.g. Claude).
     turn: Option<Option<String>>,
-    tools: Vec<(String, T, Option<ToolKind>)>,
+    tools: Vec<(String, T, Option<ToolHint>)>,
     topic: Option<Topic>,
     keyword_cue: Option<KeywordCue>,
     // Stale approvals stay in animation counts but no longer produce notices (false).
@@ -419,7 +424,10 @@ impl Sessions {
                     s.tools.push((
                         id.clone(),
                         ev.payload.tool_category.unwrap_or(T::Other),
-                        ev.payload.tool_kind,
+                        ev.payload.tool_kind.map(|kind| ToolHint {
+                            kind,
+                            start_event_id: ev.event_id.clone(),
+                        }),
                     ));
                 }
             }
@@ -571,17 +579,18 @@ impl Sessions {
                     && !s.stale(now_ms)
                     && !matches!(state, P::Waiting | P::Error | P::Unknown | P::Disconnected)
                 {
-                    let kind = tool.and_then(|t| t.2);
-                    let category = if s.topic.is_some() || kind.is_some() {
+                    let hint = tool.and_then(|t| t.2.as_ref());
+                    let category = if s.topic.is_some() || hint.is_some() {
                         tool.map(|t| t.1)
                     } else {
                         None
                     };
-                    if s.topic.is_some() || s.keyword_cue.is_some() || kind.is_some() {
+                    if s.topic.is_some() || s.keyword_cue.is_some() || hint.is_some() {
                         Some(LiveContext {
                             topic: s.topic,
                             keyword_cue: s.keyword_cue.clone(),
-                            tool_kind: kind,
+                            tool_kind: hint.map(|hint| hint.kind),
+                            tool_run_id: hint.map(|hint| hint.start_event_id.clone()),
                             tool_category: category,
                         })
                     } else {

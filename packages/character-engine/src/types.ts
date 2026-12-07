@@ -10,7 +10,7 @@ export type WeatherKind = 'sunny' | 'cloudy' | 'rain' | 'snow' | 'thunder' | 'fo
 export type ToolKind = 'review' | 'deploy' | 'debug';
 export type ToolCategory = 'read' | 'code_edit' | 'search' | 'shell' | 'test' | 'mcp' | 'subagent' | 'other';
 export interface KeywordCue { event_id: string; ids: Keyword[] }
-export interface LiveContext { topic?: Topic; keyword_cue?: KeywordCue; tool_kind?: ToolKind; tool_category?: ToolCategory }
+export interface LiveContext { topic?: Topic; keyword_cue?: KeywordCue; tool_kind?: ToolKind; tool_run_id?: string; tool_category?: ToolCategory }
 export type SpeechMode = 'chatty' | 'quiet' | 'silent';
 export interface UiSnapshot {
   schema_version: '1.0';

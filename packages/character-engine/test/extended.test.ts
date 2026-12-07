@@ -13,6 +13,7 @@ const snap = (patch: Partial<UiSnapshot> = {}): UiSnapshot => ({
   connection: 'listening', source: 'live', transient_until_ms: null, seq: 1, ...patch,
 });
 const terminal = snap({ state: 'terminal', tool_category: 'shell', context: { tool_kind: 'review', tool_category: 'shell' } });
+const toolRunId = (id: number) => `40000000-0000-4000-8000-${String(id).padStart(12, '0')}`;
 const attention = ['waiting', 'error', 'disconnected'] as const;
 
 function speech(lines: Record<string, DialogueLine[]>, prefs: SpeechPrefs = { mode: 'chatty', address: null }) {
@@ -67,6 +68,32 @@ it('topic_prefers_match_then_general', () => {
       expect(pick(15_000, input)).toMatchObject({ key, text: expected });
     }
   }
+});
+
+it('keeps the topic tier across work windows and avoids repeats within that tier', () => {
+  for (const texts of [['one'], ['one', 'two']]) {
+    const { pick } = speech({ 'work.thinking': [
+      { text: 'generic' }, ...texts.map((text) => ({ text, when: { topic: 'bug' as const } })),
+    ] });
+    const input = snap({ state: 'processing', context: { topic: 'bug' } });
+    expect(pick(0, input)).toBeNull();
+    expect(pick(15_000, input)?.text).toBe('one');
+    expect(pick(30_000, input)?.text).toBe(texts.at(-1));
+    expect(pick(45_000, input)?.text).toBe('one');
+  }
+});
+
+it('tries kind dialogue again only when the winning tool run changes', () => {
+  const { pick } = speech({ 'work.kind.review': [{ text: 'review' }], 'work.tool.shell': [{ text: 'shell' }] });
+  const input = (id: number, activity_seq: number): UiSnapshot => ({ ...terminal, activity_seq, context: {
+    ...terminal.context, tool_run_id: toolRunId(id),
+  } });
+  expect(pick(0, input(1, 1))).toBeNull();
+  expect(pick(15_000, input(1, 1))?.key).toBe('work.kind.review');
+  expect(pick(30_000, input(1, 2))?.key).toBe('work.tool.shell');
+  expect(pick(40_000, input(2, 3))).toBeNull();
+  expect(pick(45_000, input(2, 4))?.key).toBe('work.kind.review');
+  expect(pick(60_000, input(2, 5))?.key).toBe('work.tool.shell');
 });
 
 it('kind_lasts_for_tool_and_keeps_priority', () => {
@@ -224,8 +251,10 @@ it('validates optional typed snapshot context with Ajv', () => {
   const schema = JSON.parse(readFileSync(new URL('../../../schemas/ui-snapshot.v1.schema.json', import.meta.url), 'utf8'));
   const validate = new Ajv().compile(schema);
   expect(validate(snap())).toBe(true);
-  expect(validate(snap({ context: { topic: 'bug', tool_kind: 'review', tool_category: 'shell', keyword_cue: {
+  expect(validate(snap({ context: { topic: 'bug', tool_kind: 'review', tool_run_id: toolRunId(1), tool_category: 'shell', keyword_cue: {
     event_id: '04000000-0000-4000-8000-000000000001', ids: ['thanks'],
   } } }))).toBe(true);
   expect(validate({ ...snap(), context: { topic: 'unknown' } })).toBe(false);
+  expect(validate({ ...snap(), context: { tool_kind: 'review', tool_run_id: 'raw-tool-id' } })).toBe(false);
+  expect(validate({ ...snap(), context: { tool_run_id: toolRunId(1) } })).toBe(false);
 });

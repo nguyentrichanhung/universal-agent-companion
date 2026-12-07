@@ -21,7 +21,7 @@ type PickInput = {
 };
 type Mode = Exclude<SpeechMode, 'silent'>;
 type Clock = 'idle' | 'work';
-type WorkKindRun = { key: ExtendedSpeechKey; category?: UiSnapshot['tool_category']; spent?: boolean };
+type WorkKindRun = { key: ExtendedSpeechKey; category?: UiSnapshot['tool_category']; id?: string; spent?: boolean };
 type Window = { at: number };
 type Run = { since: number; spent?: boolean };
 type Candidate = { key: string; care?: boolean; commit?: (at: number) => void };
@@ -229,9 +229,10 @@ export class SpeechDirector {
     const terminal = state === 'completed' || state === 'interrupted';
     const kind = isBusy ? context?.tool_kind : undefined;
     const category = context?.tool_category ?? snapshot.tool_category;
+    const runId = context?.tool_run_id;
     if (!kind) this.workKind = undefined;
-    else if (this.workKind?.key !== `work.kind.${kind}` || this.workKind.category !== category) {
-      this.workKind = { key: `work.kind.${kind}`, category };
+    else if (this.workKind?.key !== `work.kind.${kind}` || this.workKind.category !== category || this.workKind.id !== runId) {
+      this.workKind = { key: `work.kind.${kind}`, category, id: runId };
     }
     if (state !== this.state) {
       this.startEdge = isBusy && this.state && restful.has(this.state) ? { since: nowMs } : undefined;
@@ -287,7 +288,8 @@ export class SpeechDirector {
     if (!busy.has(state)) return [];
     const category = context?.tool_category ?? tool_category;
     const run = this.workKind;
-    const current = run && !run.spent && run.key === `work.kind.${context?.tool_kind}` && run.category === category;
+    const current = run && !run.spent && run.key === `work.kind.${context?.tool_kind}` &&
+      run.category === category && run.id === context?.tool_run_id;
     const forTool = (key: string): Candidate | undefined => {
       const candidate = this.scheduled(key, 'work', now, mode);
       if (!candidate || !current) return candidate;
@@ -339,14 +341,15 @@ export class SpeechDirector {
         if (candidate.key === this.growthRequest && this.dropIneligibleGrowth) this.clearGrowthRequest();
         continue;
       }
+      const matched = workTopic ? eligible.filter(({ line }) => line.when?.topic === workTopic) : [];
+      const tier = matched.length ? matched : eligible;
       const history = this.history.get(candidate.key) ?? [];
-      const fresh = new Set(eligible.map(({ normalized }) => normalized)).size > 10
-        ? eligible.filter(({ normalized }) => !history.includes(normalized)) : [];
-      const notLast = eligible.filter(({ normalized }) => normalized !== history[0]);
-      const nonRepeating = fresh.length ? fresh : notLast.length ? notLast : eligible;
-      const matched = workTopic ? nonRepeating.filter(({ line }) => line.when?.topic === workTopic) : [];
+      const fresh = new Set(tier.map(({ normalized }) => normalized)).size > 10
+        ? tier.filter(({ normalized }) => !history.includes(normalized)) : [];
+      const notLast = tier.filter(({ normalized }) => normalized !== history[0]);
+      const nonRepeating = fresh.length ? fresh : notLast.length ? notLast : tier;
       const conditioned = nonRepeating.filter(({ line }) => line.when);
-      const pool = matched.length ? matched : conditioned.length ? conditioned : nonRepeating;
+      const pool = conditioned.length ? conditioned : nonRepeating;
       const { line, normalized } = pool[this.index(pool.length)];
       const address = prefs.address !== null && dialogue.address.choices.includes(prefs.address) ? prefs.address : dialogue.address.default;
       const [first = '', ...rest] = Array.from(address);
