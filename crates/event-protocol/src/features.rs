@@ -121,7 +121,9 @@ mod tests {
 
     impl Fixture {
         fn new() -> Self {
-            let dir = std::env::temp_dir().join(format!("u2ac-features-{}", uuid::Uuid::new_v4()));
+            // Keep the socket path under macOS's 104-byte sun_path limit ($TMPDIR is long there).
+            let id = uuid::Uuid::new_v4().simple().to_string();
+            let dir = std::env::temp_dir().join(format!("u2f-{}", &id[..12]));
             DirBuilder::new().mode(0o700).create(&dir).unwrap();
             Self(dir)
         }
