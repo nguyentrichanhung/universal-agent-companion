@@ -9,7 +9,7 @@ pub use demo::demo_script;
 pub use notices::{Notice, NoticeKind, NoticeList, MAX_NOTICES, MAX_SESSIONS, NOTICE_DONE_MS};
 pub use present::{present, Override};
 pub use queue::EventQueue;
-pub use snapshot::{Connection, Source, UiSnapshot};
+pub use snapshot::{Connection, KeywordCue, LiveContext, Source, UiSnapshot};
 
 use sessions::Sessions;
 use std::collections::{HashSet, VecDeque};
@@ -72,11 +72,20 @@ impl Core {
         self.connection = c;
     }
 
+    pub fn clear_hints(&mut self, prompt_topics: bool, shell_kinds: bool) {
+        self.sessions.clear_hints(prompt_topics, shell_kinds);
+    }
+
+    pub fn discard_keyword_cues(&mut self) {
+        self.sessions.discard_keyword_cues();
+    }
+
     pub fn observe(&mut self, now_ms: u64) -> UiSnapshot {
-        let (mut state, mut transient_until_ms, active_sessions, pending_approvals) =
+        let (mut state, mut transient_until_ms, active_sessions, pending_approvals, mut context) =
             self.sessions.presentation(now_ms);
         if self.connection != Connection::Listening {
             state = P::Disconnected;
+            context = None;
             transient_until_ms = None;
         } else if state == P::Idle && now_ms.saturating_sub(self.last_seen_ms) >= SLEEP_MS {
             state = P::Sleeping;
@@ -89,6 +98,7 @@ impl Core {
             connection: self.connection,
             source: Source::Live,
             transient_until_ms,
+            context,
             seq: self.previous.as_ref().map_or(0, |previous| previous.seq),
         };
         if self.previous.as_ref() != Some(&snapshot) {

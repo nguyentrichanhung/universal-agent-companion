@@ -4,6 +4,12 @@ export type PresentationState =
   | 'error' | 'interrupted' | 'sleeping' | 'multi_agent' | 'unknown' | 'disconnected';
 
 export type Animation = 'none' | 'breathe-soft' | 'sway-soft' | 'hop-soft' | 'react-soft';
+export type Topic = 'code' | 'bug' | 'deploy' | 'data' | 'write' | 'research' | 'general';
+export type Keyword = 'thanks' | 'tired' | 'hungry' | 'goodnight' | 'cheer' | 'help' | 'praise' | 'hug' | 'cute' | 'morning' | 'worker' | 'slack' | 'ddl' | 'cake' | 'crazy' | 'flag' | 'bugtalk' | 'kyun' | 'omg' | 'doge' | 'sike' | 'worship' | 'peace' | 'doubt' | 'wakuwaku' | 'smilepain' | 'ojisan' | 'deploy' | 'meeting' | 'review';
+export type ToolKind = 'review' | 'deploy' | 'debug';
+export type ToolCategory = 'read' | 'code_edit' | 'search' | 'shell' | 'test' | 'mcp' | 'subagent' | 'other';
+export interface KeywordCue { event_id: string; ids: Keyword[] }
+export interface LiveContext { topic?: Topic; keyword_cue?: KeywordCue; tool_kind?: ToolKind; tool_category?: ToolCategory }
 export interface UiSnapshot {
   schema_version: '1.0';
   state: PresentationState;
@@ -13,6 +19,7 @@ export interface UiSnapshot {
   source: 'live' | 'preview' | 'demo';
   transient_until_ms: number | null;
   seq: number;
+  context?: LiveContext;
 }
 export interface ResolvedState {
   asset_url: string;

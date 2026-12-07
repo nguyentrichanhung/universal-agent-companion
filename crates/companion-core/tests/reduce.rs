@@ -733,3 +733,179 @@ fn presentation_unchanged_by_notices() {
         }
     }
 }
+
+#[test]
+fn winning_tool_context_is_scoped() {
+    use u2ac_event_protocol::event::ToolKind;
+    let mut core = Core::new(0);
+    let a = event(E::ToolStarted, "a", Some(T::Shell), "a").with_hints(
+        None,
+        vec![],
+        Some(ToolKind::Review),
+    );
+    let b = event(E::ToolStarted, "b", Some(T::Shell), "b").with_hints(
+        None,
+        vec![],
+        Some(ToolKind::Deploy),
+    );
+    core.apply(&a, 1);
+    core.apply(&b, 2);
+    assert_eq!(
+        core.observe(2).context.unwrap().tool_kind,
+        Some(ToolKind::Deploy)
+    );
+    apply(&mut core, E::ToolCompleted, "a", None, "a", 3);
+    assert_eq!(
+        core.observe(3).context.unwrap().tool_kind,
+        Some(ToolKind::Deploy)
+    );
+    apply(&mut core, E::ToolCompleted, "b", None, "b", 4);
+    assert!(core.observe(4).context.is_none());
+}
+
+#[test]
+fn only_live_fresh_context() {
+    use u2ac_event_protocol::event::{Keyword, Topic};
+    let mut core = Core::new(0);
+    let prompt = event(E::TurnStarted, "", None, "s").with_hints(
+        Some(Topic::Code),
+        vec![Keyword::Thanks],
+        None,
+    );
+    assert!(core.apply(&prompt, 1));
+    let first = core.observe(1);
+    assert_eq!(
+        first
+            .context
+            .as_ref()
+            .unwrap()
+            .keyword_cue
+            .as_ref()
+            .unwrap()
+            .event_id,
+        prompt.event_id
+    );
+    core.discard_keyword_cues();
+    assert!(!core.apply(&prompt, 2));
+    assert!(core.observe(2).context.unwrap().keyword_cue.is_none());
+    let second = event(E::TurnStarted, "", None, "s").with_hints(
+        Some(Topic::Code),
+        vec![Keyword::Thanks],
+        None,
+    );
+    core.apply(&second, 3);
+    let second_snapshot = core.observe(3);
+    let third = event(E::TurnStarted, "", None, "s").with_hints(
+        Some(Topic::Code),
+        vec![Keyword::Thanks],
+        None,
+    );
+    core.apply(&third, 3);
+    let live = core.observe(3);
+    assert_ne!(second_snapshot.seq, live.seq);
+    for source in [Source::Preview, Source::Demo] {
+        assert!(present(
+            &live,
+            Some(&Override {
+                state: P::Coding,
+                source,
+                until_ms: 10
+            }),
+            3
+        )
+        .0
+        .context
+        .is_none());
+    }
+    core.clear_hints(false, false);
+    core.clear_hints(true, true);
+    assert!(core.observe(4).context.is_none());
+    let fresh = event(E::TurnStarted, "", None, "s").with_hints(
+        Some(Topic::Code),
+        vec![Keyword::Thanks],
+        None,
+    );
+    core.apply(&fresh, 5);
+    assert!(core.observe(5).context.is_some());
+    core.set_connection(Connection::Disconnected);
+    assert!(core.observe(5).context.is_none());
+    core.set_connection(Connection::Listening);
+    assert!(core.observe(STALE_MS + 5).context.is_none());
+}
+
+#[test]
+fn session_start_clears_hints_without_changing_presentation() {
+    use u2ac_event_protocol::event::{Keyword, ToolKind, Topic};
+    let mut core = Core::new(0);
+    let prompt = event(E::TurnStarted, "", None, "s").with_hints(
+        Some(Topic::Code),
+        vec![Keyword::Thanks],
+        None,
+    );
+    let tool = event(E::ToolStarted, "a", Some(T::Shell), "s").with_hints(
+        None,
+        vec![],
+        Some(ToolKind::Review),
+    );
+    core.apply(&prompt, 1);
+    core.apply(&tool, 2);
+    let before = core.observe(2);
+    let context = before.context.as_ref().unwrap();
+    assert_eq!(context.topic, Some(Topic::Code));
+    assert_eq!(context.tool_kind, Some(ToolKind::Review));
+    assert!(context.keyword_cue.is_some());
+    assert!(core.apply(&event(E::SessionStarted, "", None, "s"), 3));
+    let after = core.observe(3);
+    assert_eq!(after.state, before.state);
+    assert_eq!(after.active_sessions, before.active_sessions);
+    assert_eq!(after.pending_approvals, before.pending_approvals);
+    assert!(after.context.is_none());
+    apply(&mut core, E::ToolCompleted, "a", None, "s", 4);
+    assert!(core.observe(4).context.is_none());
+}
+
+#[test]
+fn independent_disables_and_new_turn_clear_only_their_hints() {
+    use u2ac_event_protocol::event::{Keyword, ToolKind, Topic};
+    let mut core = Core::new(0);
+    let prompt = event(E::TurnStarted, "", None, "s").with_hints(
+        Some(Topic::Bug),
+        vec![Keyword::Help],
+        None,
+    );
+    let tool = event(E::ToolStarted, "a", Some(T::Shell), "s").with_hints(
+        None,
+        vec![],
+        Some(ToolKind::Debug),
+    );
+    core.apply(&prompt, 1);
+    core.apply(&tool, 2);
+    core.clear_hints(false, true);
+    let context = core.observe(2).context.unwrap();
+    assert_eq!(context.topic, None);
+    assert!(context.keyword_cue.is_none());
+    assert_eq!(context.tool_kind, Some(ToolKind::Debug));
+    core.clear_hints(true, true);
+    assert!(core.observe(3).context.unwrap().topic.is_none());
+    let prompt2 = event(E::TurnStarted, "", None, "s").with_hints(
+        Some(Topic::Bug),
+        vec![Keyword::Help],
+        None,
+    );
+    let tool2 = event(E::ToolStarted, "b", Some(T::Shell), "s").with_hints(
+        None,
+        vec![],
+        Some(ToolKind::Debug),
+    );
+    core.apply(&prompt2, 4);
+    core.apply(&tool2, 5);
+    core.clear_hints(true, false);
+    let context = core.observe(5).context.unwrap();
+    assert_eq!(context.topic, Some(Topic::Bug));
+    assert!(context.keyword_cue.is_some());
+    assert_eq!(context.tool_kind, None);
+    core.clear_hints(true, true);
+    assert!(core.observe(6).context.unwrap().tool_kind.is_none());
+    apply(&mut core, E::TurnStarted, "", None, "s", 7);
+    assert!(core.observe(7).context.is_none());
+}
