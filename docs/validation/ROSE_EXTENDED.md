@@ -22,12 +22,13 @@ wire checks and playback checks have separate results below.
 | Weather disabled, app and descendant network trace | Pass (private debug run); **pending owner** (installed release) | Full 600 s trace with WebKit descendants; zero traced Internet-family sockets/addresses. |
 | Phụ thuộc gói Ubuntu | **Đạt** (cài bằng apt trong container Ubuntu sạch) | `gstreamer1.0-plugins-good` cung cấp bộ giải mã MP3 và đầu ra PulseAudio. Không cài trên hệ thống của chủ máy. |
 | MP3 mono cục bộ và trường hợp thiếu bộ giải mã | **Đạt với WebKitGTK độc lập**; chưa so hai gói trước/sau thay đổi phụ thuộc | MP3 tổng hợp 1 s, 440 Hz, 24 kHz, 48 kb/s phát đến `ended` qua null sink. Khi loại các bộ giải mã MP3 khỏi tiến trình thử, 2 yêu cầu phát chỉ sinh 1 lần báo lỗi từ `createVoicePlayer`. Lượt đầu gặp `NotAllowedError`; cho phép tự phát như Wry thì phép thử chạy được. Đây không phải phép thử qua `asset://` trong gói đã cài. |
-| MP3 qua `asset://` với giọng Rose đã duyệt | **Đạt trên Ubuntu sạch trong Docker** | **25/25** lượt đủ điều kiện phát PCM, gồm 24 lượt chính chia đều giữa «anh» và «chị»; 7 lượt đối chứng không phát clip mới (6 bản thu im lặng hoàn toàn; lượt lặp thăm dò còn đuôi PCM trước sự kiện lặp). Chưa nghe trực tiếp. |
+| MP3 qua `asset://` với giọng Rose đã duyệt — lịch sử (`bfe17bd`) | **Đạt trên Ubuntu sạch trong Docker** | **25/25** lượt đủ điều kiện phát PCM, gồm 24 lượt chính chia đều giữa «anh» và «chị»; 7 lượt đối chứng không phát clip mới (6 bản thu im lặng hoàn toàn; lượt lặp thăm dò còn đuôi PCM trước sự kiện lặp). Chưa nghe trực tiếp. |
+| Thoại và giọng Rose trên gói cuối (`33fcc8b`) | **Đạt trên Ubuntu sạch trong Docker** | Voice ON **24/24**; voice OFF **2/2** hiện chữ, PCM bằng 0 và không mở clip. [Kết quả vòng 2](#phát-âm-thanh-gói-cuối--vòng-2). |
 | MP3 qua WKWebView trên macOS | **Còn chờ** | SSH tới máy Mac báo `No route to host` (mã `255`; [`mac-ssh.log`](/home/workspace/u2ac-evidence/release-checks/owner/mac-ssh.log)). Dùng cùng dữ liệu thử, không thêm phụ thuộc macOS. |
 
 **Chưa kiểm khả năng phục hồi sau mất điện thật:** chủ dự án quyết định không chạy phép thử ([`DECISIONS.md`](/home/workspace/u2ac-evidence/release-checks/owner/DECISIONS.md)).
 
-## Kiểm tra phát hành trên Ubuntu sạch — 07/12/2026 (UTC)
+## Lịch sử: kiểm tra trên Ubuntu sạch — 07/12/2026 (UTC)
 
 Bản `bfe17bda433d0dd15d12d3cd6b8e81e12f23e065`, U2AC `0.2.0` amd64, `.deb` SHA-256 `bafac114b9c72e87f2f17bb92290e366cdd247edb56809d603c2640ca3413802`; cách đóng gói theo CI và log tại [`BUILD.md`](/home/workspace/u2ac-evidence/release-checks/build/BUILD.md). Pack Rose Chibi `0.1.0` dùng thoại đã duyệt từ `1ec72043e94770261d1345398fae98bb0bd73a33` và ảnh thay thế tổng hợp.
 
@@ -35,19 +36,31 @@ Cài bằng `apt-get install -y --no-install-recommends /tmp/u2ac_0.2.0_amd64.de
 
 **Hồ sơ lượt chạy gốc, không phải hướng dẫn chạy lại từ đầu.** [`AUDIO.md`](/home/workspace/u2ac-evidence/release-checks/audio/AUDIO.md) lưu các lệnh đã chạy, PCM, RMS/peak từng lượt và log GStreamer. `verify.sh` đọc các tệp `.exit` và kết quả do lượt chạy gốc tạo; không dùng lại các tệp đó để xác minh một lượt mới. `verify.log` của lượt gốc ghi mã `0` và xác nhận không còn tiến trình U2AC của phép thử.
 
-## Gate của bản phát hành — 07/12/2026 (UTC)
+## Phát âm thanh gói cuối — vòng 2
+
+**Đạt (PASS)** trên Ubuntu 22.04 sạch. Đối chứng dương với gói `bfe17bd` phát PCM trước khi thử gói cuối. Gói `33fcc8b` với voice ON phát PCM ở **24/24** lượt đủ điều kiện (**12 anh, 12 chị; 12 câu thoại khác nhau**). Cả hai lượt voice OFF vẫn hiện thoại chữ, PCM bằng 0 và không mở clip. Xác minh qua monitor PulseAudio, không phải qua loa thật hay trên nền tảng khác.
+
+[Báo cáo AUDIO.md](/home/workspace/u2ac-evidence/release-checks/round2/audio/AUDIO.md) liên kết `.deb`, SHA-256, [RMS/peak từng lượt](/home/workspace/u2ac-evidence/release-checks/round2/audio/results.tsv), ảnh voice OFF và log. `.deb` âm thanh có SHA-256 `d5952ee5ffa9c233a29538f19f1473e7fc9d91c78d868ed7e09002beb4fc443b`; nội dung sau giải nén [giống từng byte](/home/workspace/u2ac-evidence/release-checks/round2/audio/compare-perf-payload.log) với gói đo hiệu năng dù mã băm archive khác nhau.
+
+**Gate gói cuối: đạt ngay lượt đầu, không chạy lại tuần tự.** [Log gate âm thanh](/home/workspace/u2ac-evidence/release-checks/round2/audio/gate.log) và [gate build gói đo hiệu năng](/home/workspace/u2ac-evidence/release-checks/round2/BUILD.md) xác nhận build desktop, fmt, Clippy `-D warnings`, kiểm thử Rust workspace, npm, notice và typecheck đạt. Gate **passed on serial retry** của [bản tối ưu thăm dò không giữ lại](/home/workspace/u2ac-evidence/release-checks/round2/ATTRIBUTION.md#optimisation-decision-not-retained) là lượt riêng.
+
+**Gate khi cập nhật tài liệu vòng 2: passed on serial retry.** Build desktop, fmt và Clippy đạt; `cargo test --workspace` chạy song song vấp ngưỡng 150 ms của `stale_socket_fails_open`. Chạy lại Rust workspace với `RUST_TEST_THREADS=1` đạt (494 đạt, 4 bỏ qua), rồi npm (310), notice (1) và typecheck đều đạt. Xem [log lượt đầu](/home/workspace/u2ac-evidence/release-checks/round2/docs-round2-gate.log) và [log chạy lại](/home/workspace/u2ac-evidence/release-checks/round2/docs-round2-gate-serial.log). Đây không phải lượt gate khi build gói cuối.
+
+## Lịch sử: gate của `bfe17bd` — 07/12/2026 (UTC)
 
 Chạy [`gate.sh`](/home/workspace/u2ac-evidence/release-checks/docs/gate.sh) trên `bfe17bda433d0dd15d12d3cd6b8e81e12f23e065` với Node 22.23.3 và Rust 1.100.1. Lượt đầu dừng ở `cargo test --workspace` (mã `101`): `runtime::keyword_cues_expire_on_tick_and_pending_hints_stay_cleared_after_reenable` thất bại tại `runtime.rs:719`. Kiểm thử riêng và lượt chạy lại toàn bộ đều đạt mà không đổi mã nguồn. Lượt cuối thoát `0`: **490 kiểm thử Rust đạt, 4 bỏ qua**, **309 kiểm thử Vitest** và **1 kiểm thử notice** đạt; build, format, Clippy và typecheck đều đạt. Log: [`lượt đầu`](/home/workspace/u2ac-evidence/release-checks/docs/gate.log), [`kiểm tra riêng`](/home/workspace/u2ac-evidence/release-checks/docs/follow-up.log), [`lượt chạy lại`](/home/workspace/u2ac-evidence/release-checks/docs/gate-retry.log).
 
-**Tái diễn trên Xvfb riêng:** cùng kiểm thử Rust thất bại tại `runtime.rs:719` (`cargo test --workspace`, mã `101`) rồi lượt chạy lại đạt (mã `0`) mà không đổi mã nguồn. Đây là kiểm thử flaky, chưa xác định nguyên nhân. Xem [lượt lỗi](/home/workspace/u2ac-evidence/release-checks/docs/rose-xvfb-gate.Sj0wy7.log) và [lượt chạy lại](/home/workspace/u2ac-evidence/release-checks/docs/rose-xvfb-retry.j72Jwk/gate.log).
+**Tái diễn trên Xvfb riêng:** cùng kiểm thử Rust thất bại tại `runtime.rs:719` (`cargo test --workspace`, mã `101`) rồi lượt chạy lại đạt (mã `0`) mà không đổi mã nguồn. Nguyên nhân được xác nhận ở vòng 2: kiểm thử trộn thời gian mô phỏng với dấu thời gian nhận sự kiện thực; `33fcc8b` chuyển sang đồng hồ kiểm thử có kiểm soát ([tái hiện và xác minh](/home/workspace/u2ac-evidence/release-checks/round2/CORRECTNESS.md)). Xem [lượt lỗi](/home/workspace/u2ac-evidence/release-checks/docs/rose-xvfb-gate.Sj0wy7.log) và [lượt chạy lại](/home/workspace/u2ac-evidence/release-checks/docs/rose-xvfb-retry.j72Jwk/gate.log).
 
 ## Hiệu năng phát hành — 08/12/2026 (UTC+09:00)
 
-**Trước khi sửa (`bfe17bd`): không đạt (FAIL).** Trên Xvfb riêng, ba cặp, cả sáu lượt đo CPU ≥600 giây. So với 0.2.0 đã cài, lúc rảnh USS **+27,96 MB** (trần +15 MB), CPU **+1,3617 điểm phần trăm** (nhiễu baseline 0,2900 điểm); USS khi hiện bong bóng **+28,48 MB** so với baseline cùng tải, đạt trần +40 MB. Xem [phép đo ban đầu](PERFORMANCE.md#kiểm-tra-phát-hành--08122026-utc0900).
+**Trước khi sửa (`bfe17bd`): không đạt (FAIL).** Trên Xvfb riêng, ba cặp, cả sáu lượt đo CPU ≥600 giây. So với 0.2.0 đã cài, lúc rảnh USS **+27,96 MB** (trần +15 MB), CPU **+1,3617 điểm phần trăm** (nhiễu baseline 0,2900 điểm); USS khi hiện bong bóng **+28,48 MB** so với 0.2.0 đã cài cùng tải; chỉ là đối chiếu lịch sử, không phải kết luận đặc tả thoại §6. Xem [phép đo ban đầu](PERFORMANCE.md#kiểm-tra-phát-hành--08122026-utc0900).
 
 Đăng ký trước 1.272 đường dẫn MP3 tốn 10,7 MB heap riêng dù tắt giọng; `3e00c1a` chỉ cấp quyền khi cần phát clip. `ea73b99` bỏ các lần gửi phần lẻ độ no và đồng hồ chỉ dùng trong Sổ tay sang WebKit khoảng mỗi giây khi Sổ tay đóng; phép thử có kiểm soát giảm CPU 0,56 điểm phần trăm. Chưa cô lập được phần hồi quy CPU còn lại. Xem [nguyên nhân và bản sửa](PERFORMANCE.md#nguyên-nhân-và-bản-sửa).
 
-**Đo lại sau khi sửa (`bbec487`): vẫn không đạt (FAIL).** Ba cặp xen kẽ cho mỗi phép so sánh, cả 9 lượt đo CPU lúc rảnh ≥600 giây trên Xvfb riêng. So với binary đã cài 0.2.0, USS lúc rảnh **+15,83 MB** (trần +15 MB) và CPU **+0,5100 điểm phần trăm** (nhiễu baseline 0,2433 điểm). Bong bóng **đạt** so với bản sau Nhóm 1 (`5414954`) cùng tải: **+9,72 MB USS**, **+10,68 MB PSS** (trần +40 MB). Xvfb kết xuất phần mềm; không suy rộng CPU sang màn hình thật. Xem [SHA-256, phương pháp và dữ liệu đo lại](PERFORMANCE.md#đo-lại-sau-khi-sửa).
+**Lượt đo lịch sử sau khi sửa (`bbec487`): vẫn không đạt (FAIL).** Ba cặp xen kẽ cho mỗi phép so sánh, cả 9 lượt đo CPU lúc rảnh ≥600 giây trên Xvfb riêng. So với binary đã cài 0.2.0, USS lúc rảnh **+15,83 MB** (trần +15 MB) và CPU **+0,5100 điểm phần trăm** (nhiễu baseline 0,2433 điểm). Bong bóng **đạt** so với bản sau Nhóm 1 (`5414954`) cùng tải: **+9,72 MB USS**, **+10,68 MB PSS** (PSS đạt trần +40 MB theo đặc tả thoại §6). Xvfb kết xuất phần mềm; không suy rộng CPU sang màn hình thật. Xem [SHA-256, phương pháp và dữ liệu đo lại](PERFORMANCE.md#đo-lại-sau-khi-sửa).
+
+**Gói cuối vòng 2 (`33fcc8b`): hiệu năng phát hành không đạt (FAIL).** So với 0.2.0 đã cài, USS lúc rảnh **+15,048704 MB** (vượt trần 48.704 byte), CPU **+0,7133 điểm phần trăm** (nhiễu baseline 0,4900 điểm). Bong bóng **đạt §6** khi so PSS với bản sau Nhóm 1 `5414954` cùng tải (**+12,18 MB**; USS **+11,40 MB**). Gate gói cuối đạt ngay lượt đầu. Xem [nguồn baseline, quy kết và dữ liệu vòng 2](PERFORMANCE.md#vòng-2-gói-cuối-33fcc8b).
 
 ## Reproduce release checks
 
