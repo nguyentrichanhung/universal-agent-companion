@@ -68,9 +68,28 @@ pub fn render_dialogue_text(text: &str, address: &str) -> String {
         .chars()
         .next()
         .map_or("", |c| &address[c.len_utf8()..]);
-    text.replace("{Goi}", &(upper + rest))
-        .replace("{goi}", address)
-        .replace("{ten}", address)
+    let uppercase = upper + rest;
+    let mut rendered = String::new();
+    let mut remaining = text;
+    while let Some(index) = remaining.find('{') {
+        rendered.push_str(&remaining[..index]);
+        remaining = &remaining[index..];
+        if let Some(rest) = remaining.strip_prefix("{Goi}") {
+            rendered.push_str(&uppercase);
+            remaining = rest;
+        } else if let Some(rest) = remaining
+            .strip_prefix("{goi}")
+            .or_else(|| remaining.strip_prefix("{ten}"))
+        {
+            rendered.push_str(address);
+            remaining = rest;
+        } else {
+            rendered.push('{');
+            remaining = &remaining[1..];
+        }
+    }
+    rendered.push_str(remaining);
+    rendered
 }
 pub fn dialogue_duration_ms(text: &str) -> u64 {
     (2500 + 60 * text.chars().count() as u64).clamp(3000, 8000)

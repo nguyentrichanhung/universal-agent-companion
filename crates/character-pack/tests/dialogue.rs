@@ -12,6 +12,19 @@ fn dialogue_text_bounds() {
     assert_eq!(dialogue_duration_ms(&"ế".repeat(100)), 8000);
 }
 
+#[test]
+fn address_is_inserted_literally_once() {
+    assert_eq!(
+        render_dialogue_text("{Goi} {goi} {ten}", "{goi}x"),
+        "{goi}x {goi}x {goi}x"
+    );
+    assert_eq!(render_dialogue_text("{goi} {ten}", "{ten}"), "{ten} {ten}");
+    assert_eq!(
+        render_dialogue_text("literal {wat} and }", "anh"),
+        "literal {wat} and }"
+    );
+}
+
 use serde_json::{json, Value};
 use std::{
     fs,
@@ -152,7 +165,7 @@ fn dialogue_invalid_files() {
         cases.push(d);
     }
     let mut d = data();
-    d["lines"] = json!({"idle.chat": vec![json!({"text":"ok"}); 2001]});
+    d["lines"] = json!({"idle.chat": vec![json!({"text":"ok"}); 1000], "idle.night": vec![json!({"text":"ok"}); 1001]});
     cases.push(d);
     let mut d = data();
     d["address"] = json!({"default":"a".repeat(48),"choices":["a".repeat(48)]});
@@ -163,7 +176,7 @@ fn dialogue_invalid_files() {
         assert!(validate_dir(&f.0).is_err(), "{d}");
     }
     let mut d = data();
-    d["lines"] = json!({"idle.chat":vec![json!({"text":"ok"}); 2000]});
+    d["lines"] = json!({"idle.chat":vec![json!({"text":"ok"}); 1000], "idle.night":vec![json!({"text":"ok"}); 1000]});
     set(&f, &d);
     assert!(validate_dir(&f.0).is_ok());
     let mut bytes = serde_json::to_vec(&data()).unwrap();
