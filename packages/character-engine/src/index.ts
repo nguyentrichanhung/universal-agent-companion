@@ -1,3 +1,4 @@
+// Public pack, dock, and reaction contracts.
 export * from './types';
 export * from './resolve';
 export * from './gate';
