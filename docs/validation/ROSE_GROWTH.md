@@ -36,7 +36,7 @@ npm run tauri -w @u2ac/desktop -- build --bundles deb
 cargo build --locked -p u2ac-character-pack --bin u2ac-pack
 ```
 
-Full gate and locked checks passed: 434 Rust tests passed, 3 ignored by default; 265 Vitest tests passed, focused notice selection 2 passed. Format, Clippy (`-D warnings`), type check and production frontend build passed. The ignored tests require disposable Xvfb or real Claude Code/Codex integration; the default run does not exercise them.
+Full gate and locked checks passed: 434 Rust tests passed, 3 ignored by default; 265 Vitest tests passed, focused notice selection 2 passed. Format, Clippy (`-D warnings`), type check and production frontend build passed. The ignored tests require disposable Xvfb or real Claude Code/Codex integration; the default run does not exercise them. Host-local logs: `/tmp/u2ac-live-g3/gate.log` (full gate), `/tmp/u2ac-live-g3/locked.log` (locked checks and pack CLI build), and `/tmp/u2ac-live-g3/r1-gate.log` (review-round gate).
 
 Linux release package (`u2ac` `0.2.0` `amd64`, 5,266,732 bytes) built without sudo or system installation. A copy was retained in `/tmp/u2ac-live-g3/g3-release/`:
 
@@ -102,3 +102,26 @@ All numbers below are **bytes**. Per-trial cells show mean (min–max), or the s
 | Closed + 30 s − closed | +4,256,000.000 | ≤ 10,000,000 | observed pass |
 
 These readings are from one shared host and the built binaries, not owner acceptance of the installed package.
+
+<details>
+<summary>Sanitized PSS samples for independent audit (bytes)</summary>
+
+Only elapsed offsets and whole-tree totals are retained here. The three 30 s point samples are the values in the table above. For each state, use the arithmetic mean of its 36 samples (3 for the 30 s points); subtract the unrounded means to reproduce the deltas.
+
+```csv
+second,baseline_1,baseline_2,baseline_3,closed_1,closed_2,closed_3,open_1,open_2,open_3
+0,141053952,140837888,140843008,141941760,142230528,141967360,182896640,183871488,183272448
+5,141772800,140840960,140843008,141940736,142248960,142213120,182879232,183534592,183460864
+10,140913664,140833792,140844032,141948928,141904896,142062592,183212032,183911424,183452672
+15,140610560,140834816,140651520,141652992,141497344,141727744,183211008,183936000,183715840
+20,140622848,140836864,140653568,142011392,141736960,141508608,183484416,184213504,185359360
+25,140613632,140833792,140650496,141974528,141906944,142032896,183431168,184173568,183943168
+30,140919808,140835840,140647424,141974528,141947904,142032896,183812096,184491008,184579072
+35,140916736,140845056,140647424,141912064,141953024,142032896,183870464,184374272,184424448
+40,140917760,140844032,140647424,141952000,141957120,142059520,184272896,184770560,184476672
+45,140919808,140841984,140647424,141713408,142002176,142062592,184099840,184583168,184468480
+50,140920832,140840960,140637184,141686784,141965312,142066688,183916544,184988672,184742912
+55,140834816,140844032,140637184,141944832,141965312,142033920,184365056,184823808,184304640
+```
+
+</details>
