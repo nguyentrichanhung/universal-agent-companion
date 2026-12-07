@@ -1,6 +1,6 @@
 # Rose growth — Linux X11 validation
 
-Release acceptance: **pending owner**. Automated checks and a private-profile smoke do not replace the owner-run `.deb` session, art review, or release sign-off. The notebook meter-gradient defect is an open Task 6 release issue; do not sign off until that fix is validated on Linux X11.
+Release acceptance: **pending owner**. The Task 6f visual and avatar-menu fixes passed the private real-X11 retest below. This does not replace the owner-run installed `.deb` session, art review, or release sign-off.
 
 ## Acceptance checklist
 
@@ -20,7 +20,7 @@ Release acceptance: **pending owner**. Automated checks and a private-profile sm
 | Notebook meters render with no gradients | untested | After Task 6 fixes the meters, open Tổng quan in the installed build on X11 with each meter partly filled (use a disposable profile). Check that the tracks and fills of Tâm trạng, Độ thân and Độ no are flat and their labels and numeric values are still available. Installed-build verification: pending owner. |
 | macOS optional smoke | untested | Pending owner; Linux results do not cover macOS. |
 
-## Build and automated checks
+## Original build and automated checks
 
 - Tested product source: G3 `fb3b5bc` (G3 Tasks 1–10 plus G1/G2); baseline source: G1+G2 `aa36168`, the G2 parent of merge `be89452`. The later G2 tip `8aba572` differs from `aa36168` only in the dialogue-validation document.
 - Run date: 2026-12-07 local time. Host: Ubuntu 22.04.5 LTS, Linux 5.15.0-204-generic, x86-64, GTK 3.24.33, WebKitGTK 4.1 (2.50.4). Xeon Gold 6230, 40 logical CPUs, 125 GiB RAM. Real X11 `:0`, 1 monitor at 1920×1080, X server reports 96 DPI. Shared host; background load not controlled. One avatar, Rose Chibi `0.1.0`, 92 unique 512×512 images; G2 and G3 manifests reference the same image paths from the same source directory. Installed asset checksum lists matched (`db29c2e17b5a8ee862c83df7ed3f8c554b2c7e2f59c695d0d42cc75025a6f76e`, SHA-256 of sorted path/checksum lines).
@@ -66,7 +66,7 @@ The installer reported `Đã cài: U2AC Rose Chibi 0.1.0`. For the baseline, use
 
 **Pending owner:** approve and run the installed `.deb` on Linux X11 `:0` with a **fresh** disposable profile and approved art. Use the same environment layout above with a new private root and separate socket; build the branch's `u2ac-pack` with `cargo build --locked -p u2ac-character-pack --bin u2ac-pack`, then use `PATH="$CARGO_TARGET_DIR/debug:$PATH" tools/install-rose-chibi.sh /path/to/owner-art` (`$PWD/target/debug` if not overriding Cargo's target dir). Keep the installer process guard intact. Close `preview` first and verify the app survives; then run the checklist. Owner-controlled installation, prompts, visual review and release sign-off remain pending owner.
 
-## Private Linux smoke observations
+## Original private Linux smoke observations
 
 - **Observed (tray entry / window geometry):** the G3 tray exported a `Sổ tay` item. Selecting it on the private process's `com.canonical.dbusmenu` opened `Sổ tay Rose`; `xdotool getwindowgeometry` reported 760×560 and `xprop` reported a 37 px top frame, `WM_DELETE_WINDOW` and the private PID. The window took focus for a brief keyboard smoke; the prior X11 focus was restored immediately afterward. This did not prove end-to-end keyboard play, WCAG AA, or ghosting during pose changes. The avatar context-menu attempt did not produce an observable menu; the second native entry point still needs an owner check, not a confirmed defect.
 - **Observed (notebook display; route to Task 6):** `import -window "$book" /tmp/u2ac-live-g3/evidence/notebook.png` captured the solid Vietnamese overview with Rose art. Native GTK/WebKit meters rendered glossy gradients despite the no-gradient constraint, and satiety showed an unrounded decimal (`79.39128249999959 / 100`). The overview renders native `<meter>` elements in `apps/desktop/src/notebook.ts`, and `apps/desktop/src/notebook.css` only sets their width, leaving the track and fill to WebKit’s default theme. This is a notebook presentation defect, not a growth-rule error; Task 6 owns the fix. The raw fractional satiety text is a separate observation, not part of the no-gradient release check. The desktop session also reported an unavailable AT-SPI bus; assistive-technology validation remains untested.
@@ -82,7 +82,7 @@ The scripted smoke was run as `bash /tmp/u2ac-live-g3/persistence-smoke.sh` (pri
 
 **No-gradient check: observed fail (Task 6).** `/tmp/u2ac-live-g3/evidence/r4-notebook.png` reproduced the glossy tracks and fills on Tổng quan. As a spot check, `convert /tmp/u2ac-live-g3/evidence/r4-notebook.png -crop '1x8+200+267' +repage -format '%k' info:` found seven colors in the interior of the Tâm trạng fill, where a flat fill would give one. See `evidence/r4-smoke.log` and `evidence/r4-meter-pixel-check.log` under the same private root. This retest did not repeat the PSS trials or replace any owner checklist verdict.
 
-## Tree PSS
+## Original tree PSS (`fb3b5bc` vs. `aa36168`)
 
 Method: the Linux PSS section of [PERFORMANCE.md](PERFORMANCE.md). Same release build mode, compatible Rose manifests using the same image files, only one private app at a time, with the existing notice window hidden and no input events during sampling. No OS cache flush; **closed/cold** means a fresh process in which no notebook has been opened, not a cold host cache. Settled 20 s before sampling each state. Read each recursive app tree member's `/proc/PID/smaps_rollup` `Pss:` and multiply KiB by 1024. Check readable external process maps for `libwebkit2gtk-4.1.so` or `libjavascriptcoregtk-4.1.so` at the first and last samples of a trial (and at each 30 s point). No mass process stop or modification was performed to obtain an exclusive measurement.
 
@@ -130,3 +130,55 @@ second,baseline_1,baseline_2,baseline_3,closed_1,closed_2,closed_3,open_1,open_2
 ```
 
 </details>
+
+## Task 6f retest — 2026-12-07
+
+- Base `60549e7`; tested `379c022385fcf3dc840638a7653c9ff2570cd57d` after merging the earlier Task 11 record. Worktree `/home/workspace/u2ac-wt/g3-t11b`. Same Ubuntu 22.04.5 / GTK 3.24.33 / WebKitGTK 2.50.4 host, GNOME X11 `:0`, 1920×1080, one monitor; avatar at `(1460,240)`, outside the left dock. The first live check was a PID-verified `import -window` of the 320×320 avatar. `initial-avatar.png` shows the Rose art, not an error panel. No preview/notebook live check ran before that was inspected.
+- Durable evidence: `/home/workspace/u2ac-evidence/live-g3/20261207-175400/`. `profile.sh` sets private HOME and XDG config/data/cache/state/runtime under `/tmp/u2ac-live-g3/t11b` with `DISPLAY=:0`, the existing X authority, and `U2AC_SOCKET=/tmp/u2ac-live-g3/ingress.sock`. Used the repo installer and out-of-Git art, then ran a private copy of the built binary. No sudo, owner profile changes, or system installation. Released focus immediately after keyboard checks. The supplementary game and portable-save runs used separate isolated Xvfb displays, profiles, X authorization and session buses; they did not use the owner's focus or clipboard.
+
+```sh
+npm ci --no-audit --no-fund --loglevel=error
+export CARGO_TARGET_DIR=/home/workspace/u2ac-wt/target-g3
+npm run build -w apps/desktop && cargo fmt --check && \
+  cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace && \
+  npm test && npx --no-install vitest run apps/desktop/src/notice.test.ts && npm run typecheck
+cargo test --workspace --locked && cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo build --locked -p u2ac-character-pack --bin u2ac-pack
+npm run tauri -w @u2ac/desktop -- build --bundles deb
+# With the private environment sourced, before running the test app:
+PATH="$CARGO_TARGET_DIR/debug:$PATH" tools/install-rose-chibi.sh /home/workspace/universal-agent-companion/character-pack
+```
+
+Full gate and locked gate passed, with no compiler warnings: 436 Rust tests passed per run (3 default-ignored), 271 Vitest tests passed, focused notice file 1 passed. `gate.log`, `gate.status`, `locked.status`, `install.log` and `deb.log` record the runs. Linux package (`u2ac` `0.2.0` `amd64`): `/home/workspace/u2ac-wt/target-g3/release/bundle/deb/U2AC_0.2.0_amd64.deb`; evidence contains a copy (5,272,818 bytes; SHA-256 `e3e6fb1f45f4b8f904ebbbe17734adeacf752a414dfd9c454792eaacd056a83a`). Live binary SHA-256 `2464a032e492e5f5b5f719edb1b9bc275180aab78d41eba9e4c237d965b61b67`.
+
+### Real X11 observations
+
+| Scenario | Retest verdict and evidence |
+|---|---|
+| Task 6f: flat meters, whole-number stats | **Observed pass.** With the private app stopped, set affinity to `2500` (level `6`) and satiety to `63.714` in the disposable save. `overview-partial-all.png` shows `70 / 100`, `2500 / 10000`, `64 / 100`. One interior `1×8` pixel strip in each fill and track: all six strips had exactly one color (`#693c36` fill, `#e4ddd9` track). See `meter-pixels.log`; earlier gradient/decimal failures above are historical. |
+| Preview, avatar menu, tray and notebook lifecycle | **Observed.** Closed preview first; the test process survived. Right-clicked the PID-verified avatar; `avatar-context.png` shows the native `Sổ tay` item. Selecting it opened a solid 760×560 notebook with frame extents `0,0,37,0`. Reopening from the avatar menu focused the *same* XID, and the previous window regained focus after the keyboard check (`seeded.log`). A synthetic private tray event opened a fresh notebook in the recovery run; in `live.log` the tray request reused the XID but did not show focus during that one attempt. After `WM_DELETE_WINDOW` destroyed the notebook, a private synthetic turn still advanced the durable counter. |
+| Keyboard focus and contrast | **Observed spot check.** `Tab`, `Left`, `Left`, `Left` selected Nhật ký and showed its blue focus outline (`recovery-journal-focus.png`). Sampled contrast ratios: body 13.73:1, text on active tab 9.13:1, focus outline against notebook background 6.55:1. Not a full WCAG audit. AT-SPI was unavailable on the real session. |
+| Visible time vs. hidden counters | **Observed pass.** Live `Ẩn/hiện` check: visible `companion_ms` 32,016 → 42,037; hidden snapshot 44,705 → 44,705 with accepted synthetic `prompts` 0 → 1 (`seeded.log`). |
+| Attention and deferred unlock | **Observed pose pass** for synthetic `waiting`. Injected approval plus first `tool.started` via the private socket. `first-tool` was durable while `STATE waiting source=live`; the two captures of that pose were pixel-identical. After `session.ended`, `STATE idle source=live` and the medal pose appeared in the capture sequence before returning to idle (`attention.log`, `attention-sequence.png`). The solid notebook showed no visible ghosting in the captures; prolonged overlay transitions, speech/notification behavior and real-agent prompt/privacy checks remain pending owner. No prompt/tool content was sent by this harness. |
+| Clean stop | **Observed pass.** Private tray Quit flushed a queued turn (durable `prompts` 2 → 3). Separate from the kill case (`persistence.log`). |
+| Kill and malformed save | **Observed pass.** Sent a completion then `SIGKILL` 0.310 s after the last write. On restart `prompts=2`, `successes=0`, and visible time resumed. Corrupted only the private `growth.json`; relaunch rendered Rose, quarantined it with mode `0600`, and started a fresh v1 save with `prompts=0`. `recovery-journal.png` shows the recovery message and journal entry. |
+
+### Supplementary checks on isolated X11 displays
+
+Also ran two default-ignored Rust tests under disposable `xvfb-run -a dbus-run-session`: `growth_delivery_excludes_preview_even_with_an_any_listener` and `companion_notice_dispatch_does_not_log_private_data`. Both passed (`xvfb-direct.log` for preview delivery; `xvfb-ingress.log` for the privacy test after fixing the private HOME toolchain environment). The real Claude Code/Codex installer test remains pending owner.
+
+These checks drove the same release binary with XTest pointer and keyboard input under Xvfb/Xfwm4 and read only that session's UI/accessibility tree and disposable saves. They do not replace testing on the owner's real GNOME session. In particular, round timers require notebook focus; the longer gameplay runs did not take that focus from the owner on `:0`.
+
+| Scenario | Retest verdict and evidence |
+|---|---|
+| Complete each game with pointer and keyboard | **Observed in isolation.** Activated tiles in Bong bóng and Lật hình and moved the basket in Hứng bánh with each input method; all six rounds produced a result. `games.log`, `bubble-pointer.log` and the `pointer-*`/`keyboard-*` captures show results (including timeout losses, not six wins). |
+| Fourth round, blur | **Observed in isolation.** First three rounds consumed one reward each. The fourth returned `Không có thưởng`; rewards remained `3` and mood/affinity stayed `66/8` as the completed-round counter advanced. While Lật hình was blurred with a mismatched pair up, the same two cards and `60` s were displayed across a 3 s pause. After resuming, there was exactly one submission. |
+| Sign-in, quest, achievement journal | **Observed in isolation.** First avatar head pat signed in once. A keyboard retry in Tổng quan did not add a day; claiming the completed sign-in quest added exactly `+8` affinity and `+2` mood, then the claim button was disabled. The durable journal had one `first-pat` and one `quest-first` achievement entry, including after relaunch with the imported save (`portable4.log`, `quest-claimed.png`, `journal-after-relaunch.png`). From a separate 15-entry chronological fixture, the notebook showed the 12 newest in order (`motion2-*.log`). |
+| Export, confirmed reset, confirmed import | **Observed pass in isolation.** Copied the `U2AC1-` code into the private clipboard, used both reset confirmations, pasted, checked the preview, then confirmed import. Level, achievements and original `first_seen` matched the export; the `0600` backup contained the reset state. Evidence: `portable4.log`, `reset-confirmation.png`, `import-preview-redacted.png` (no save code). |
+| Reduced motion | **Observed spot check in isolation.** With private reduced motion enabled, the first playable bubble appeared at 0.576 s vs. 0.403 s and the first catch item at 1.305 s vs. 0.899 s; Memory’s first tick was 0.917 s vs. 0.902 s. These are UI-observation timings, not precision benchmarks; they agree with the automated 0.7× simulation-rate check. At the same 12-point Bubble score, the normal HUD had visible spark pixels and the reduced HUD did not (`motion2-*.log`, `motion-particles.log`, `*-motion-bubble-play.png`). |
+
+### Notebook resource spot check and remaining gates
+
+On real `:0`, `resource.sh` found the open notebook added one `WebKitWebProcess`; the notebook XID and that PID were absent at close + 30 s. Raw single samples: closed 160,450,560 bytes, open 196,543,488, reclosed 159,780,864; all three map scans reported no external WebKitGTK/JSC 4.1 matches among readable `/proc` entries. This was a quick lifecycle check, **not** a warm, three-trial budget comparison. The four matched PSS states and limits above are historical (`fb3b5bc`/`aa36168`); the budgets for `379c022` are not requalified by these samples.
+
+**Pending owner:** installed Linux `.deb` acceptance, real-focus pointer/keyboard games and reduced-motion soak, assistive technology and full accessibility review, speech/notification and prompt/privacy acceptance with real agents, release sign-off, and optional macOS smoke. Repeat the matched PSS trials on the release candidate before relying on the three budgets for that build.
