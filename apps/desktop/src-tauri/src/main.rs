@@ -1,4 +1,10 @@
 mod bubble;
+#[path = "growth/commands.rs"]
+mod growth_commands;
+mod keyboard;
+mod notebook;
+#[cfg(target_os = "linux")]
+mod x11_drag;
 
 use serde::Serialize;
 use std::{
@@ -27,15 +33,19 @@ use u2ac_desktop::{
     body::{
         dock_target_on_monitors, on_drag_start, resized_position, still_docked, DockSide, Rect,
     },
+    growth::service::{local_time, receipt_time, GrowthService, GrowthSummary},
     ingress::{self, ControlMsg, EventInbox},
     notice::{self, NOTICE_WINDOW},
     packs::{self, PackSnapshots, ASSET_ERROR},
     prefs::{self, Prefs},
     runtime::Runtime,
+    user_idle::platform_idle_ms,
 };
 use u2ac_event_protocol::presentation::PresentationState;
 
 const NOTICES_EVENT: &str = "u2ac://notices";
+const GROWTH_EVENT: &str = "u2ac://growth";
+const GROWTH_SAVE_WARNING: &str = "Không lưu được dữ liệu trưởng thành; sẽ thử lại";
 const SNAPSHOT_EVENT: &str = "u2ac://snapshot";
 const AVATAR_VISIBLE_EVENT: &str = "u2ac://avatar-visible";
 const PREFS_EVENT: &str = "u2ac://prefs";
@@ -45,6 +55,7 @@ const PACK_ITEM_PREFIX: &str = "pack:";
 const PACK_DIR_ERROR: &str = "Không mở được thư mục gói nhân vật";
 static PACK_VERSION: AtomicU64 = AtomicU64::new(1);
 const TICK_MS: u64 = 250;
+const GROWTH_IDLE_SAMPLE_MS: u64 = 5_000;
 const SAVE_DELAY: Duration = Duration::from_millis(500);
 
 struct Shell {
@@ -57,10 +68,13 @@ struct Shell {
     settings: Mutex<Settings>,
     motion: CheckMenuItem<tauri::Wry>,
     sizes: Vec<CheckMenuItem<tauri::Wry>>,
+    keyboard: keyboard::KeyboardTray,
     clicks: AtomicU64,
     avatar_visible: AtomicBool,
     bubble: bubble::Bubble,
     speech_tray: bubble::SpeechTray,
+    #[cfg(target_os = "linux")]
+    resize_position: Mutex<Option<(tauri::PhysicalSize<u32>, PhysicalPosition<i32>)>>,
 }
 
 // One or two live values at a time; boxing the view would only add indirection.
@@ -81,6 +95,13 @@ enum PackOutput {
 }
 
 impl PackOutput {
+    fn view(&self) -> Option<&PackView> {
+        match self {
+            Self::Loaded { view, .. } => Some(view),
+            Self::Missing { .. } => None,
+        }
+    }
+
     fn dialogue(&self) -> Option<&Dialogue> {
         match self {
             Self::Loaded { view, .. } => view.dialogue.as_ref(),
@@ -287,14 +308,34 @@ fn set_avatar_visibility(
     if visible {
         window.show()?;
     } else {
+        #[cfg(target_os = "linux")]
+        x11_drag::cancel();
+        let _ = keyboard::release(window);
         let _ = shell.bubble.hard_hide();
         window.hide()?;
     }
-    if shell.avatar_visible.swap(visible, Ordering::Relaxed) != visible {
+    sync_avatar_visibility(app, visible);
+    Ok(())
+}
+
+fn sync_avatar_visibility(app: &AppHandle, visible: bool) {
+    let shell = app.state::<Shell>();
+    let visibility_changed = {
+        let state = app.state::<Mutex<GrowthService>>();
+        let mut growth = state.lock().unwrap();
+        let changed = shell.avatar_visible.swap(visible, Ordering::Relaxed) != visible;
+        if changed {
+            growth.advance(local_time(), shell.now(), visible);
+            if !visible {
+                growth.invalidate_dock();
+            }
+        }
+        changed
+    };
+    if visibility_changed {
         let _ = app.emit_to("main", AVATAR_VISIBLE_EVENT, visible);
     }
     sync_notices(app);
-    Ok(())
 }
 
 #[tauri::command]
@@ -436,6 +477,25 @@ fn update_resize_prefs(
     *prefs != old
 }
 
+fn resize_avatar(window: &WebviewWindow, size: LogicalSize<f64>) -> tauri::Result<()> {
+    #[cfg(target_os = "linux")]
+    {
+        use gtk::prelude::{BinExt, GtkWindowExt, WidgetExt};
+        let native = window.gtk_window()?;
+        let (w, h) = (size.width.round() as i32, size.height.round() as i32);
+        // GTK's initial default size remains the minimum on a non-resizable window.
+        // GTK substitutes 200 px when a child has no minimum requisition.
+        if let Some(child) = native.child() {
+            child.set_size_request(1, 1);
+        }
+        native.set_default_size(w, h);
+        native.resize(w, h);
+        Ok(())
+    }
+    #[cfg(not(target_os = "linux"))]
+    window.set_size(size)
+}
+
 fn apply_scale(app: &AppHandle, scale: f64) {
     let shell = app.state::<Shell>();
     let scale = scale.clamp(0.5, 2.0);
@@ -475,13 +535,22 @@ fn apply_scale(app: &AppHandle, scale: f64) {
         };
         let target = resized_position(old, physical.width, physical.height, work, docked);
         let safe = safe_resize_position(old, target, work);
+        #[cfg(target_os = "linux")]
+        {
+            // GTK configure is asynchronous. A move issued while shrinking can be
+            // clamped by the WM against the old size, notably at the right/bottom.
+            *shell.resize_position.lock().unwrap() = (old_size != physical)
+                .then_some((physical, PhysicalPosition::new(target.0, target.1)));
+        }
         let outcome = resize_safely(
             || window.set_position(PhysicalPosition::new(safe.0, safe.1)),
-            || window.set_size(logical),
+            || resize_avatar(&window, logical),
             || window.set_position(PhysicalPosition::new(target.0, target.1)),
             || window.set_position(old_pos),
         );
         if outcome != ResizeOutcome::Positioned {
+            #[cfg(target_os = "linux")]
+            shell.resize_position.lock().unwrap().take();
             eprintln!("Không đổi được vị trí hoặc kích cỡ cửa sổ");
         }
         let updated = {
@@ -568,7 +637,7 @@ fn monitor_rect(monitor: &tauri::Monitor) -> Rect {
 fn dock_on_drop(
     window: WebviewWindow,
     shell: tauri::State<'_, Shell>,
-) -> Result<Option<DockSide>, &'static str> {
+) -> Result<Option<(i32, i32)>, &'static str> {
     require_window(&window, "main")?;
     let monitor = window
         .current_monitor()
@@ -618,26 +687,44 @@ fn dock_on_drop(
         &physical_others,
     );
     if let Some((_, x, y)) = target {
+        let target = PhysicalPosition::new(x, y);
         window
-            .set_position(PhysicalPosition::new(x, y))
+            .set_position(target)
             .map_err(|_| "Không di chuyển được cửa sổ")?;
+        #[cfg(target_os = "linux")]
+        x11_drag::rebase(&window, target);
     }
     let side = target.map(|(side, _, _)| side);
-    let updated = {
+    let (updated, new_snap) = {
         let mut settings = shell.settings.lock().unwrap();
+        let new_snap = side.is_some() && side != settings.prefs.docked;
         settings.prefs.docked = side;
         settings.changed();
-        settings.prefs.clone()
+        (settings.prefs.clone(), new_snap)
     };
+    let growth = window.state::<Mutex<GrowthService>>();
+    {
+        let mut growth = growth.lock().unwrap();
+        if new_snap {
+            growth.arm_dock(shell.now());
+        } else if side.is_none() {
+            growth.invalidate_dock();
+        }
+    }
     sync_notices(window.app_handle());
     let _ = window.app_handle().emit(PREFS_EVENT, updated);
-    Ok(side)
+    Ok(target.map(|(_, x, y)| (x, y)))
 }
 
 #[tauri::command]
-fn start_drag(window: WebviewWindow) -> Result<(), &'static str> {
+fn resume_drag(window: WebviewWindow) -> Result<(), &'static str> {
     require_window(&window, "main")?;
     let shell = window.state::<Shell>();
+    window
+        .state::<Mutex<GrowthService>>()
+        .lock()
+        .unwrap()
+        .invalidate_dock();
     let updated = {
         let mut settings = shell.settings.lock().unwrap();
         if on_drag_start(&mut settings.prefs) {
@@ -651,9 +738,59 @@ fn start_drag(window: WebviewWindow) -> Result<(), &'static str> {
         sync_notices(window.app_handle());
         let _ = window.app_handle().emit(PREFS_EVENT, updated);
     }
-    let result = window.start_dragging();
+    Ok(())
+}
+
+#[tauri::command]
+fn start_drag(window: WebviewWindow) -> Result<(), &'static str> {
+    resume_drag(window.clone())?;
+    let native_move = || window.start_dragging().map_err(|_| "Không kéo được cửa sổ");
+    #[cfg(target_os = "linux")]
+    let result =
+        x11_drag::start(&window).and_then(|handled| if handled { Ok(()) } else { native_move() });
+    #[cfg(not(target_os = "linux"))]
+    let result = native_move();
     eprintln!("DRAG result={}", if result.is_ok() { "ok" } else { "err" });
-    result.map_err(|_| "Không kéo được cửa sổ")
+    result
+}
+
+// A stationary native drag looks the same as a release to the webview. Read only
+// the primary button, and only when checking the end of an active drag.
+#[tauri::command]
+fn drag_button_held(window: WebviewWindow) -> Result<bool, &'static str> {
+    require_window(&window, "main")?;
+    Ok(primary_button_held())
+}
+
+#[cfg(target_os = "linux")]
+fn primary_button_held() -> bool {
+    use gtk::gdk::{prelude::SeatExt, Display, ModifierType};
+    let Some(display) = Display::default() else {
+        return false;
+    };
+    let Some(pointer) = display.default_seat().and_then(|seat| seat.pointer()) else {
+        return false;
+    };
+    display.default_screen().root_window().is_some_and(|root| {
+        root.device_position(&pointer)
+            .3
+            .contains(ModifierType::BUTTON1_MASK)
+    })
+}
+
+#[cfg(target_os = "macos")]
+fn primary_button_held() -> bool {
+    #[link(name = "CoreGraphics", kind = "framework")]
+    extern "C" {
+        fn CGEventSourceButtonState(state_id: i32, button: u32) -> bool;
+    }
+    // SAFETY: Both arguments are valid CoreGraphics enum values; no pointers are involved.
+    unsafe { CGEventSourceButtonState(0, 0) } // CombinedSessionState, Left
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn primary_button_held() -> bool {
+    false
 }
 
 const POSE_MENU_PREFIX: &str = "pose-menu:";
@@ -668,9 +805,6 @@ fn show_pose_menu(
         PackOutput::Loaded { view, .. } => view.interactions.menu.clone(),
         PackOutput::Missing { .. } => vec![],
     };
-    if items.is_empty() {
-        return Ok(());
-    }
     let fail = |_| "Không mở được menu nhân vật";
     let menu = Menu::new(window.app_handle()).map_err(fail)?;
     for item in items {
@@ -684,6 +818,15 @@ fn show_pose_menu(
         .map_err(fail)?;
         menu.append(&entry).map_err(fail)?;
     }
+    let notebook = MenuItem::with_id(
+        window.app_handle(),
+        notebook::MENU_ID,
+        "Sổ tay",
+        true,
+        None::<&str>,
+    )
+    .map_err(fail)?;
+    menu.append(&notebook).map_err(fail)?;
     let result = window.popup_menu(&menu);
     eprintln!(
         "POSE_MENU result={}",
@@ -713,6 +856,10 @@ fn set_click_through(app: &AppHandle, value: Option<bool>) {
         let shell = app.state::<Shell>();
         let next = value.unwrap_or_else(|| !shell.settings.lock().unwrap().prefs.click_through);
         if window.set_ignore_cursor_events(next).is_ok() {
+            #[cfg(target_os = "linux")]
+            if next {
+                x11_drag::cancel();
+            }
             let updated = {
                 let mut settings = shell.settings.lock().unwrap();
                 settings.prefs.click_through = next;
@@ -877,8 +1024,7 @@ fn register_snapshot_view(
 ) -> Result<PackView, &'static str> {
     let version = PACK_VERSION.fetch_add(1, Ordering::Relaxed);
     let urls = pack
-        .files
-        .iter()
+        .asset_files()
         .map(|path| {
             window
                 .convert_file_src(path, None)
@@ -887,7 +1033,7 @@ fn register_snapshot_view(
         .collect::<tauri::Result<HashMap<_, _>>>()
         .map_err(|_| ASSET_ERROR)?;
     let scope = window.app_handle().asset_protocol_scope();
-    for path in &pack.files {
+    for path in urls.keys() {
         scope.allow_file(path).map_err(|_| ASSET_ERROR)?;
     }
     // Do not revoke old grants: the outgoing view may still be decoding an image.
@@ -1042,7 +1188,12 @@ fn finish_pack_action(
             view,
             selectable: true,
         };
-        *shell.pack.lock().unwrap() = output.clone();
+        {
+            let growth = app.state::<Mutex<GrowthService>>();
+            let mut growth = growth.lock().unwrap();
+            *shell.pack.lock().unwrap() = output.clone();
+            growth.pack_changed();
+        }
         if let Some(main) = app.get_webview_window("main") {
             update_speech(&main);
         }
@@ -1082,7 +1233,12 @@ fn tray_label(text: &str) -> String {
 
 fn refresh_status(app: &AppHandle) {
     let shell = app.state::<Shell>();
-    let text = {
+    let save_warning = app
+        .state::<Mutex<GrowthService>>()
+        .lock()
+        .unwrap()
+        .save_warning;
+    let mut text = {
         let presentation = shell.presentation.lock().unwrap();
         let pack = shell.pack.lock().unwrap();
         let notice = shell.character_tray.notice.lock().unwrap();
@@ -1092,6 +1248,10 @@ fn refresh_status(app: &AppHandle) {
             notice.as_deref(),
         )
     };
+    if save_warning {
+        text.push_str(" · ");
+        text.push_str(GROWTH_SAVE_WARNING);
+    }
     let _ = shell.status.set_text(tray_label(&text));
 }
 
@@ -1152,21 +1312,38 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
     let main = app
         .get_webview_window("main")
         .ok_or_else(|| io::Error::other("Không có cửa sổ nhân vật"))?;
-    main.set_size(LogicalSize::new(
-        320.0 * settings.prefs.scale,
-        320.0 * settings.prefs.scale,
-    ))?;
-    match (settings.prefs.x, settings.prefs.y) {
-        (Some(x), Some(y)) => main.set_position(PhysicalPosition::new(x, y))?,
-        _ => main.center()?,
-    }
+    let logical_size = LogicalSize::new(320.0 * settings.prefs.scale, 320.0 * settings.prefs.scale);
+    resize_avatar(&main, logical_size)?;
+    let saved = settings.prefs.x.zip(settings.prefs.y);
     if let Some(side) = settings.prefs.docked {
-        if let Some(monitor) = main.current_monitor()? {
-            if !still_docked(window_rect(&main)?, work_rect(&monitor), side) {
-                settings.prefs.docked = None;
-                settings.changed();
-            }
+        // The toolkit can queue the startup move and size until the window is mapped.
+        // Validate the saved position, not the still-unmapped window geometry.
+        let valid = if let Some((x, y)) = saved {
+            main.monitor_from_point(f64::from(x), f64::from(y))?
+                .is_some_and(|monitor| {
+                    let size = logical_size.to_physical::<u32>(monitor.scale_factor());
+                    still_docked(
+                        Rect {
+                            x,
+                            y,
+                            w: size.width,
+                            h: size.height,
+                        },
+                        work_rect(&monitor),
+                        side,
+                    )
+                })
+        } else {
+            false
+        };
+        if !valid {
+            settings.prefs.docked = None;
+            settings.changed();
         }
+    }
+    match saved {
+        Some((x, y)) => main.set_position(PhysicalPosition::new(x, y))?,
+        None => main.center()?,
     }
     let prefs = &settings.prefs;
     notice::create_notice_window(&main)?;
@@ -1185,6 +1362,12 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
     let initial = runtime.tick(0).expect("first snapshot");
     log_snapshot(&initial);
     let inbox = runtime.event_inbox();
+    app.manage(Mutex::new(GrowthService::open(
+        data_dir.as_deref(),
+        local_time(),
+        inbox.now_ms(),
+    )));
+    let notebook = MenuItem::with_id(app, notebook::MENU_ID, "Sổ tay", true, None::<&str>)?;
     let click = MenuItem::with_id(app, "click", "Bật/tắt click-through", true, None::<&str>)?;
     let visibility = MenuItem::with_id(app, "visibility", "Ẩn/hiện", true, None::<&str>)?;
     let preview = MenuItem::with_id(app, "preview", "Xem trước nhân vật", true, None::<&str>)?;
@@ -1196,6 +1379,8 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
         prefs.reduced_motion,
         None::<&str>,
     )?;
+    let keyboard_on = prefs.keyboard_mode;
+    let keyboard = keyboard::KeyboardTray::new(app.handle(), keyboard_on)?;
     let size_menu = Submenu::new(app, "Kích cỡ", true)?;
     let sizes = SIZES
         .iter()
@@ -1239,7 +1424,10 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
             &click,
             &visibility,
             &preview,
+            &notebook,
             &motion,
+            &keyboard.mode,
+            &keyboard.focus,
             &size_menu,
             &character_tray.menu,
             &speech_tray.menu,
@@ -1257,12 +1445,19 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
         settings: Mutex::new(settings),
         motion,
         sizes,
+        keyboard,
         clicks: AtomicU64::new(0),
         avatar_visible: AtomicBool::new(false),
         bubble: bubble::Bubble::default(),
         speech_tray,
+        #[cfg(target_os = "linux")]
+        resize_position: Mutex::new(None),
     });
     update_speech(&main);
+    refresh_status(app.handle());
+    app.state::<Shell>()
+        .keyboard
+        .apply(app.handle(), keyboard_on);
     let icon = app
         .default_window_icon()
         .ok_or_else(|| io::Error::other("Không có biểu tượng khay"))?;
@@ -1272,6 +1467,8 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
         .show_menu_on_left_click(true)
         .on_menu_event(|app, event| match event.id().as_ref() {
             "click" => set_click_through(app, None),
+            keyboard::MODE_ITEM => keyboard::toggle(app),
+            keyboard::FOCUS_ITEM => keyboard::focus_avatar(app),
             "visibility" => {
                 if let Some(window) = app.get_webview_window("main") {
                     let visible = app.state::<Shell>().avatar_visible.load(Ordering::Relaxed);
@@ -1311,15 +1508,13 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
         })
         .build(app)?;
 
-    // `focus: false` only prevents initial focus; the X11 overlay needs no keyboard focus.
-    #[cfg(target_os = "linux")]
-    main.set_focusable(false)?;
     // Map only after GTK has applied the frameless window configuration.
     set_avatar_visibility(app.handle(), &main, true)?;
     let (status_tx, statuses) = mpsc::channel();
     let (control_tx, controls) = mpsc::channel();
     ingress::spawn_with_control(ingress::socket_path(), inbox, status_tx, Some(control_tx));
     let handle = app.handle().clone();
+    let mut next_idle_sample_ms = 0;
     thread::spawn(move || loop {
         let shell = handle.state::<Shell>();
         shell
@@ -1336,38 +1531,74 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
         }
         let ingress_status = statuses.try_iter().last();
         let status_changed = ingress_status.is_some();
-        let (snapshot, presentation_changed, notices) = {
-            let mut presentation = shell.presentation.lock().unwrap();
-            if let Some(incoming) = ingress_status {
-                presentation.0.on_status(incoming);
+        let (snapshot, presentation_changed, notices, update, warning_changed) = {
+            let state = handle.state::<Mutex<GrowthService>>();
+            let mut growth = state.lock().unwrap();
+            if growth.exiting {
+                break;
             }
-            let snapshot = presentation.0.tick(shell.now());
-            let presentation_changed = snapshot.as_ref().is_some_and(|snapshot| {
-                (presentation.1.state, presentation.1.source) != (snapshot.state, snapshot.source)
-            });
-            if let Some(snapshot) = &snapshot {
-                presentation.1 = snapshot.clone();
-            }
+            let monotonic_ms = shell.now();
+            let wall = local_time();
+            let (snapshot, changed, notices) = {
+                let mut presentation = shell.presentation.lock().unwrap();
+                if let Some(incoming) = ingress_status {
+                    presentation.0.on_status(incoming);
+                }
+                let snapshot =
+                    presentation
+                        .0
+                        .tick_with_accepted(monotonic_ms, |event, received_ms| {
+                            growth
+                                .on_accepted(event, receipt_time(wall, monotonic_ms, received_ms));
+                        });
+                let changed = snapshot.as_ref().is_some_and(|snapshot| {
+                    (presentation.1.state, presentation.1.source)
+                        != (snapshot.state, snapshot.source)
+                });
+                if let Some(snapshot) = &snapshot {
+                    presentation.1 = snapshot.clone();
+                }
+                (snapshot, changed, presentation.0.notices(shell.now()))
+            };
+            growth.advance(
+                wall,
+                monotonic_ms,
+                shell.avatar_visible.load(Ordering::Relaxed),
+            );
+            let warning_before = growth.save_warning;
+            growth.flush(monotonic_ms, false);
             (
                 snapshot,
-                presentation_changed,
-                presentation.0.notices(shell.now()),
+                changed,
+                notices,
+                growth.take_update(),
+                warning_before != growth.save_warning,
             )
         };
-        if status_changed {
+        if status_changed || warning_changed {
             let app = handle.clone();
             let _ = handle.run_on_main_thread(move || refresh_status(&app));
         }
-        if let Some(snapshot) = snapshot {
-            if presentation_changed {
-                log_snapshot(&snapshot);
+        if snapshot.is_some() || update.is_some() {
+            if let Some(snapshot) = snapshot.as_ref().filter(|_| presentation_changed) {
+                log_snapshot(snapshot);
             }
             let app = handle.clone();
             let _ = handle.run_on_main_thread(move || {
-                if bubble::attention(&snapshot) {
-                    let _ = app.state::<Shell>().bubble.hard_hide();
+                if let Some(snapshot) = snapshot {
+                    if bubble::attention(&snapshot) {
+                        let _ = app.state::<Shell>().bubble.hard_hide();
+                    }
+                    let _ = app.emit_to("main", SNAPSHOT_EVENT, snapshot);
                 }
-                let _ = app.emit_to("main", SNAPSHOT_EVENT, snapshot);
+                if let Some(update) = update {
+                    // A reset/import command may have run while this publish was queued.
+                    let state = app.state::<Mutex<GrowthService>>();
+                    if state.lock().unwrap().summary().epoch != update.epoch {
+                        return;
+                    }
+                    publish_growth(&app, &update);
+                }
             });
         }
         if let Some((target, name, payload)) = notice_change_event(notices) {
@@ -1375,9 +1606,45 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
             let app = handle.clone();
             let _ = handle.run_on_main_thread(move || sync_notices(&app));
         }
+        let monotonic_ms = shell.now();
+        if monotonic_ms >= next_idle_sample_ms {
+            next_idle_sample_ms = monotonic_ms.saturating_add(GROWTH_IDLE_SAMPLE_MS);
+            let app = handle.clone();
+            let _ = handle.run_on_main_thread(move || observe_growth_idle(&app));
+        }
         shell.settings.lock().unwrap().save_if_due(false);
     });
     Ok(())
+}
+
+fn observe_growth_idle(app: &AppHandle) {
+    // Native platform observation is independent of speech, pack, and attention.
+    let observed = app
+        .get_webview_window("main")
+        .as_ref()
+        .and_then(platform_idle_ms);
+    let shell = app.state::<Shell>();
+    let state = app.state::<Mutex<GrowthService>>();
+    let mut growth = state.lock().unwrap();
+    if !growth.exiting {
+        growth.observe_idle(observed, shell.now(), local_time());
+    }
+}
+
+fn publish_growth(app: &AppHandle, update: &GrowthSummary) {
+    let Ok(payload) = serde_json::to_string(update) else {
+        return;
+    };
+    // Tauri's event bus always matches Any listeners, even with emit_filter.
+    // Dispatch a document event inside each authorized webview instead.
+    let script = format!(
+        "document.dispatchEvent(new CustomEvent('{GROWTH_EVENT}', {{detail: {payload}}}));"
+    );
+    for label in ["main", notebook::LABEL] {
+        if let Some(window) = app.get_webview_window(label) {
+            let _ = window.eval(&script);
+        }
+    }
 }
 
 /// WebKitGTK settings that cut ~10 MiB PSS for the character window (see PERFORMANCE.md);
@@ -1393,6 +1660,21 @@ fn webkit_memory_env(is_set: impl Fn(&str) -> bool) -> Vec<(&'static str, &'stat
     .collect()
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum ClosePolicy {
+    HideAvatar,
+    DestroyNotebook,
+    DestroyChild,
+}
+
+fn close_policy(label: &str) -> ClosePolicy {
+    match label {
+        "main" => ClosePolicy::HideAvatar,
+        notebook::LABEL => ClosePolicy::DestroyNotebook,
+        _ => ClosePolicy::DestroyChild,
+    }
+}
+
 fn main() -> tauri::Result<()> {
     // Everything the app creates (its dirs, prefs, the webview's data dir) stays private,
     // whatever the user's umask: u2ac-setup refuses a group-writable data dir it does not own.
@@ -1404,6 +1686,7 @@ fn main() -> tauri::Result<()> {
     }
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
             get_snapshot,
             get_notices,
@@ -1413,7 +1696,11 @@ fn main() -> tauri::Result<()> {
             play_demo,
             set_reduced_motion,
             start_drag,
+            resume_drag,
+            drag_button_held,
             dock_on_drop,
+            keyboard::nudge_window,
+            keyboard::release_focus,
             report_click,
             show_pose_menu,
             bubble::show_bubble,
@@ -1421,14 +1708,46 @@ fn main() -> tauri::Result<()> {
             bubble::get_user_idle_ms,
             bubble::get_avatar_visible,
             bubble::set_bubble_system_motion,
-            bubble::try_dialogue
+            bubble::try_dialogue,
+            growth_commands::get_growth_summary,
+            growth_commands::growth_event,
+            growth_commands::get_growth_notebook,
+            growth_commands::signin,
+            growth_commands::claim_quest,
+            growth_commands::set_growth_nickname,
+            growth_commands::game_start,
+            growth_commands::game_result,
+            growth_commands::export_growth,
+            growth_commands::preview_growth_import,
+            growth_commands::import_growth,
+            growth_commands::reset,
         ])
         .on_menu_event(|app, event| {
-            pose_menu_event(app, event.id().as_ref());
+            if event.id().as_ref() == notebook::MENU_ID {
+                if notebook::open_notebook(app).is_err() {
+                    eprintln!("Không mở được Sổ tay");
+                }
+            } else {
+                pose_menu_event(app, event.id().as_ref());
+            }
         })
         .on_window_event(|window, event| {
-            if window.label() == "main" {
+            let policy = close_policy(window.label());
+            if policy == ClosePolicy::DestroyNotebook
+                && matches!(
+                    event,
+                    WindowEvent::CloseRequested { .. } | WindowEvent::Destroyed
+                )
+            {
+                window
+                    .state::<Mutex<GrowthService>>()
+                    .lock()
+                    .unwrap()
+                    .close_notebook();
+            }
+            if policy == ClosePolicy::HideAvatar {
                 match event {
+                    WindowEvent::Focused(focused) => keyboard::on_focus(window, *focused),
                     WindowEvent::Moved(position) => {
                         if let Some(shell) = window.try_state::<Shell>() {
                             let mut settings = shell.settings.lock().unwrap();
@@ -1440,7 +1759,22 @@ fn main() -> tauri::Result<()> {
                         }
                         sync_notices(window.app_handle());
                     }
-                    WindowEvent::ScaleFactorChanged { .. } | WindowEvent::Resized(_) => {
+                    #[cfg(target_os = "linux")]
+                    WindowEvent::Resized(size) => {
+                        if let Some(shell) = window.try_state::<Shell>() {
+                            let mut pending = shell.resize_position.lock().unwrap();
+                            if let Some((_, position)) =
+                                pending.take_if(|(expected, _)| *expected == *size)
+                            {
+                                drop(pending);
+                                let _ = window.set_position(position);
+                            }
+                        }
+                        sync_notices(window.app_handle());
+                    }
+                    #[cfg(not(target_os = "linux"))]
+                    WindowEvent::Resized(_) => sync_notices(window.app_handle()),
+                    WindowEvent::ScaleFactorChanged { .. } => {
                         sync_notices(window.app_handle());
                     }
                     WindowEvent::CloseRequested { api, .. } => {
@@ -1458,7 +1792,15 @@ fn main() -> tauri::Result<()> {
         .build(tauri::generate_context!())?
         .run(|app, event| {
             if let tauri::RunEvent::Exit = event {
-                if let Some(snapshots) = &app.state::<Shell>().pack_snapshots {
+                let shell = app.state::<Shell>();
+                {
+                    let state = app.state::<Mutex<GrowthService>>();
+                    let mut growth = state.lock().unwrap();
+                    growth.exiting = true;
+                    growth.advance(local_time(), shell.now(), false);
+                    growth.flush(shell.now(), true);
+                }
+                if let Some(snapshots) = &shell.pack_snapshots {
                     snapshots.cleanup();
                 }
             }
@@ -1474,6 +1816,132 @@ mod common;
 mod tests {
     use super::{common::TestDir, Settings};
     use std::fs;
+
+    #[test]
+    fn child_close_does_not_stop_the_runtime() {
+        use super::{close_policy, ClosePolicy};
+        assert_eq!(close_policy("preview"), ClosePolicy::DestroyChild);
+        assert_eq!(close_policy("notebook"), ClosePolicy::DestroyNotebook);
+        assert_eq!(close_policy("main"), ClosePolicy::HideAvatar);
+    }
+
+    #[test]
+    fn growth_command_guards_reject_other_windows() {
+        use super::growth_commands::authorize;
+        assert!(authorize("main", "export").is_err());
+        assert!(authorize("notebook", "growth_event").is_err());
+        assert!(authorize("bubble", "get_growth_notebook").is_err());
+        assert!(authorize("main", "get_growth_summary").is_ok());
+        assert!(authorize("notebook", "export").is_ok());
+        assert!(authorize("notebook", "unknown").is_err());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "requires a disposable Xvfb display; run with xvfb-run -a"]
+    fn growth_delivery_excludes_preview_even_with_an_any_listener() {
+        use super::*;
+        assert!(env::var("DISPLAY")
+            .ok()
+            .and_then(|s| s.strip_prefix(':')?.split('.').next()?.parse::<u32>().ok())
+            .is_some_and(|display| display > 0));
+
+        let profile = TestDir::new();
+        let dir = profile.path().to_owned();
+        let (tx, rx) = mpsc::channel();
+        let mut context = tauri::generate_context!();
+        context.config_mut().app.windows.clear();
+        let app = tauri::Builder::default()
+            .any_thread()
+            .setup(move |app| {
+                for label in ["main", notebook::LABEL, "preview"] {
+                    let titles = tx.clone();
+                    WebviewWindowBuilder::new(app, label, WebviewUrl::App("bubble.html".into()))
+                        .visible(false)
+                        .data_directory(dir.join(label))
+                        .on_document_title_changed(move |_, title| {
+                            let _ = titles.send((label, title));
+                        })
+                        .on_page_load(move |window, page| {
+                            if page.event() != tauri::webview::PageLoadEvent::Finished {
+                                return;
+                            }
+                            window.eval(if label == "preview" {
+                                r#"
+                                window.previewGrowthCount = 0;
+                                document.addEventListener('u2ac://growth', () => window.previewGrowthCount++);
+                                window.__TAURI_INTERNALS__.invoke('plugin:event|listen', {
+                                    event: 'u2ac://growth', target: {kind: 'Any'},
+                                    handler: window.__TAURI_INTERNALS__.transformCallback(() => {
+                                        document.title = 'any-' + ++window.previewGrowthCount;
+                                    })
+                                }).then(() => document.title = 'ready', error => document.title = 'ipc-error: ' + String(error));
+                                "#
+                            } else {
+                                r#"
+                                document.addEventListener('u2ac://growth', ({detail}) => {
+                                    document.title = detail.nickname === 'quote: " and \' & <' ? 'received' : 'invalid';
+                                });
+                                document.title = 'ready';
+                                "#
+                            }).unwrap();
+                        })
+                        .build()?;
+                }
+                Ok(())
+            })
+            .build(context)
+            .unwrap();
+        let handle = app.handle().clone();
+        struct ExitOnDrop(AppHandle);
+        impl Drop for ExitOnDrop {
+            fn drop(&mut self) {
+                self.0.exit(0);
+            }
+        }
+        let check = thread::spawn(move || {
+            let _exit = ExitOnDrop(handle.clone());
+            let timeout = Duration::from_secs(20);
+            let wait_for = |expected: &[(&str, &str)]| {
+                let deadline = Instant::now() + timeout;
+                let mut missing = expected.to_vec();
+                while !missing.is_empty() {
+                    let (label, title) = rx
+                        .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                        .unwrap_or_else(|_| panic!("missing webview results: {missing:?}"));
+                    assert!(!title.starts_with("ipc-error:"), "{label}: {title}");
+                    missing.retain(|&(l, t)| l != label || t != title);
+                }
+            };
+            wait_for(&[
+                ("main", "ready"),
+                ("notebook", "ready"),
+                ("preview", "ready"),
+            ]);
+            // Positive control: the preview really does receive Tauri Any events.
+            handle.emit(GROWTH_EVENT, ()).unwrap();
+            wait_for(&[("preview", "any-1")]);
+            let app = handle.clone();
+            handle
+                .run_on_main_thread(move || {
+                    let mut summary = GrowthService::open(None, local_time(), 0).summary();
+                    summary.nickname = "quote: \" and ' & <".into();
+                    publish_growth(&app, &summary);
+                    app.get_webview_window("preview")
+                        .unwrap()
+                        .eval("document.title = 'count-' + window.previewGrowthCount;")
+                        .unwrap();
+                })
+                .unwrap();
+            wait_for(&[
+                ("main", "received"),
+                ("notebook", "received"),
+                ("preview", "count-1"),
+            ]);
+        });
+        app.run_return(|_, _| {});
+        check.join().unwrap();
+    }
 
     #[test]
     fn oversized_scale_is_rejected() {

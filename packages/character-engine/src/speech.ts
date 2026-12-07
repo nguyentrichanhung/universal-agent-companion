@@ -1,8 +1,10 @@
-import type { Dialogue, PackView, PresentationState, Reaction, SpeechMode, UiSnapshot } from './types';
+import type { Dialogue, GrowthContext, GrowthSpeechKey, PackView, PresentationState, Reaction, SpeechMode, UiSnapshot } from './types';
 
 export interface SpeechPrefs { mode: SpeechMode; address: string | null }
 export type SpeechEvent =
-  | { type: 'click'; zone?: string; reaction?: Reaction }
+  | { type: 'click'; zone?: string; reaction?: Reaction; burst?: boolean }
+  | { type: 'growth.egg' }
+  | { type: 'click.burst' }
   | { type: 'menu'; id: string }
   | { type: 'drag.start' | 'drag.drop' | 'dock.enter' };
 export interface SpeechLine { key: string; text: string; pose?: string; durationMs: number }
@@ -41,12 +43,17 @@ export function speechBlocked(snap: UiSnapshot): boolean {
 
 const pad = (n: number) => String(n).padStart(2, '0');
 const localDay = (t: Date) => `${t.getFullYear()}-${pad(t.getMonth() + 1)}-${pad(t.getDate())}`;
-function overnight(t: Date, hour: number): string | undefined {
+function overnight(t: Date): string | undefined {
+  const hour = t.getHours();
   if (hour >= 23) return localDay(t);
   if (hour >= 6) return undefined;
   const evening = new Date(t);
   evening.setDate(evening.getDate() - 1);
   return localDay(evening);
+}
+
+export function inSpeechQuietHours(t: Date): boolean {
+  return overnight(t) !== undefined;
 }
 
 function once(key: string, run: Run | undefined, now: number, delay: number, care = false): Candidate | undefined {
@@ -58,6 +65,10 @@ function once(key: string, run: Run | undefined, now: number, delay: number, car
 export class SpeechDirector {
   private view?: PackView;
   private pending?: Reservation;
+  private growth?: GrowthContext;
+  private growthRequest?: GrowthSpeechKey;
+  private dropIneligibleGrowth = false;
+  private lastHungry = -Infinity;
   private offerId = 0;
   private readonly history = new Map<string, string[]>();
   private readonly spokenDates = new Set<string>();
@@ -82,9 +93,27 @@ export class SpeechDirector {
   setView(view: PackView | undefined): void {
     if (this.view === view) return;
     this.view = view;
+    this.clearGrowthRequest();
     this.pause();
     this.history.clear();
     this.spokenDates.clear();
+  }
+
+  setGrowth(context: GrowthContext | undefined): void {
+    this.growth = context;
+  }
+
+  requestGrowth(key: GrowthSpeechKey, dropIneligible = false): void {
+    this.growthRequest = key;
+    this.dropIneligibleGrowth = dropIneligible;
+  }
+
+  hasGrowthRequest(): boolean {
+    return this.growthRequest !== undefined;
+  }
+
+  clearGrowthRequest(): void {
+    this.growthRequest = undefined;
   }
 
   pause(): void {
@@ -112,25 +141,34 @@ export class SpeechDirector {
     this.prefs = { ...prefs };
 
     const hour = localTime.getHours();
-    const night = overnight(localTime, hour);
+    const night = overnight(localTime);
     this.observe(input, night);
-    const burst = event?.type === 'click' && this.observeClick(nowMs, event.reaction);
+    const burst = event?.type === 'click' && (event.burst ?? this.observeClick(nowMs, event.reaction));
     if (this.pending) return null;
 
     const careReady = prefs.mode !== 'silent' && nowMs - this.lastCare >= 15 * minute;
     const lateNight = night && careReady ? this.dated('care.late-night', `night:${night}`, true) : undefined;
     const choose = (...candidates: (Candidate | undefined)[]) => this.reserve(dialogue, prefs, !!night, candidates);
-    if (event?.type === 'click' || event?.type === 'menu') {
+    // A committed egg cue is a direct response, independent of the burst IPC reply.
+    if (event?.type === 'growth.egg') return this.growthRequest === event.type ? choose({ key: event.type }) : null;
+    if (event?.type === 'click' || event?.type === 'click.burst' || event?.type === 'menu') {
       if (night) return choose(lateNight, { key: 'idle.night' });
+      if (event.type === 'click.burst') return choose({ key: event.type });
       if (event.type === 'menu') return choose({ key: `menu.${event.id}` });
       const busyClick = event.reaction?.kind === 'busy' || (!event.reaction || burst) && busy.has(snapshot.state);
-      return choose(burst ? { key: 'click.burst' } : undefined,
+      // The daily egg replaces this direct click response; other growth cues remain proactive.
+      return choose(burst && this.growthRequest === 'growth.egg' ? { key: 'growth.egg' } : undefined,
+        burst ? { key: 'click.burst' } : undefined,
         busyClick ? { key: 'click.busy' } : undefined, event.zone ? { key: `click.${event.zone}` } : undefined);
     }
     if (prefs.mode === 'silent' || nowMs - this.lastSpoken < 6000) return null;
     if (night) return this.endEdge?.night === night ? choose(lateNight) : null;
 
-    const beforeWork: (Candidate | undefined)[] = [event ? { key: event.type } : undefined];
+    const key = this.growthRequest;
+    const hungryReady = !event && restful.has(snapshot.state) && this.growth !== undefined &&
+      this.growth.satiety < 30 && nowMs - this.lastHungry >= 60 * minute;
+    const growth = key && key !== 'growth.egg' && (key !== 'growth.hungry' || hungryReady) ? { key } : undefined;
+    const beforeWork: (Candidate | undefined)[] = [growth, event ? { key: event.type } : undefined];
     if (careReady) beforeWork.push(
       once('work.long', this.busyRun, nowMs, 25 * minute, true),
       once('care.stuck', this.stuckRun, nowMs, 8 * minute, true),
@@ -158,6 +196,7 @@ export class SpeechDirector {
     if (displayedAtMs === null) return false;
 
     this.lastSpoken = displayedAtMs;
+    if (offer.key === 'growth.hungry') this.lastHungry = displayedAtMs;
     if (offer.care) this.lastCare = displayedAtMs;
     const recent = this.history.get(offer.key) ?? [];
     this.history.set(offer.key, [offer.sourceText, ...recent.slice(0, 9)]);
@@ -250,22 +289,37 @@ export class SpeechDirector {
     for (const candidate of candidates) {
       if (!candidate) continue;
       const lines = dialogue.lines[candidate.key];
-      if (!lines) continue;
-      const eligible = lines.filter((line) => !line.when || line.when.night === night)
+      const growth = this.growth;
+      const eligible = (lines ?? []).filter(({ when }) => !when || (
+        (when.night === undefined || when.night === night) &&
+        (when.mood === undefined || when.mood === growth?.mood) &&
+        (when.bond_min === undefined || (growth !== undefined && growth.level >= when.bond_min)) &&
+        (when.satiety_below === undefined || (growth !== undefined && growth.satiety < when.satiety_below))
+      ))
         .map((line) => ({ line, normalized: line.text.normalize().trim().replace(/\s+/gu, ' ') }));
-      if (!eligible.length) continue;
+      if (!eligible.length) {
+        if (candidate.key === this.growthRequest && this.dropIneligibleGrowth) this.clearGrowthRequest();
+        continue;
+      }
       const history = this.history.get(candidate.key) ?? [];
       const fresh = new Set(eligible.map(({ normalized }) => normalized)).size > 10
         ? eligible.filter(({ normalized }) => !history.includes(normalized)) : [];
       const notLast = eligible.filter(({ normalized }) => normalized !== history[0]);
-      const pool = fresh.length ? fresh : notLast.length ? notLast : eligible;
+      const nonRepeating = fresh.length ? fresh : notLast.length ? notLast : eligible;
+      const conditioned = nonRepeating.filter(({ line }) => line.when);
+      const pool = conditioned.length ? conditioned : nonRepeating;
       const { line, normalized } = pool[this.index(pool.length)];
       const address = prefs.address !== null && dialogue.address.choices.includes(prefs.address) ? prefs.address : dialogue.address.default;
       const [first = '', ...rest] = Array.from(address);
-      const text = line.text.replace(/\{(?:goi|Goi|ten)\}/gu, (token) => token === '{Goi}' ? first.toUpperCase() + rest.join('') : address);
+      const nickname = growth?.nickname;
+      const text = line.text.replace(/\{(?:goi|Goi|ten)\}/gu, (token) => {
+        if (token === '{Goi}') return first.toUpperCase() + rest.join('');
+        return token === '{ten}' && nickname?.trim() ? nickname : address;
+      });
       const durationMs = Math.max(3000, Math.min(8000, 2500 + 60 * Array.from(text).length));
       const offerId = ++this.offerId;
       this.pending = { ...candidate, id: offerId, sourceText: normalized };
+      if (candidate.key === this.growthRequest) this.clearGrowthRequest();
       return { offerId, key: candidate.key, text, ...(line.pose !== undefined && { pose: line.pose }), durationMs };
     }
     return null;

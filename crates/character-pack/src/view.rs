@@ -28,6 +28,8 @@ pub struct PackView {
     pub schema_version: String,
     pub id: String,
     pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
     pub version: String,
     pub canvas: Canvas,
     pub anchor: Anchor,
@@ -92,10 +94,23 @@ pub fn pack_view(p: &ValidPack, url_for: impl Fn(&Path) -> String) -> PackView {
             (id.clone(), resolved)
         })
         .collect();
+    let mut dialogue = p.dialogue.clone();
+    if let Some(dialogue) = &mut dialogue {
+        for audio in dialogue
+            .lines
+            .values_mut()
+            .flatten()
+            .filter_map(|line| line.audio.as_mut())
+        {
+            audio.anh = url_for(&p.dir.join(&audio.anh));
+            audio.chi = url_for(&p.dir.join(&audio.chi));
+        }
+    }
     PackView {
         schema_version: "1.0".into(),
         id: m.id.clone(),
         name: m.name.clone(),
+        display_name: m.display_name.clone(),
         version: m.version.clone(),
         canvas: Canvas {
             width: m.canvas.width,
@@ -109,6 +124,6 @@ pub fn pack_view(p: &ValidPack, url_for: impl Fn(&Path) -> String) -> PackView {
         poses,
         interactions: m.interactions.clone(),
         warnings: p.warnings.clone(),
-        dialogue: p.dialogue.clone(),
+        dialogue,
     }
 }

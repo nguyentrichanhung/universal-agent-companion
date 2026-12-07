@@ -1,0 +1,15 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "preview-commands",
+  "windows": [
+    "preview"
+  ],
+  "permissions": [
+    "allow-get-pack-view",
+    "allow-get-prefs",
+    "allow-preview-pose",
+    "allow-play-demo",
+    "allow-set-reduced-motion",
+    "allow-try-dialogue"
+  ]
+}

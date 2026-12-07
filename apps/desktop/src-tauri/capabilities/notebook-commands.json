@@ -1,0 +1,19 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "notebook-commands",
+  "windows": [
+    "notebook"
+  ],
+  "permissions": [
+    "allow-get-growth-notebook",
+    "allow-signin",
+    "allow-claim-quest",
+    "allow-set-growth-nickname",
+    "allow-game-start",
+    "allow-game-result",
+    "allow-export",
+    "allow-preview-growth-import",
+    "allow-import",
+    "allow-reset"
+  ]
+}

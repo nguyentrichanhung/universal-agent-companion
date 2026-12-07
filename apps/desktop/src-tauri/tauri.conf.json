@@ -20,6 +20,7 @@
         "visible": false,
         "resizable": false,
         "focus": false,
+        "focusable": false,
         "transparent": true,
         "decorations": false,
         "alwaysOnTop": true,
@@ -36,7 +37,11 @@
         "enable": true
       },
       "capabilities": [
-        "default"
+        "default",
+        "avatar-commands",
+        "preview-commands",
+        "notice-commands",
+        "notebook-commands"
       ]
     }
   },
