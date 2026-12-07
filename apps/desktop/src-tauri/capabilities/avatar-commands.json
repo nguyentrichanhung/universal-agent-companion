@@ -1,0 +1,24 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "avatar-commands",
+  "windows": [
+    "main"
+  ],
+  "permissions": [
+    "allow-get-snapshot",
+    "allow-get-pack-view",
+    "allow-get-prefs",
+    "allow-start-drag",
+    "allow-drag-button-held",
+    "allow-report-click",
+    "allow-show-pose-menu",
+    "allow-dock-on-drop",
+    "allow-show-bubble",
+    "allow-hide-bubble",
+    "allow-get-user-idle-ms",
+    "allow-get-avatar-visible",
+    "allow-set-bubble-system-motion",
+    "allow-get-growth-summary",
+    "allow-growth-event"
+  ]
+}

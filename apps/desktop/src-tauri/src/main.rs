@@ -1,4 +1,7 @@
 mod bubble;
+#[path = "growth/commands.rs"]
+mod growth_commands;
+mod notebook;
 
 use serde::Serialize;
 use std::{
@@ -15,8 +18,8 @@ use std::{
 use tauri::{
     menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu},
     tray::TrayIconBuilder,
-    App, AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, WebviewUrl, WebviewWindow,
-    WebviewWindowBuilder, WindowEvent,
+    App, AppHandle, Emitter, EventTarget, LogicalSize, Manager, PhysicalPosition, WebviewUrl,
+    WebviewWindow, WebviewWindowBuilder, WindowEvent,
 };
 use tauri_plugin_dialog::{DialogExt, FilePath};
 use u2ac_character_pack::{
@@ -27,6 +30,7 @@ use u2ac_desktop::{
     body::{
         dock_target_on_monitors, on_drag_start, resized_position, still_docked, DockSide, Rect,
     },
+    growth::service::{local_time, receipt_time, GrowthService},
     ingress::{self, ControlMsg, EventInbox},
     notice::{self, NOTICE_WINDOW},
     packs::{self, PackSnapshots, ASSET_ERROR},
@@ -36,6 +40,8 @@ use u2ac_desktop::{
 use u2ac_event_protocol::presentation::PresentationState;
 
 const NOTICES_EVENT: &str = "u2ac://notices";
+const GROWTH_EVENT: &str = "u2ac://growth";
+const GROWTH_SAVE_WARNING: &str = "Không lưu được dữ liệu trưởng thành; sẽ thử lại";
 const SNAPSHOT_EVENT: &str = "u2ac://snapshot";
 const AVATAR_VISIBLE_EVENT: &str = "u2ac://avatar-visible";
 const PREFS_EVENT: &str = "u2ac://prefs";
@@ -81,6 +87,13 @@ enum PackOutput {
 }
 
 impl PackOutput {
+    fn view(&self) -> Option<&PackView> {
+        match self {
+            Self::Loaded { view, .. } => Some(view),
+            Self::Missing { .. } => None,
+        }
+    }
+
     fn dialogue(&self) -> Option<&Dialogue> {
         match self {
             Self::Loaded { view, .. } => view.dialogue.as_ref(),
@@ -290,7 +303,19 @@ fn set_avatar_visibility(
         let _ = shell.bubble.hard_hide();
         window.hide()?;
     }
-    if shell.avatar_visible.swap(visible, Ordering::Relaxed) != visible {
+    let visibility_changed = {
+        let state = app.state::<Mutex<GrowthService>>();
+        let mut growth = state.lock().unwrap();
+        let changed = shell.avatar_visible.swap(visible, Ordering::Relaxed) != visible;
+        if changed {
+            growth.advance(local_time(), shell.now(), visible);
+            if !visible {
+                growth.invalidate_dock();
+            }
+        }
+        changed
+    };
+    if visibility_changed {
         let _ = app.emit_to("main", AVATAR_VISIBLE_EVENT, visible);
     }
     sync_notices(app);
@@ -623,12 +648,22 @@ fn dock_on_drop(
             .map_err(|_| "Không di chuyển được cửa sổ")?;
     }
     let side = target.map(|(side, _, _)| side);
-    let updated = {
+    let (updated, new_snap) = {
         let mut settings = shell.settings.lock().unwrap();
+        let new_snap = side.is_some() && side != settings.prefs.docked;
         settings.prefs.docked = side;
         settings.changed();
-        settings.prefs.clone()
+        (settings.prefs.clone(), new_snap)
     };
+    let growth = window.state::<Mutex<GrowthService>>();
+    {
+        let mut growth = growth.lock().unwrap();
+        if new_snap {
+            growth.arm_dock(shell.now());
+        } else if side.is_none() {
+            growth.invalidate_dock();
+        }
+    }
     sync_notices(window.app_handle());
     let _ = window.app_handle().emit(PREFS_EVENT, updated);
     Ok(side)
@@ -638,6 +673,11 @@ fn dock_on_drop(
 fn start_drag(window: WebviewWindow) -> Result<(), &'static str> {
     require_window(&window, "main")?;
     let shell = window.state::<Shell>();
+    window
+        .state::<Mutex<GrowthService>>()
+        .lock()
+        .unwrap()
+        .invalidate_dock();
     let updated = {
         let mut settings = shell.settings.lock().unwrap();
         if on_drag_start(&mut settings.prefs) {
@@ -707,9 +747,6 @@ fn show_pose_menu(
         PackOutput::Loaded { view, .. } => view.interactions.menu.clone(),
         PackOutput::Missing { .. } => vec![],
     };
-    if items.is_empty() {
-        return Ok(());
-    }
     let fail = |_| "Không mở được menu nhân vật";
     let menu = Menu::new(window.app_handle()).map_err(fail)?;
     for item in items {
@@ -723,6 +760,15 @@ fn show_pose_menu(
         .map_err(fail)?;
         menu.append(&entry).map_err(fail)?;
     }
+    let notebook = MenuItem::with_id(
+        window.app_handle(),
+        notebook::MENU_ID,
+        "Sổ tay",
+        true,
+        None::<&str>,
+    )
+    .map_err(fail)?;
+    menu.append(&notebook).map_err(fail)?;
     let result = window.popup_menu(&menu);
     eprintln!(
         "POSE_MENU result={}",
@@ -1081,7 +1127,12 @@ fn finish_pack_action(
             view,
             selectable: true,
         };
-        *shell.pack.lock().unwrap() = output.clone();
+        {
+            let growth = app.state::<Mutex<GrowthService>>();
+            let mut growth = growth.lock().unwrap();
+            *shell.pack.lock().unwrap() = output.clone();
+            growth.pack_changed();
+        }
         if let Some(main) = app.get_webview_window("main") {
             update_speech(&main);
         }
@@ -1121,7 +1172,12 @@ fn tray_label(text: &str) -> String {
 
 fn refresh_status(app: &AppHandle) {
     let shell = app.state::<Shell>();
-    let text = {
+    let save_warning = app
+        .state::<Mutex<GrowthService>>()
+        .lock()
+        .unwrap()
+        .save_warning;
+    let mut text = {
         let presentation = shell.presentation.lock().unwrap();
         let pack = shell.pack.lock().unwrap();
         let notice = shell.character_tray.notice.lock().unwrap();
@@ -1131,6 +1187,10 @@ fn refresh_status(app: &AppHandle) {
             notice.as_deref(),
         )
     };
+    if save_warning {
+        text.push_str(" · ");
+        text.push_str(GROWTH_SAVE_WARNING);
+    }
     let _ = shell.status.set_text(tray_label(&text));
 }
 
@@ -1224,6 +1284,12 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
     let initial = runtime.tick(0).expect("first snapshot");
     log_snapshot(&initial);
     let inbox = runtime.event_inbox();
+    app.manage(Mutex::new(GrowthService::open(
+        data_dir.as_deref(),
+        local_time(),
+        inbox.now_ms(),
+    )));
+    let notebook = MenuItem::with_id(app, notebook::MENU_ID, "Sổ tay", true, None::<&str>)?;
     let click = MenuItem::with_id(app, "click", "Bật/tắt click-through", true, None::<&str>)?;
     let visibility = MenuItem::with_id(app, "visibility", "Ẩn/hiện", true, None::<&str>)?;
     let preview = MenuItem::with_id(app, "preview", "Xem trước nhân vật", true, None::<&str>)?;
@@ -1278,6 +1344,7 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
             &click,
             &visibility,
             &preview,
+            &notebook,
             &motion,
             &size_menu,
             &character_tray.menu,
@@ -1302,6 +1369,7 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
         speech_tray,
     });
     update_speech(&main);
+    refresh_status(app.handle());
     let icon = app
         .default_window_icon()
         .ok_or_else(|| io::Error::other("Không có biểu tượng khay"))?;
@@ -1375,38 +1443,83 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
         }
         let ingress_status = statuses.try_iter().last();
         let status_changed = ingress_status.is_some();
-        let (snapshot, presentation_changed, notices) = {
-            let mut presentation = shell.presentation.lock().unwrap();
-            if let Some(incoming) = ingress_status {
-                presentation.0.on_status(incoming);
+        let (snapshot, presentation_changed, notices, update, warning_changed) = {
+            let state = handle.state::<Mutex<GrowthService>>();
+            let mut growth = state.lock().unwrap();
+            if growth.exiting {
+                break;
             }
-            let snapshot = presentation.0.tick(shell.now());
-            let presentation_changed = snapshot.as_ref().is_some_and(|snapshot| {
-                (presentation.1.state, presentation.1.source) != (snapshot.state, snapshot.source)
-            });
-            if let Some(snapshot) = &snapshot {
-                presentation.1 = snapshot.clone();
-            }
+            let monotonic_ms = shell.now();
+            let wall = local_time();
+            let (snapshot, changed, notices) = {
+                let mut presentation = shell.presentation.lock().unwrap();
+                if let Some(incoming) = ingress_status {
+                    presentation.0.on_status(incoming);
+                }
+                let snapshot =
+                    presentation
+                        .0
+                        .tick_with_accepted(monotonic_ms, |event, received_ms| {
+                            growth
+                                .on_accepted(event, receipt_time(wall, monotonic_ms, received_ms));
+                        });
+                let changed = snapshot.as_ref().is_some_and(|snapshot| {
+                    (presentation.1.state, presentation.1.source)
+                        != (snapshot.state, snapshot.source)
+                });
+                if let Some(snapshot) = &snapshot {
+                    presentation.1 = snapshot.clone();
+                }
+                (snapshot, changed, presentation.0.notices(shell.now()))
+            };
+            growth.advance(
+                wall,
+                monotonic_ms,
+                shell.avatar_visible.load(Ordering::Relaxed),
+            );
+            let warning_before = growth.save_warning;
+            growth.flush(monotonic_ms, false);
             (
                 snapshot,
-                presentation_changed,
-                presentation.0.notices(shell.now()),
+                changed,
+                notices,
+                growth.take_update(),
+                warning_before != growth.save_warning,
             )
         };
-        if status_changed {
+        if status_changed || warning_changed {
             let app = handle.clone();
             let _ = handle.run_on_main_thread(move || refresh_status(&app));
         }
-        if let Some(snapshot) = snapshot {
-            if presentation_changed {
-                log_snapshot(&snapshot);
+        if snapshot.is_some() || update.is_some() {
+            if let Some(snapshot) = snapshot.as_ref().filter(|_| presentation_changed) {
+                log_snapshot(snapshot);
             }
             let app = handle.clone();
             let _ = handle.run_on_main_thread(move || {
-                if bubble::attention(&snapshot) {
-                    let _ = app.state::<Shell>().bubble.hard_hide();
+                if let Some(snapshot) = snapshot {
+                    if bubble::attention(&snapshot) {
+                        let _ = app.state::<Shell>().bubble.hard_hide();
+                    }
+                    let _ = app.emit_to("main", SNAPSHOT_EVENT, snapshot);
                 }
-                let _ = app.emit_to("main", SNAPSHOT_EVENT, snapshot);
+                if let Some(update) = update {
+                    // A reset/import command may have run while this publish was queued.
+                    let state = app.state::<Mutex<GrowthService>>();
+                    if state.lock().unwrap().summary().epoch != update.epoch {
+                        return;
+                    }
+                    let notebook_open = app.get_webview_window(notebook::LABEL).is_some();
+                    let _ = app.emit_filter(GROWTH_EVENT, update, |target| match target {
+                        EventTarget::Window { label }
+                        | EventTarget::Webview { label }
+                        | EventTarget::WebviewWindow { label }
+                        | EventTarget::AnyLabel { label } => {
+                            label == "main" || (notebook_open && label == notebook::LABEL)
+                        }
+                        _ => false,
+                    });
+                }
             });
         }
         if let Some((target, name, payload)) = notice_change_event(notices) {
@@ -1430,6 +1543,21 @@ fn webkit_memory_env(is_set: impl Fn(&str) -> bool) -> Vec<(&'static str, &'stat
     .into_iter()
     .filter(|(name, _)| !is_set(name))
     .collect()
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum ClosePolicy {
+    HideAvatar,
+    DestroyNotebook,
+    DestroyChild,
+}
+
+fn close_policy(label: &str) -> ClosePolicy {
+    match label {
+        "main" => ClosePolicy::HideAvatar,
+        notebook::LABEL => ClosePolicy::DestroyNotebook,
+        _ => ClosePolicy::DestroyChild,
+    }
 }
 
 fn main() -> tauri::Result<()> {
@@ -1461,13 +1589,44 @@ fn main() -> tauri::Result<()> {
             bubble::get_user_idle_ms,
             bubble::get_avatar_visible,
             bubble::set_bubble_system_motion,
-            bubble::try_dialogue
+            bubble::try_dialogue,
+            growth_commands::get_growth_summary,
+            growth_commands::growth_event,
+            growth_commands::get_growth_notebook,
+            growth_commands::signin,
+            growth_commands::claim_quest,
+            growth_commands::set_growth_nickname,
+            growth_commands::game_start,
+            growth_commands::game_result,
+            growth_commands::export_growth,
+            growth_commands::preview_growth_import,
+            growth_commands::import_growth,
+            growth_commands::reset,
         ])
         .on_menu_event(|app, event| {
-            pose_menu_event(app, event.id().as_ref());
+            if event.id().as_ref() == notebook::MENU_ID {
+                if notebook::open_notebook(app).is_err() {
+                    eprintln!("Không mở được Sổ tay");
+                }
+            } else {
+                pose_menu_event(app, event.id().as_ref());
+            }
         })
         .on_window_event(|window, event| {
-            if window.label() == "main" {
+            let policy = close_policy(window.label());
+            if policy == ClosePolicy::DestroyNotebook
+                && matches!(
+                    event,
+                    WindowEvent::CloseRequested { .. } | WindowEvent::Destroyed
+                )
+            {
+                window
+                    .state::<Mutex<GrowthService>>()
+                    .lock()
+                    .unwrap()
+                    .close_notebook();
+            }
+            if policy == ClosePolicy::HideAvatar {
                 match event {
                     WindowEvent::Moved(position) => {
                         if let Some(shell) = window.try_state::<Shell>() {
@@ -1498,7 +1657,15 @@ fn main() -> tauri::Result<()> {
         .build(tauri::generate_context!())?
         .run(|app, event| {
             if let tauri::RunEvent::Exit = event {
-                if let Some(snapshots) = &app.state::<Shell>().pack_snapshots {
+                let shell = app.state::<Shell>();
+                {
+                    let state = app.state::<Mutex<GrowthService>>();
+                    let mut growth = state.lock().unwrap();
+                    growth.exiting = true;
+                    growth.advance(local_time(), shell.now(), false);
+                    growth.flush(shell.now(), true);
+                }
+                if let Some(snapshots) = &shell.pack_snapshots {
                     snapshots.cleanup();
                 }
             }
@@ -1514,6 +1681,25 @@ mod common;
 mod tests {
     use super::{common::TestDir, Settings};
     use std::fs;
+
+    #[test]
+    fn child_close_does_not_stop_the_runtime() {
+        use super::{close_policy, ClosePolicy};
+        assert_eq!(close_policy("preview"), ClosePolicy::DestroyChild);
+        assert_eq!(close_policy("notebook"), ClosePolicy::DestroyNotebook);
+        assert_eq!(close_policy("main"), ClosePolicy::HideAvatar);
+    }
+
+    #[test]
+    fn growth_command_guards_reject_other_windows() {
+        use super::growth_commands::authorize;
+        assert!(authorize("main", "export").is_err());
+        assert!(authorize("notebook", "growth_event").is_err());
+        assert!(authorize("bubble", "get_growth_notebook").is_err());
+        assert!(authorize("main", "get_growth_summary").is_ok());
+        assert!(authorize("notebook", "export").is_ok());
+        assert!(authorize("notebook", "unknown").is_err());
+    }
 
     #[test]
     fn oversized_scale_is_rejected() {
