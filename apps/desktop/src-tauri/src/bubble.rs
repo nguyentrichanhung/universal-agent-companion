@@ -23,7 +23,7 @@ use u2ac_character_pack::dialogue::{
 use u2ac_companion_core::{NoticeList, Source, UiSnapshot};
 use u2ac_desktop::{
     prefs::SpeechMode,
-    user_idle::{platform_idle_ms, IdleProbe},
+    user_idle::{platform_idle_ms, IdleProbe, IdleSample},
 };
 use u2ac_event_protocol::presentation::PresentationState;
 
@@ -257,7 +257,7 @@ fn build_window(main: &WebviewWindow, ready: Arc<AtomicBool>) -> tauri::Result<W
     let app = main.app_handle().clone();
     #[cfg(target_os = "linux")]
     {
-        use gtk::prelude::WidgetExt;
+        use gtk::prelude::{BinExt, WidgetExt};
         let (tx, rx) = mpsc::channel();
         main.with_webview(move |view| {
             let result = builder(&app, ready).with_related_view(view.inner()).build();
@@ -269,6 +269,10 @@ fn build_window(main: &WebviewWindow, ready: Arc<AtomicBool>) -> tauri::Result<W
         let result = (|| {
             window.set_focusable(false)?;
             let gtk = window.gtk_window()?;
+            // GTK substitutes a 200px minimum for a child with no size request.
+            if let Some(child) = gtk.child() {
+                child.set_size_request(1, 1);
+            }
             gtk.input_shape_combine_region(Some(&gtk::cairo::Region::create()));
             // Tao's ignore request needs a realized GdkWindow and leaves a 1px region.
             gtk.realize();
@@ -301,9 +305,22 @@ fn build_window(main: &WebviewWindow, ready: Arc<AtomicBool>) -> tauri::Result<W
 }
 
 fn dispatch(window: &WebviewWindow, payload: &Payload) -> Result<(), &'static str> {
-    window
-        .emit_to(WINDOW, EVENT, payload)
-        .map_err(|_| NATIVE_ERROR)
+    crate::dispatch_document_event(window, EVENT, payload).map_err(|_| NATIVE_ERROR)
+}
+
+#[cfg(all(test, target_os = "linux"))]
+pub(super) fn dispatch_test_line(app: &AppHandle) {
+    dispatch(
+        &app.get_webview_window(WINDOW).unwrap(),
+        &Payload {
+            text: "Chào Mây: \" and ' & <".into(),
+            tail: Tail::Down,
+            mini: false,
+            reduced_motion: true,
+            visible: true,
+        },
+    )
+    .unwrap();
 }
 
 fn set_rect(
@@ -621,7 +638,7 @@ pub(super) fn get_avatar_visible(window: WebviewWindow) -> Result<bool, &'static
 pub(super) fn get_user_idle_ms(
     window: WebviewWindow,
     shell: State<'_, Shell>,
-) -> Result<Option<u64>, &'static str> {
+) -> Result<IdleSample, &'static str> {
     require_main(window.label())?;
     let eligible = shell.avatar_visible.load(Ordering::Relaxed)
         && shell.pack.lock().unwrap().dialogue().is_some()

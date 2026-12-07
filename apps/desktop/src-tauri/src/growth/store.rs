@@ -24,6 +24,25 @@ pub struct GrowthStore {
 
 impl GrowthStore {
     pub fn open(dir: Option<&Path>, now: GrowthTime, rng: &mut impl FnMut() -> f64) -> Self {
+        Self::open_with_legacy(dir, None, now, rng)
+    }
+
+    pub fn open_app_data(
+        dir: Option<&Path>,
+        now: GrowthTime,
+        rng: &mut impl FnMut() -> f64,
+    ) -> Self {
+        let private = dir.map(|dir| dir.join("growth"));
+        let legacy = dir.map(|dir| dir.join(SAVE_FILE));
+        Self::open_with_legacy(private.as_deref(), legacy.as_deref(), now, rng)
+    }
+
+    fn open_with_legacy(
+        dir: Option<&Path>,
+        legacy: Option<&Path>,
+        now: GrowthTime,
+        rng: &mut impl FnMut() -> f64,
+    ) -> Self {
         let start = dir.ok_or_else(unavailable).and_then(|dir| {
             let mut disk = Disk::open(dir)?;
             let bytes = disk.read()?;
@@ -36,7 +55,16 @@ impl GrowthStore {
                     let failed = disk.finish_quarantine().is_err();
                     (data, true, failed)
                 }
-                None => (GrowthData::new(now, rng), false, false),
+                None => {
+                    // Snapshot a valid legacy file without changing the root or legacy file.
+                    // The new save is authoritative once written; the old copy remains a fallback
+                    // until then, including if the app quits before its first flush.
+                    let data = legacy
+                        .and_then(|path| read_save(path, false).ok().flatten())
+                        .and_then(|bytes| parse(&bytes).ok())
+                        .unwrap_or_else(|| GrowthData::new(now, rng));
+                    (data, false, false)
+                }
             };
             Ok(Self {
                 data,
@@ -174,15 +202,7 @@ impl Disk {
     }
 
     fn read(&self) -> io::Result<Option<Vec<u8>>> {
-        let path = self.path.join(SAVE_FILE);
-        if !existing_file(&path)? {
-            return Ok(None);
-        }
-        let file = open_private(&path)?;
-        let mut bytes = Vec::new();
-        file.take(MAX_JSON_BYTES as u64 + 1)
-            .read_to_end(&mut bytes)?;
-        Ok(Some(bytes))
+        read_save(&self.path.join(SAVE_FILE), true)
     }
 
     fn archive_path(&self, kind: &str, unix_ms: u64) -> io::Result<PathBuf> {
@@ -212,6 +232,21 @@ impl Disk {
         self.pending_quarantine = None;
         Ok(())
     }
+}
+
+fn read_save(path: &Path, enforce_private_mode: bool) -> io::Result<Option<Vec<u8>>> {
+    if !existing_file(path)? {
+        return Ok(None);
+    }
+    let file = private_file_options().read(true).open(path)?;
+    check_regular(&file.metadata()?)?;
+    if enforce_private_mode {
+        private_mode(&file, 0o600)?;
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_JSON_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    Ok(Some(bytes))
 }
 
 fn create_private_dir(path: &Path) -> io::Result<()> {

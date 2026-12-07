@@ -26,16 +26,16 @@ const pack: PackView = {
     schema_version: '1.0', address: { default: 'anh', choices: ['anh'] },
     lines: Object.fromEntries(keys.map(key => [key, [{ text: key }]])),
   },
-  poses: Object.fromEntries(['burst', 'achievement', 'hungry', 'egg'].map(key => [key, { asset_url: `${key}.png`, animation: 'none' }])),
+  poses: Object.fromEntries(['burst', 'achievement', 'hungry', 'egg', 'win', 'drag'].map(key => [key, { asset_url: `${key}.png`, animation: 'none' }])),
   interactions: {
-    ...fixture.interactions, burst: ['burst'],
+    ...fixture.interactions, drag: 'drag', burst: ['burst'],
     zones: [{ id: 'belly', x0: 0, y0: 0, x1: 1, y1: 1, poses: [] }],
     menu: [{ id: 'custom', label: 'Cho ăn', poses: [], growth: 'feed' }],
-    growth_poses: { achievement: 'achievement', hungry: 'hungry' }, bond: { '7': { egg: 'egg' } },
+    growth_poses: { achievement: 'achievement', hungry: 'hungry', game_win: 'win' }, bond: { '7': { egg: 'egg' } },
   },
 };
 const initial: GrowthSummary = {
-  seq: 1, epoch: 1, mood: 50, mood_tier: 'mid', affinity: 0, satiety: 100,
+  seq: 1, epoch: 1, pack_generation: 0, mood: 50, mood_tier: 'mid', affinity: 0, satiety: 100,
   level: 7, nickname: 'Rose', newly_unlocked: ['old'], cues: ['achievement'],
 };
 function deferred<T>() {
@@ -101,7 +101,7 @@ async function overlay(options: { initial?: Partial<GrowthSummary>; mode?: strin
     }
     if (cmd === 'growth_event') return args?.kind === 'burst' ? ack.promise : { egg: false };
     if (cmd === 'dock_on_drop') return options.dock;
-    if (cmd === 'get_user_idle_ms') return null;
+    if (cmd === 'get_user_idle_ms') return 'unknown';
   });
   const { PoseDirector, SpeechDirector } = await import('@u2ac/character-engine');
   const poses = vi.spyOn(PoseDirector.prototype, 'growthReaction');
@@ -179,7 +179,7 @@ it.each(['waiting', 'error', 'disconnected'] as const)('defers and coalesces a c
   expect(s.played()).toEqual([]);
   s.update({});
   await tick();
-  expect(s.poses).toHaveBeenCalledExactlyOnceWith('achievement', expect.any(Number));
+  expect(s.poses).toHaveBeenCalledExactlyOnceWith('achievement', expect.any(Number), true);
   expect(s.played()).toEqual(['growth.achievement']);
   const hides = s.calls('hide_bubble').length;
   s.update({ state });
@@ -204,7 +204,7 @@ it.each(['attention', 'false', 'rejection'] as const)('retains the head unlock a
   if (failure === 'attention') s.update({});
   await tick(1000);
   expect(s.played()).toEqual(['growth.achievement', 'growth.achievement']);
-  expect(s.poses).toHaveBeenCalledExactlyOnceWith('achievement', expect.any(Number));
+  expect(s.images.find(img => !img.hidden)?.src).toBe('achievement.png');
   await tick(7000);
   expect(s.played()).toEqual(['growth.achievement', 'growth.achievement', 'growth.levelup']);
 });
@@ -313,7 +313,7 @@ it('suppresses pose-only hunger during quiet hours and presents it after 06:00',
   await tick(1000);
   expect(s.poses).not.toHaveBeenCalled();
   await tick(1000);
-  expect(s.poses).toHaveBeenCalledExactlyOnceWith('hungry', expect.any(Number));
+  expect(s.poses).toHaveBeenCalledExactlyOnceWith('hungry', expect.any(Number), true);
   expect(s.played()).toEqual([]);
 });
 
@@ -405,4 +405,30 @@ it('mounts the real notebook game callback with system motion and disposes it on
   tab('Trò chơi');
   close.mock.lastCall?.[1]();
   expect(dispose).toHaveBeenCalledTimes(2);
+});
+
+
+it('lands both same-batch celebration poses in order while muted', async () => {
+  const s = await overlay({ mode: 'silent' });
+  const visible = () => s.images.find(img => !img.hidden)?.src;
+  s.growth({ cues: ['game_win', 'achievement'] });
+  await tick(200);
+  expect(visible()).toBe('win.png');
+  await tick(3000);
+  expect(visible()).toBe('achievement.png');
+  expect(s.played()).toEqual([]);
+});
+
+it('retains an unseen celebration through a native drag', async () => {
+  const s = await overlay({ mode: 'silent', dock: null });
+  const visible = () => s.images.find(img => !img.hidden)?.src;
+  s.handlers.pointerdown({ button: 0, clientX: 10, clientY: 10 });
+  s.handlers.pointermove({ buttons: 1, clientX: 20, clientY: 20 });
+  await tick(200); // Drain drag.start before the cue arrives.
+  s.growth({ cues: ['game_win'] });
+  await tick(200);
+  expect(visible()).toBe('drag.png');
+  s.handlers.pointerup({ button: 0 });
+  await tick(1500);
+  expect(visible()).toBe('win.png');
 });

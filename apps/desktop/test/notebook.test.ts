@@ -35,7 +35,7 @@ class ElementStub {
 const documentStub = Object.assign(new EventTarget(), { createElement: (tag: string) => new ElementStub(tag), createElementNS: (_ns: string, tag: string) => new ElementStub(tag), activeElement: null as ElementStub | null });
 function growthChanged() { documentStub.dispatchEvent(new CustomEvent('u2ac://growth')); }
 const fixture: NotebookView = {
-  growth: { seq: 1, epoch: 1, mood: 39, mood_tier: 'low', affinity: 2000, satiety: 29.85, level: 5, nickname: '<b>tên</b>', newly_unlocked: [], cues: [] },
+  growth: { seq: 1, epoch: 1, pack_generation: 0, mood: 39, mood_tier: 'low', affinity: 2000, satiety: 29.85, level: 5, nickname: '<b>tên</b>', newly_unlocked: [], cues: [] },
   display_name: 'Rose', title: 'Người giữ hoa hồng', portrait_url: null, companion_ms: 0,
   week: { week: '2026-12-07', days: [], rewarded1: false, rewarded3: false, rewarded7: false },
   quests: { day: '2026-12-07', slots: [{ id: 'signin-1', label: 'Điểm danh', target: 1, progress: 1, claimed: false }, { id: 'prompt', label: 'Prompt', target: 5, progress: 2, claimed: false }, { id: 'feed', label: 'Ăn', target: 1, progress: 0, claimed: false }] },

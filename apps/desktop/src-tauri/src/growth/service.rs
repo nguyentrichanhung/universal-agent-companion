@@ -55,6 +55,7 @@ fn random_fraction() -> f64 {
 pub struct GrowthSummary {
     pub seq: u64,
     pub epoch: u64,
+    pub pack_generation: u64,
     pub mood: u8,
     pub mood_tier: MoodTier,
     pub affinity: u16,
@@ -178,13 +179,29 @@ pub struct GrowthService {
     published: GrowthSummary,
     published_notebook: NotebookProgress,
     epoch: u64,
+    pack_generation: u64,
     pub save_warning: bool,
     pub exiting: bool,
 }
 
 impl GrowthService {
     pub fn open(dir: Option<&Path>, now: GrowthTime, monotonic_ms: u64) -> Self {
-        let mut store = GrowthStore::open(dir, now, &mut random_fraction);
+        Self::with_store(
+            GrowthStore::open(dir, now, &mut random_fraction),
+            now,
+            monotonic_ms,
+        )
+    }
+
+    pub fn open_app_data(dir: Option<&Path>, now: GrowthTime, monotonic_ms: u64) -> Self {
+        Self::with_store(
+            GrowthStore::open_app_data(dir, now, &mut random_fraction),
+            now,
+            monotonic_ms,
+        )
+    }
+
+    fn with_store(mut store: GrowthStore, now: GrowthTime, monotonic_ms: u64) -> Self {
         // Refresh stale calendar entries on startup without counting time away.
         if store.data().quests.day < now.day {
             let _ = store.data_mut().apply(
@@ -196,7 +213,7 @@ impl GrowthService {
                 &mut random_fraction,
             );
         }
-        let published = projection(store.data(), 0, 0);
+        let published = projection(store.data(), 0, 0, 0);
         let published_notebook = NotebookProgress::from_data(store.data());
         let save_warning = store.take_write_warning();
         Self {
@@ -213,6 +230,7 @@ impl GrowthService {
             published,
             published_notebook,
             epoch: 0,
+            pack_generation: 0,
             save_warning,
             exiting: false,
         }
@@ -451,6 +469,9 @@ impl GrowthService {
     }
 
     pub fn pack_changed(&mut self) {
+        // The native pack object can change even when its ID is unchanged.
+        self.pack_generation += 1;
+        self.pending = GrowthChange::default();
         self.round = None;
         self.invalidate_dock();
     }
@@ -537,7 +558,16 @@ impl GrowthService {
     }
 
     pub fn summary(&self) -> GrowthSummary {
-        projection(self.store.data(), self.published.seq, self.epoch)
+        projection(
+            self.store.data(),
+            self.published.seq,
+            self.epoch,
+            self.pack_generation,
+        )
+    }
+
+    pub fn is_current_publication(&self, update: &GrowthSummary) -> bool {
+        update.epoch == self.epoch && update.pack_generation == self.pack_generation
     }
 
     pub fn take_update(&mut self) -> Option<GrowthSummary> {
@@ -666,10 +696,11 @@ impl GrowthService {
     }
 }
 
-fn projection(data: &GrowthData, seq: u64, epoch: u64) -> GrowthSummary {
+fn projection(data: &GrowthData, seq: u64, epoch: u64, pack_generation: u64) -> GrowthSummary {
     GrowthSummary {
         seq,
         epoch,
+        pack_generation,
         mood: data.mood,
         mood_tier: mood_tier(data.mood),
         affinity: data.affinity,
@@ -973,6 +1004,71 @@ mod tests {
             .confirm_import(preview.token.parse().unwrap(), now, 0)
             .is_err());
         assert_eq!(svc.take_update().unwrap().epoch, 1);
+    }
+
+    #[test]
+    fn replacing_even_the_same_pack_drops_pending_and_scheduled_cues_not_unlocks() {
+        let now = time(8);
+        let mut svc = GrowthService::open(None, now, 0);
+        svc.queue_cue(GrowthCue::GameWin);
+        let scheduled = svc.take_update().unwrap();
+        assert!(svc.is_current_publication(&scheduled));
+        svc.apply(GrowthAction::Comeback, now).unwrap();
+        assert!(!svc.pending.newly_unlocked.is_empty());
+
+        svc.pack_changed();
+        assert!(!svc.is_current_publication(&scheduled));
+        let current = svc.take_update().unwrap();
+        assert!(svc.is_current_publication(&current));
+        assert!(current.cues.is_empty());
+        assert!(current.newly_unlocked.is_empty());
+        assert!(svc
+            .data()
+            .achievements
+            .iter()
+            .any(|a| a.id == AchievementId::Comeback));
+    }
+
+    #[test]
+    fn app_data_startup_migrates_legacy_save_through_relocated_root() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let temp = TestDir::new();
+        let root = temp.path().join("data");
+        let relocated = temp.path().join("relocated");
+        let now = time(8);
+        {
+            let mut legacy = GrowthService::open(Some(&root), now, 0);
+            legacy.store.data_mut().nickname = "Mây".into();
+            legacy.flush(0, true);
+        }
+        let original = std::fs::read(root.join("growth.json")).unwrap();
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o750)).unwrap();
+        symlink(&root, &relocated).unwrap();
+        {
+            let mut current = GrowthService::open_app_data(Some(&relocated), now, 0);
+            assert_eq!(current.summary().nickname, "Mây");
+            current.store.data_mut().nickname = "Nắng".into();
+            current.flush(0, true);
+        }
+        assert_eq!(
+            std::fs::metadata(&root).unwrap().permissions().mode() & 0o777,
+            0o750
+        );
+        assert_eq!(
+            std::fs::metadata(root.join("growth"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o700
+        );
+        assert_eq!(std::fs::read(root.join("growth.json")).unwrap(), original);
+        assert_eq!(
+            GrowthService::open_app_data(Some(&relocated), now, 0)
+                .summary()
+                .nickname,
+            "Nắng"
+        );
     }
 
     #[test]

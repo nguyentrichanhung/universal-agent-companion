@@ -1,6 +1,6 @@
 # Kiểm chứng thân thể và hiệu ứng Rose (Nhóm 1)
 
-**Chưa nghiệm thu Nhóm 1.** Vòng sửa 3 kiểm lại bám mép khi vẫn giữ chuột và sửa lỗi không bắt đầu được lượt kéo kế tiếp. Vòng sửa 4 tách lỗi căn mép vật lý khỏi việc đo hiệu năng và cài gói. Mép vật lý trái có vùng dành riêng và các bước pending owner bên dưới vẫn chưa nghiệm thu.
+**Chưa nghiệm thu Nhóm 1.** Vòng sửa 3 kiểm lại bám mép khi vẫn giữ chuột và sửa lỗi không bắt đầu được lượt kéo kế tiếp. Vòng sửa 4 tách lỗi căn mép vật lý khỏi việc đo hiệu năng và cài gói. Theo quyết định của chủ dự án, đo khe hở ở mép vùng làm việc, không đo qua phần dành riêng cho thanh hệ thống. Các bước pending owner bên dưới vẫn chưa nghiệm thu.
 
 ## Môi trường và cách chạy
 
@@ -18,7 +18,7 @@
 | Bấm đầu, bụng, đuôi và bấm nhanh 3 lần | **Đạt** | `r3/zones-final.log` ghi sáu lần bấm; `r3/r3-{head,belly,tail,burst}.{png,mkv}` cho thấy tư thế, hạt và xoay. |
 | Cho ăn, Chọc, Khen | **Đạt** | Đã mở menu bằng Shift+F10 rồi chọn cả ba mục trên bản cuối. Log Rust `/tmp/u2ac-live-g1/r3-menu.log` (`feed`), `r3-single-{poke,praise}.log` và ảnh `r3/r3-picked-{0,poke,praise}.png`. Chuột phải kiểm ở vòng 1. |
 | Đổi Mini, Nhỏ, Vừa, Lớn khi bám và không bám | **Đạt** | Đo 160 / 240 / 320 / 480 / 320 px; bám phải giữ `x+width=1920` (`r3/docks-final.log`), không bám giữ tâm cạnh dưới (`r3/passive-final.log`). |
-| Ảnh peek trái, phải, dưới; khe hở ≤ 2 px | **Đạt mép phải/dưới; không đạt mép vật lý trái có thanh GNOME** | Quét ảnh 320×320: mép trái vùng làm việc cách đường cắt 1 px (`r3/held-left.png`), tức khoảng 71 px tới mép vật lý `x=0`. Mép phải/dưới trùng cạnh vật lý và đều đo 1 px (`r3/physical-final.log`, `r3/held-{right,bottom}.png`). **Pending owner:** quyết định có chấp nhận mép vùng làm việc ở cạnh dành riêng hay cần hành vi khác; không thay đổi hoặc phủ thanh hệ thống để nghiệm thu. |
+| Ảnh peek trái, phải, dưới; khe hở ≤ 2 px | **Đạt cả ba mép vùng làm việc** | Quét ảnh 320×320: cả ba khe hở đo được 1 px (`r3/held-{left,right,bottom}.png`, `evidence/r4/art-gap-recheck.log`). Mép phải/dưới trùng cạnh vật lý; mép trái vùng làm việc ở `x=70`, bên cạnh thanh GNOME, nên số đo lịch sử tới mép vật lý là 71 px. |
 | Kéo, dừng tay khi vẫn giữ chuột, tiếp tục kéo hoặc thả | **Đạt trên GNOME X11** | `r3/retry-held.log`: từ `x=86`, cửa sổ dịch tới `x=70` và hiện peek khi nút chính vẫn giữ; kéo tiếp không nhả nút tới `x=524`, `docked=null`. Focus giữ nguyên. Hai lượt kéo liên tiếp phải rồi dưới cũng đạt (`r3/physical-final.log`). GTK xử lý vị trí mà không lấy grab riêng khỏi WebKit, để lần nhả nút và bấm tiếp được nhận. |
 | Mở lại khi vẫn sát mép | **Đạt** | `r3/docks-final.log` ghi prefs trước khởi động và hình học/prefs khi mở tại ba vị trí sát mép. Vị trí không sát mép `(800,650)` xóa `docked=bottom`. `r1/r1e-release.log` lưu thêm bằng chứng kéo, thả và mở lại không sửa prefs. |
 | Bố trí mới khiến mép đã lưu biến mất; hai màn hình | **Pending owner / kiểm thử tự động** | Không đổi XRandR phiên đang dùng. Một màn hình; `dock_ignores_edge_shared_with_other_monitor` đạt. |
@@ -36,4 +36,4 @@
 
 Retest hồi quy yêu cầu đích `(0,410)` khi cửa sổ dừng tại `(86,410)`. Lượt đỏ `/tmp/u2ac-live-g1/r4-red.log` cho thấy hàm chọn `(70,410)` theo ngưỡng 24 px của vùng làm việc. Đây không phải lỗi tệp ảnh: ở vòng 3, khoảng từ đường cắt đến mép cửa sổ là 1 px. Trong phép thử độc lập trên `:0` với gói vòng 3, yêu cầu X11 đưa riêng cửa sổ Rose tới `(0,410)` cũng được Mutter đặt thành `(70,410)`, với `_NET_WORKAREA` và focus không đổi. Đổi tọa độ đích trong Rust là chưa đủ để đạt yêu cầu trên màn hình này. Lượt kéo vòng 4 dừng trước khi gửi chuột do phát hiện con trỏ đang di chuyển (`evidence/r4/edges.log`). Khi đo lại ảnh đã có (`evidence/r4/art-gap-recheck.log`), cả ba đường cắt đều cách mép cửa sổ 1 px: cộng tọa độ X11 thì trái 71 px, phải/dưới 1 px.
 
-Chưa đổi chính sách của ứng dụng để lách vùng dành riêng của trình quản lý cửa sổ: đặc tả dùng mép ngoài vùng làm việc làm ngưỡng bám, còn tiêu chí hình ảnh yêu cầu cách mép màn hình vật lý ≤ 2 px. **Pending owner:** quyết định cách xử lý khi hai mép khác nhau hoặc cung cấp phiên không có vùng dành riêng để đo ba mép vật lý; không coi số đo trong cửa sổ là số đo tới cạnh màn hình.
+Quyết định của chủ dự án (07/12): Rose bám mép vùng làm việc, không phủ lên vùng dành riêng của trình quản lý cửa sổ. Tiêu chí ≤ 2 px được tính từ mép vùng làm việc; số đo 71 px tới mép vật lý trái chỉ là dữ liệu lịch sử, không phải lỗi nghiệm thu.

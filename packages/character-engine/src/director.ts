@@ -4,6 +4,7 @@ import type { DockSide, PackView, PresentationState, Reaction, ReactionKind, UiS
 
 export type Pose = ReturnType<typeof resolvePose> & {
   reason: 'state' | 'variant' | 'drag' | 'reaction' | 'dock' | 'idle' | 'night' | 'calendar';
+  growthPose?: string;
   inset: number;
   dock: DockSide | null;
 };
@@ -32,7 +33,7 @@ export class PoseDirector {
   private snap?: UiSnapshot;
   private variant: string | null = null;
   private reaction?: { pose: string; until: number };
-  private growthPose?: { pose: string; until: number };
+  private growthPose?: { pose: string; until: number; awaitingLand: boolean };
   private bondLevel = 1;
   private burst = false;
   private speechReaction?: { pose: string; until: number };
@@ -106,10 +107,21 @@ export class PoseDirector {
     }
   }
 
-  growthReaction(pose: string, now: number): void {
+  growthReaction(pose: string, now: number, awaitingLand = false): void {
     if (this.view && Object.hasOwn(this.view.poses, pose) && this.snap?.source === 'live' && !speechBlocked(this.snap)) {
-      this.growthPose = { pose, until: now + REACTION_MS };
+      this.growthPose = { pose, until: now + REACTION_MS, awaitingLand };
     }
+  }
+
+  growthReactionLanded(now: number): void {
+    if (this.growthPose) {
+      this.growthPose.awaitingLand = false;
+      this.growthPose.until = now + REACTION_MS;
+    }
+  }
+
+  hasGrowthReaction(now: number): boolean {
+    return !!this.growthPose && (this.growthPose.awaitingLand || now < this.growthPose.until);
   }
 
   clearGrowthReaction(): void {
@@ -155,12 +167,13 @@ export class PoseDirector {
     if (this.dragging && i.drag) return as(i.drag, 'drag') ?? plain;
     if (this.speechReaction && t < this.speechReaction.until) return as(this.speechReaction.pose, 'reaction') ?? plain;
     this.clearSpeechReaction();
-    if (this.growthPose && t >= this.growthPose.until) this.growthPose = undefined;
+    if (!this.hasGrowthReaction(t)) this.clearGrowthReaction();
+    if (this.reaction && t >= this.reaction.until) this.reaction = undefined;
     if (!this.dragging && this.growthPose && this.growthPose.until >= (this.reaction?.until ?? -Infinity)) {
-      return as(this.growthPose.pose, 'reaction') ?? plain;
+      const pose = as(this.growthPose.pose, 'reaction');
+      return pose ? { ...pose, growthPose: this.growthPose.pose } : plain;
     }
-    if (this.reaction && t < this.reaction.until) return as(this.reaction.pose, 'reaction') ?? plain;
-    this.reaction = undefined;
+    if (this.reaction) return as(this.reaction.pose, 'reaction') ?? plain;
     const dockPose = this.dock && i.dock?.[this.dock];
     if (restful.has(base.state) && dockPose && this.dock) {
       const pose = as(dockPose.pose, 'dock');
