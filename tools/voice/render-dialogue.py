@@ -75,6 +75,14 @@ def render(dialogue_path, out_dir, profile, encode, *, samples=None):
     if samples is None and out_dir.resolve() != dialogue_path.parent.resolve():
         raise ValueError('bulk output must be dialogue parent')
     data = json.loads(dialogue_path.read_text(encoding='utf-8'))
+    ownership_path = out_dir / 'voice' / '.rose-voice-owned.json'
+    owned = set()
+    if samples is None and ownership_path.exists():
+        recorded = json.loads(ownership_path.read_text(encoding='utf-8'))
+        if not isinstance(recorded, list) or any(not isinstance(ref, str) or not re.fullmatch(r'voice/(anh|chi)/[0-9a-f]{64}\.mp3', ref) for ref in recorded):
+            raise ValueError('invalid voice ownership record')
+        owned = set(recorded)
+    created = set()
     entries = [(key, entry) for key, entry in lines(data) if '{ten}' not in entry['text']]
     if samples is not None:
         if samples <= 0: raise ValueError('samples must be positive')
@@ -93,34 +101,43 @@ def render(dialogue_path, out_dir, profile, encode, *, samples=None):
             if '{ten}' in entry['text']: entry.pop('audio', None)
     seen = set()
     index = []
-    for key, entry in entries:
-        refs = {}
-        for address in ('anh', 'chị'):
-            text, seed, ref = expected(entry['text'], address, profile)
-            path = out_dir / ref
-            refs[address] = ref
-            if ref not in seen:
-                try: probe(path)
-                except (ValueError, OSError, subprocess.SubprocessError, KeyError, json.JSONDecodeError):
-                    path.parent.mkdir(parents=True, exist_ok=True)
-                    fd, name = tempfile.mkstemp(dir=path.parent, prefix='.rose-', suffix='.mp3'); os.close(fd)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix='.rose-', dir=out_dir) as staging:
+        pending = {}
+        total = 0
+        for key, entry in entries:
+            refs = {}
+            for address in ('anh', 'chị'):
+                text, seed, ref = expected(entry['text'], address, profile)
+                path = out_dir / ref
+                refs[address] = ref
+                if ref not in seen:
                     try:
-                        encode(text, profile, seed, Path(name))
-                        probe(Path(name))
-                        os.replace(name, path)
-                    finally: Path(name).unlink(missing_ok=True)
-                seen.add(ref)
-            if samples is not None: index.append({'key': key, 'text': text, 'address': address, 'path': ref})
-        entry['audio'] = refs
-    if sum(probe(out_dir / ref) for ref in seen) > MAX_TOTAL: raise ValueError('audio exceeds total limit')
+                        size = probe(path)
+                    except (ValueError, OSError, subprocess.SubprocessError, KeyError, json.JSONDecodeError):
+                        temp = Path(staging) / f'{len(pending)}.mp3'
+                        encode(text, profile, seed, temp)
+                        size = probe(temp)
+                        pending[ref] = temp
+                    total += size
+                    if total > MAX_TOTAL: raise ValueError('audio exceeds total limit')
+                    seen.add(ref)
+                if samples is not None: index.append({'key': key, 'text': text, 'address': address, 'path': ref})
+            entry['audio'] = refs
+        for ref, temp in pending.items():
+            path = out_dir / ref
+            path.parent.mkdir(parents=True, exist_ok=True)
+            os.replace(temp, path)
+            if samples is None: created.add(ref)
     if samples is not None:
         atomic_write(out_dir / 'index.json', (json.dumps(index, ensure_ascii=False, indent=2) + '\n').encode())
     else:
+        owned.update(created)
+        atomic_write(ownership_path, (json.dumps(sorted(owned), indent=2) + '\n').encode())
         atomic_write(dialogue_path, (json.dumps(data, ensure_ascii=False, indent=2) + '\n').encode())
-        for directory in ('anh', 'chi'):
-            for path in (out_dir / 'voice' / directory).glob('*.mp3'):
-                if re.fullmatch(r'[0-9a-f]{64}\.mp3', path.name) and path.relative_to(out_dir).as_posix() not in seen:
-                    path.unlink()
+        for ref in owned - seen:
+            (out_dir / ref).unlink(missing_ok=True)
+        atomic_write(ownership_path, (json.dumps(sorted(owned & seen), indent=2) + '\n').encode())
 
 def make_encoder(profile):
     if not re.fullmatch(r'[0-9a-f]{40}', profile.revision): raise ValueError('revision must be a complete model commit')

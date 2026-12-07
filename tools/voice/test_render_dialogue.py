@@ -48,6 +48,30 @@ class RendererTests(unittest.TestCase):
     def test_samples_leave_dialogue_unchanged(self):
         self.dialogue.write_text(json.dumps({'lines': {f'key{i}': [{'text': f'line {i} {{goi}}'}] for i in range(12)}}), encoding='utf-8'); original = self.dialogue.read_bytes(); out = self.root / 'samples'; r.render(self.dialogue, out, self.profile, self.encode, samples=10)
         self.assertEqual(self.dialogue.read_bytes(), original); self.assertEqual(len(list(out.rglob('*.mp3'))), 20); index = json.loads((out / 'index.json').read_text()); self.assertEqual(len({item['key'] for item in index}), 10); self.assertEqual({a: sum(item['address'] == a for item in index) for a in ('anh', 'chị')}, {'anh': 10, 'chị': 10})
+    def test_cleanup_preserves_foreign_hash_named_audio(self):
+        self.save(['{goi} old'])
+        foreign = self.root / 'voice' / 'anh' / ('a' * 64 + '.mp3')
+        foreign.parent.mkdir(parents=True)
+        foreign.write_bytes(b'foreign')
+        self.render()
+        original = json.loads(self.dialogue.read_text())
+        old_refs = list(original['lines']['greet'][0]['audio'].values())
+        original['lines']['greet'][0]['text'] = '{goi} new'
+        self.dialogue.write_text(json.dumps(original), encoding='utf-8')
+        self.render()
+        self.assertEqual(foreign.read_bytes(), b'foreign')
+        for ref in old_refs:
+            self.assertFalse((self.root / ref).exists())
+
+    def test_total_limit_does_not_install_new_clips(self):
+        self.save(['{goi}'])
+        original = self.dialogue.read_bytes()
+        with patch.object(r, 'MAX_TOTAL', 5):
+            with self.assertRaisesRegex(ValueError, 'total limit'):
+                self.render()
+        self.assertEqual(self.dialogue.read_bytes(), original)
+        self.assertEqual(list((self.root / 'voice').rglob('*.mp3')), [])
+
     def test_failed_encode_never_replaces_dialogue(self):
         self.save(['{goi}']); original = self.dialogue.read_bytes()
         def fail(*args): raise RuntimeError('failed')
