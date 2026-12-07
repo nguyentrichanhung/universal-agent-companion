@@ -37,16 +37,23 @@ let reducedMotion = systemMotion?.matches ?? false;
 let scale = 1;
 const director = new PoseDirector();
 const swapper = createSwapper({ squashMs: 90, popMs: 180, safetyMs: 1600, reduced: () => reducedMotion || !!globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches });
-const HOP_FALLBACK_MS = 750;
+const HOP_FALLBACK_MS = 350;
 let dragTimer: ReturnType<typeof setTimeout> | undefined;
 let dragging = false;
-interface NativeDrag { start: Promise<unknown>; drop?: 'ready-to-hop' | 'hopping' | 'ready-to-dock' }
+type Position = [number, number];
+interface NativeDrag {
+  start: Promise<unknown>;
+  drop?: 'ready-to-hop' | 'hopping' | 'ready-to-dock';
+  position?: Position;
+  pause?: { origin?: Position; snapping?: boolean; target?: Position | null; moved?: Position };
+}
 let nativeDrag: NativeDrag | undefined;
 let lastMove: { x: number; time: number } | undefined;
 let tilt = 0;
 let tiltIdle: ReturnType<typeof setTimeout> | undefined;
 // The window manager can swallow pointerup. Check the native button after a quiet interval.
 const DRAG_QUIET_MS = 600;
+const PAUSE_RELEASE_POLL_MS = 100;
 
 function preload(asset: string): Promise<HTMLImageElement> {
   const currentCache = cache;
@@ -171,6 +178,7 @@ async function init() {
     }
     prefersReducedMotion = prefs.reduced_motion;
     scale = prefs.scale;
+    director.setDock(prefs.docked);
     updateMotion();
   });
   await watchPack((result) => {
@@ -180,7 +188,7 @@ async function init() {
     if (!pack) showStatus('Không có ảnh nhân vật');
     render();
   });
-  await listen<{ x: number }>('tauri://move', ({ payload }) => onWindowMove(payload.x));
+  await listen<{ x: number; y: number }>('tauri://move', ({ payload }) => onWindowMove(payload.x, payload.y));
   await listen<string>('u2ac://pose-menu', ({ payload }) => {
     const [x, y] = menuOrigin;
     menuOrigin = [0.5, 0.5];
@@ -219,6 +227,7 @@ let menuOrigin: [number, number] = [0.5, 0.5];
 document.addEventListener('pointerdown', (event) => {
   if (event.button === 0) {
     // A fresh press proves the previous drag released, but blocks its drop while held.
+    if (nativeDrag?.pause && !nativeDrag.drop) clearNativeDrag();
     press = [event.clientX, event.clientY];
     setDragging(false);
     dragged = false;
@@ -247,6 +256,7 @@ document.addEventListener('pointermove', (event) => {
 document.addEventListener('pointerup', (event) => {
   if (event.button !== 0) return;
   releasePress();
+  if (nativeDrag?.pause && !nativeDrag.drop) finishPausedDrag(nativeDrag);
   setDragging(false);
 });
 document.addEventListener('pointercancel', cancelPress);
@@ -268,9 +278,10 @@ function focusAvatar() {
 
 globalThis.addEventListener?.('focus', focusAvatar);
 document.addEventListener('keydown', (event) => {
-  if (!keyboardMode || !document.body.matches(':focus')) return;
+  if (!keyboardMode) return;
   const action = keyAction(event);
-  if (!action) return;
+  // A GTK popup may leave focus on the webview, but no longer on its body.
+  if (!action || (action.type !== 'release' && !document.body.matches(':focus'))) return;
   event.preventDefault();
   switch (action.type) {
     case 'pat': pat(0.5, 0.5); break;
@@ -329,7 +340,7 @@ function setDragging(on: boolean) {
     lastMove = undefined;
     clearTimeout(tiltIdle);
     setTilt(0);
-    if (nativeDrag) queueDrop(nativeDrag);
+    if (nativeDrag && !nativeDrag.drop) queueDrop(nativeDrag);
   }
   render();
 }
@@ -339,16 +350,32 @@ function checkReleaseAfterQuiet() {
   if (!drag) return;
   clearTimeout(dragTimer);
   const timer = setTimeout(() => {
-    const current = () => dragging && nativeDrag === drag && dragTimer === timer;
+    const current = () => nativeDrag === drag && dragTimer === timer;
     void drag.start.then(async () => {
       if (!current()) return;
       const held = await invoke<boolean>('drag_button_held').catch(() => false);
       if (!current()) return;
-      if (held) checkReleaseAfterQuiet();
-      else setDragging(false);
+      if (drag.pause) {
+        if (held) checkReleaseAfterQuiet();
+        else finishPausedDrag(drag);
+        return;
+      }
+      // A pause counts as a drop even before the WM releases its native grab.
+      if (held) drag.pause = { origin: drag.position };
+      setDragging(false);
     }).catch(() => {});
-  }, DRAG_QUIET_MS);
+  }, drag.pause ? PAUSE_RELEASE_POLL_MS : DRAG_QUIET_MS);
   dragTimer = timer;
+}
+
+function finishPausedDrag(drag: NativeDrag) {
+  const target = drag.pause?.target;
+  clearNativeDrag();
+  // Some WMs ignore programmatic moves during their interactive move grab.
+  // The peek was already chosen at the pause; retry geometry now if necessary.
+  if (target && !(drag.position?.[0] === target[0] && drag.position[1] === target[1])) {
+    void invoke('dock_on_drop').catch(() => {});
+  }
 }
 
 function queueDrop(drag: NativeDrag) {
@@ -361,7 +388,7 @@ function queueDrop(drag: NativeDrag) {
 
 function advanceDrop() {
   const drag = nativeDrag;
-  if (!drag || press) return; // The current press might still become a new native drag.
+  if (!drag || press || drag.pause?.snapping) return; // A new press can still become a native drag.
   if (drag.drop === 'ready-to-hop' && !reducedMotion && !document.hidden && !layers[active].hidden) {
     playBodyEffect('hop-soft');
     drag.drop = 'hopping';
@@ -369,8 +396,21 @@ function advanceDrop() {
     return;
   }
   if (drag.drop === 'ready-to-hop' || drag.drop === 'ready-to-dock') {
-    clearNativeDrag(); // Consume before invoking: a snap can itself emit move events.
-    void invoke('dock_on_drop').catch(() => {});
+    const pause = drag.pause;
+    if (!pause) {
+      clearNativeDrag(); // Consume before invoking: a snap can itself emit move events.
+      void invoke('dock_on_drop').catch(() => {});
+      return;
+    }
+    pause.snapping = true;
+    void invoke<Position | null>('dock_on_drop').catch(() => null).then((target) => {
+      if (nativeDrag !== drag || drag.pause !== pause) return;
+      drag.drop = undefined;
+      pause.snapping = false;
+      pause.target = target;
+      if (pause.moved) onWindowMove(...pause.moved);
+      if (drag.pause) checkReleaseAfterQuiet();
+    });
   }
 }
 
@@ -382,8 +422,22 @@ function finishHop(drag = nativeDrag) {
   advanceDrop();
 }
 
-function onWindowMove(x: number) {
-  if (!dragging) return;
+function onWindowMove(x: number, y: number) {
+  const drag = nativeDrag;
+  if (drag?.pause) {
+    if (drag.pause.snapping) { drag.pause.moved = [x, y]; return; }
+    const { target, origin } = drag.pause;
+    if (target?.[0] === x && target[1] === y) { drag.position = target; return; }
+    if (origin?.[0] === x && origin[1] === y) return;
+    if (drag.drop === 'hopping') clearBodyEffect();
+    drag.pause = undefined;
+    drag.drop = undefined;
+    drag.start = invoke('resume_drag');
+    void drag.start.catch(() => { if (nativeDrag === drag) { clearNativeDrag(); setDragging(false); } });
+    setDragging(true);
+  }
+  if (!dragging || !drag) return;
+  drag.position = [x, y];
   checkReleaseAfterQuiet();
   if (reducedMotion || document.hidden) return;
   const time = performance.now();

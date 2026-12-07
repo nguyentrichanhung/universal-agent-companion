@@ -47,3 +47,26 @@ it('cancel_prevents_pending_swap', () => {
   swap.request(next, vi.fn(), vi.fn()); swap.cancel(); vi.advanceTimersByTime(2000);
   expect(next).not.toHaveBeenCalled();
 });
+
+it('default timers work with WebKit receiver checks', () => {
+  const set = globalThis.setTimeout;
+  const clear = globalThis.clearTimeout;
+  vi.stubGlobal('setTimeout', function (this: unknown, ...args: Parameters<typeof setTimeout>) {
+    if (this && this !== globalThis) throw new TypeError('invalid Window receiver');
+    return set(...args);
+  });
+  vi.stubGlobal('clearTimeout', function (this: unknown, ...args: Parameters<typeof clearTimeout>) {
+    if (this && this !== globalThis) throw new TypeError('invalid Window receiver');
+    clear(...args);
+  });
+  try {
+    const swap = createSwapper(options);
+    const next = vi.fn();
+    swap.cancel();
+    swap.request(next, vi.fn(), vi.fn());
+    vi.advanceTimersByTime(90);
+    expect(next).toHaveBeenCalledOnce();
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
