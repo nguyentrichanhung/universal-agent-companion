@@ -59,3 +59,22 @@ Chủ dự án quyết định ngày 06/12/2026: đổi chỉ tiêu RAM sang **t
 - Tắt dmabuf: một cặp ảnh chụp Rose sau nhiều lần đổi pose, trên bản thử nghiệm B, bật và tắt dmabuf: không thấy bóng ma nặng hơn rõ rệt trong cặp ảnh đó (`observed`). Bản cuối chưa được so bằng ảnh theo cách này. Chủ dự án báo đổi pose trên Mac mượt, không chớp trống, trên gói thử `rc.4` có phần giữ hai ảnh (`reported`).
 - **Mac:** đo bằng `footprint` của macOS (cùng số "Memory" của Activity Monitor) cho tiến trình app và 4 tiến trình WebKit khởi động cùng giây với app (GPU, Networking, hai WebContent cho cửa sổ nhân vật và dòng tin): tổng 77 MB (app 26, WebContent 20 và 12, GPU 13, Networking 6). Đây là một lần chụp trên gói thử `0.2.0-rc.4` (chỉ có phần giữ hai ảnh), sau khi chủ dự án chạy Claude và Codex; chưa đo 3 lượt × 60 s.
 
+
+## Rose Nhóm 1 — so sánh lúc rảnh trên X11 (07/12/2026)
+
+So sánh `main` (`15287ee`) với Nhóm 1 (`ae73655`): bản release, một cửa sổ Rose cỡ Vừa, không gửi sự kiện, giảm chuyển động tắt, cửa sổ dòng tin ẩn. Cùng bộ ảnh Rose 512×512 (89 ảnh được dùng trên `main`, 92 ảnh trên Nhóm 1). Máy Linux như trên, màn hình thật `:0`, 1920×1080, 96 DPI, máy chủ không có pin trong `/sys/class/power_supply`; tải nền 1 phút khoảng 16–18 ở đầu/cuối các phép đo. Hai bản dùng HOME/XDG tạm và socket riêng, không làm lạnh cache hệ điều hành. Mỗi bản chờ 30 s sau khi cửa sổ hiện, rồi đo ba lượt 60 s; CPU dùng `perf.py tree` mỗi giây, PSS cộng `smaps_rollup` toàn cây mỗi 5 s.
+
+**Giới hạn của lượt đo này:** không được phép tắt U2AC 0.2.0 đang chạy của chủ dự án; tiến trình đó và cây WebKit của nó cũng ánh xạ thư viện WebKitGTK/JSC. Các trang chia sẻ có thể bị chia PSS sang cây khác. Vì vậy PSS chỉ là số quan sát song song, **không dùng để xác nhận trần +15 MB**. Phải đo lại theo phương pháp PSS ở trên trong phiên riêng do chủ dự án cho phép.
+
+Baseline vẽ Rose bình thường (`perf-main-start.png`); bản Nhóm 1 chỉ vẽ báo lỗi “Không tải được nhân vật” (`perf-g1-start.png`). Do hai bản không chạy cùng tải hiển thị, không dùng chênh lệch CPU hoặc PSS để kết luận đạt. Baseline nhận focus ngoài dự kiến khi hiện; đã trả focus về cửa sổ cũ khi phát hiện trong lượt một. Baseline vì thế cũng không có cùng điều kiện focus ở lượt một. Bản Nhóm 1 không chiếm focus khi hiện.
+
+| Bản | Lượt | PSS, MB thập phân: trung bình (min–max) | CPU, % một lõi: trung bình [khoảng] |
+|---|---:|---:|---:|
+| `main` (`15287ee`) | 1 | 122,06 (120,63–123,17) | 1,45 [1,35–1,55] |
+| `main` (`15287ee`) | 2 | 123,31 (122,31–124,52) | 3,01 [2,91–3,11] |
+| `main` (`15287ee`) | 3 | 122,73 (121,69–124,05) | 2,94 [2,84–3,04] |
+| Nhóm 1 (`ae73655`) | 1 | 112,59 (112,46–112,73) | 0,58 [0,48–0,68] |
+| Nhóm 1 (`ae73655`) | 2 | 112,31 (112,10–112,54) | 0,47 [0,37–0,57] |
+| Nhóm 1 (`ae73655`) | 3 | 112,10 (112,10–112,11) | 0,43 [0,33–0,53] |
+
+Trung bình ba lượt: `main` 122,70 MB và 2,47%; Nhóm 1 112,33 MB và 0,49%. Chênh lệch PSS quan sát −10,37 MB không phải kết quả đạt trần, và CPU thấp hơn không chứng minh không có hồi quy. Cây ở cả sáu lượt có tiến trình WebKitWebProcess, không có tiến trình con thoát giữa các mẫu CPU. Dữ liệu gốc: `/tmp/u2ac-live-g1/perf-{main,g1}-*` (ngoài Git).
