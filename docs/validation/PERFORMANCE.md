@@ -90,3 +90,15 @@ Trung bình ba lượt: `main` 122,70 MB và 2,47%; Nhóm 1 112,33 MB và 0,49%.
 | 3 | 149,47 (148,87–150,47) | 2,35 [2,25–2,45] |
 
 Không xác nhận trần +15 MB hoặc CPU idle không tăng. Cần phiên X11 dành riêng để lấy lại cả hai tập mẫu sạch sau cùng.
+
+### Vòng sửa 2: baseline sạch, dừng phép so sánh vì có thao tác ngoài kịch bản
+
+Bản release `main` (`15287ee`) được build lại trong thư mục tạm với duy nhất `focusable: false` để không lấy focus khi mở. Cả hai bản vẽ Rose cỡ Vừa ở `(900,390)` trên `:0`, dùng cấu hình riêng và không gửi sự kiện. Lượt đầu phải dừng phía Nhóm 1 do log có `DRAG result=ok` dù harness không gửi chuột. Thử lại với click-through bật ở **cả hai** bản trước 30 s chờ ổn định, cùng phương pháp 60 s như trên.
+
+| `main`, click-through bật | PSS, MB thập phân: trung bình (min–max) | CPU, % một lõi: trung bình [khoảng] |
+|---|---:|---:|
+| 1 | 142,94 (141,13–144,71) | 1,35 [1,25–1,45] |
+| 2 | 145,38 (144,37–146,21) | 1,31 [1,21–1,41] |
+| 3 | 146,92 (145,93–147,76) | 1,30 [1,20–1,40] |
+
+Các lượt baseline này không có thao tác app, và lần quét trước mỗi lượt chỉ thấy WebKitGTK/JSC ở cây thử. Ở bản Nhóm 1 đã xác nhận bật click-through, nhưng ngay trước lượt một log lại có `DRAG result=ok`, prefs ghi click-through tắt và cửa sổ đã bám dưới tại `(1600,760)`; harness không yêu cầu các thay đổi đó. Dừng thay vì dùng một lượt đo đã đổi tải. Bằng chứng: `/tmp/u2ac-live-g1/r2-ct-perf.log`, `perf-r2ct-*.{cpu,pss,maps}` và `evidence/r2/perf-interference-{prefs.json,geometry.log}`. **Trần +15 MB và CPU idle không tăng vẫn chưa được đánh giá**; cần phiên riêng không có thao tác để chạy đủ hai bản.

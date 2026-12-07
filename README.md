@@ -40,7 +40,7 @@ Script kiểm tra pack, cài vào thư mục dữ liệu user và chọn pack tr
 
 ### Tương tác với nhân vật
 
-**Trạng thái kiểm chứng Nhóm 1:** Bản thử X11 đã vẽ được Rose. Dịch cửa sổ sát mép khi vẫn giữ chuột trên GNOME X11 và nghiệm thu hiệu năng vẫn còn mở; xem [kết quả kiểm chứng](docs/validation/ROSE_BODY_EFFECTS.md).
+**Trạng thái kiểm chứng Nhóm 1:** Bản thử X11 đã vẽ được Rose và bám mép vùng làm việc khi đang giữ chuột. Mép vật lý bị thanh hệ thống chiếm và các bước nghiệm thu còn mở; xem [kết quả kiểm chứng](docs/validation/ROSE_BODY_EFFECTS.md).
 
 Pack có thể khai báo thêm `poses` và `interactions` trong manifest (tùy chọn). Manifest Rose mẫu dùng đủ **92/92 tư thế**. Bấm đầu, bụng hoặc đuôi để Rose phản ứng và tung hạt; bấm nhanh 3 lần để tung chùm hạt và xoay nhẹ. Kéo thì Rose nghiêng, thả thì Rose nảy. Chuột phải mở menu **Cho ăn**, **Chọc**, **Khen**.
 

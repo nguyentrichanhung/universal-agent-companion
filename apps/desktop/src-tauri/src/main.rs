@@ -1,4 +1,6 @@
 mod keyboard;
+#[cfg(target_os = "linux")]
+mod x11_drag;
 
 use serde::Serialize;
 use std::{
@@ -257,6 +259,8 @@ fn set_avatar_visibility(app: &AppHandle, window: &WebviewWindow, visible: bool)
     let result = if visible {
         window.show()
     } else {
+        #[cfg(target_os = "linux")]
+        x11_drag::cancel();
         let _ = keyboard::release(window);
         window.hide()
     };
@@ -604,9 +608,12 @@ fn dock_on_drop(
         &physical_others,
     );
     if let Some((_, x, y)) = target {
+        let target = PhysicalPosition::new(x, y);
         window
-            .set_position(PhysicalPosition::new(x, y))
+            .set_position(target)
             .map_err(|_| "Không di chuyển được cửa sổ")?;
+        #[cfg(target_os = "linux")]
+        x11_drag::rebase(&window, target);
     }
     let side = target.map(|(side, _, _)| side);
     let updated = {
@@ -641,9 +648,14 @@ fn resume_drag(window: WebviewWindow) -> Result<(), &'static str> {
 #[tauri::command]
 fn start_drag(window: WebviewWindow) -> Result<(), &'static str> {
     resume_drag(window.clone())?;
-    let result = window.start_dragging();
+    let native_move = || window.start_dragging().map_err(|_| "Không kéo được cửa sổ");
+    #[cfg(target_os = "linux")]
+    let result =
+        x11_drag::start(&window).and_then(|handled| if handled { Ok(()) } else { native_move() });
+    #[cfg(not(target_os = "linux"))]
+    let result = native_move();
     eprintln!("DRAG result={}", if result.is_ok() { "ok" } else { "err" });
-    result.map_err(|_| "Không kéo được cửa sổ")
+    result
 }
 
 // A stationary native drag looks the same as a release to the webview. Read only
@@ -742,6 +754,10 @@ fn set_click_through(app: &AppHandle, value: Option<bool>) {
         let shell = app.state::<Shell>();
         let next = value.unwrap_or_else(|| !shell.settings.lock().unwrap().prefs.click_through);
         if window.set_ignore_cursor_events(next).is_ok() {
+            #[cfg(target_os = "linux")]
+            if next {
+                x11_drag::cancel();
+            }
             let updated = {
                 let mut settings = shell.settings.lock().unwrap();
                 settings.prefs.click_through = next;
