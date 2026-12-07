@@ -2,7 +2,8 @@ import type { Dialogue, GrowthContext, GrowthSpeechKey, PackView, PresentationSt
 
 export interface SpeechPrefs { mode: SpeechMode; address: string | null }
 export type SpeechEvent =
-  | { type: 'click'; zone?: string; reaction?: Reaction }
+  | { type: 'click'; zone?: string; reaction?: Reaction; burst?: boolean }
+  | { type: 'growth.egg' | 'click.burst' }
   | { type: 'menu'; id: string }
   | { type: 'drag.start' | 'drag.drop' | 'dock.enter' };
 export interface SpeechLine { key: string; text: string; pose?: string; durationMs: number }
@@ -60,6 +61,7 @@ export class SpeechDirector {
   private pending?: Reservation;
   private growth?: GrowthContext;
   private growthRequest?: GrowthSpeechKey;
+  private dropIneligibleGrowth = false;
   private lastHungry = -Infinity;
   private offerId = 0;
   private readonly history = new Map<string, string[]>();
@@ -95,8 +97,13 @@ export class SpeechDirector {
     this.growth = context;
   }
 
-  requestGrowth(key: GrowthSpeechKey): void {
+  requestGrowth(key: GrowthSpeechKey, dropIneligible = false): void {
     this.growthRequest = key;
+    this.dropIneligibleGrowth = dropIneligible;
+  }
+
+  hasGrowthRequest(): boolean {
+    return this.growthRequest !== undefined;
   }
 
   clearGrowthRequest(): void {
@@ -130,12 +137,15 @@ export class SpeechDirector {
     const hour = localTime.getHours();
     const night = overnight(localTime, hour);
     this.observe(input, night);
-    const burst = event?.type === 'click' && this.observeClick(nowMs, event.reaction);
+    const burst = event?.type === 'click' && (event.burst ?? this.observeClick(nowMs, event.reaction));
     if (this.pending) return null;
 
     const careReady = prefs.mode !== 'silent' && nowMs - this.lastCare >= 15 * minute;
     const lateNight = night && careReady ? this.dated('care.late-night', `night:${night}`, true) : undefined;
     const choose = (...candidates: (Candidate | undefined)[]) => this.reserve(dialogue, prefs, !!night, candidates);
+    // A committed egg cue is a direct response, independent of the burst IPC reply.
+    if (event?.type === 'click.burst') return choose({ key: event.type });
+    if (event?.type === 'growth.egg') return this.growthRequest === event.type ? choose({ key: event.type }) : null;
     if (event?.type === 'click' || event?.type === 'menu') {
       if (night) return choose(lateNight, { key: 'idle.night' });
       if (event.type === 'menu') return choose({ key: `menu.${event.id}` });
@@ -273,16 +283,18 @@ export class SpeechDirector {
     for (const candidate of candidates) {
       if (!candidate) continue;
       const lines = dialogue.lines[candidate.key];
-      if (!lines) continue;
       const growth = this.growth;
-      const eligible = lines.filter(({ when }) => !when || (
+      const eligible = (lines ?? []).filter(({ when }) => !when || (
         (when.night === undefined || when.night === night) &&
         (when.mood === undefined || when.mood === growth?.mood) &&
         (when.bond_min === undefined || (growth !== undefined && growth.level >= when.bond_min)) &&
         (when.satiety_below === undefined || (growth !== undefined && growth.satiety < when.satiety_below))
       ))
         .map((line) => ({ line, normalized: line.text.normalize().trim().replace(/\s+/gu, ' ') }));
-      if (!eligible.length) continue;
+      if (!eligible.length) {
+        if (candidate.key === this.growthRequest && this.dropIneligibleGrowth) this.clearGrowthRequest();
+        continue;
+      }
       const history = this.history.get(candidate.key) ?? [];
       const fresh = new Set(eligible.map(({ normalized }) => normalized)).size > 10
         ? eligible.filter(({ normalized }) => !history.includes(normalized)) : [];

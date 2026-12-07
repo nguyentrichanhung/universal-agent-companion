@@ -57,6 +57,7 @@ export class PoseDirector {
 
   setSnapshot(snap: UiSnapshot, now: number): void {
     const previous = this.snap?.state;
+    if (this.snap?.source !== snap.source) this.clicks = [];
     this.snap = snap;
     if (snap.source !== 'live' || speechBlocked(snap)) {
       this.clearSpeechReaction();
@@ -106,6 +107,10 @@ export class PoseDirector {
     if (this.view && Object.hasOwn(this.view.poses, pose) && this.snap?.source === 'live' && !speechBlocked(this.snap)) {
       this.growthPose = { pose, until: now + REACTION_MS };
     }
+  }
+
+  clearGrowthReaction(): void {
+    this.growthPose = undefined;
   }
 
   setDock(side: DockSide | null): void {
