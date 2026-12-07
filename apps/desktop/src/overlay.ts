@@ -183,7 +183,7 @@ function syncVisibility() {
   const visible = visibleWindow();
   document.documentElement.classList.toggle('hidden-window', !visible);
   clearInterval(ticker);
-  ticker = visible ? setInterval(() => { speech.update(); render(); }, 1000) : undefined;
+  ticker = visible ? setInterval(() => { speech.tick(); render(); }, 1000) : undefined;
   speech.update();
   render();
 }
@@ -286,7 +286,8 @@ function createSpeechWiring() {
   let probing = false;
   let nextProbeAt = 0;
   let motionReady = false;
-  let motionSync: Promise<void> | undefined;
+  let desiredMotion: boolean | undefined;
+  let motionInFlight = false;
 
   function invalidate() {
     ++revision;
@@ -297,21 +298,32 @@ function createSpeechWiring() {
     active = false;
   }
 
-  function syncMotion() {
-    if (motionSync) return;
+  function watchMotion() {
+    if (desiredMotion !== undefined) return;
     const media = globalThis.matchMedia?.('(prefers-reduced-motion: reduce)');
     const apply = (on: boolean) => {
-      const send = () => invoke<void>('set_bubble_system_motion', { on }).catch(() => {});
-      const sent = motionSync = motionSync ? motionSync.then(send) : send();
+      desiredMotion = on;
       motionReady = false;
-      void sent.then(() => {
-        if (motionSync !== sent) return;
-        motionReady = true;
-        update();
-      });
+      syncMotion();
     };
     apply(media?.matches ?? false);
     media?.addEventListener('change', ({ matches }) => apply(matches));
+  }
+
+  function syncMotion() {
+    if (desiredMotion === undefined || motionReady || motionInFlight || !pack?.dialogue) return;
+    const on = desiredMotion;
+    motionInFlight = true;
+    void invoke<void>('set_bubble_system_motion', { on }).then(() => true, () => false).then((synced) => {
+      motionInFlight = false;
+      if (desiredMotion !== on) {
+        syncMotion();
+      } else if (synced) {
+        motionReady = true;
+        update();
+      }
+      // Retry a failed sync on the existing visible tick, not in an IPC loop.
+    });
   }
 
   function probe(nowMs: number) {
@@ -360,11 +372,15 @@ function createSpeechWiring() {
 
   return {
     update,
+    tick() {
+      syncMotion();
+      update();
+    },
     revision: () => revision,
     setView() {
       invalidate();
       selector.setView(pack);
-      if (pack?.dialogue) syncMotion();
+      if (pack?.dialogue) watchMotion();
       update();
     },
     setPrefs(next: SpeechPrefs) {

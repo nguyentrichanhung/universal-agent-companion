@@ -748,3 +748,37 @@ it('does not replay a drop from before a speech preference change if native star
   expect(overlay.calls('dock_on_drop')).toHaveLength(1);
   expect(overlay.calls('show_bubble')).toHaveLength(0);
 });
+
+it.each(['startup', 'media change'])('blocks speech after failed motion sync until a tick retry succeeds (%s)', async (phase) => {
+  const startup = phase === 'startup';
+  const failOn = startup ? 1 : 2;
+  const retry = deferred<void>();
+  let sends = 0;
+  const overlay = await setupSpeech({ ipc(cmd) {
+    if (cmd === 'set_bubble_system_motion') {
+      if (++sends === failOn) throw new Error('motion IPC unavailable');
+      if (sends > failOn) return retry.promise;
+    }
+    if (cmd === 'show_bubble') return true;
+    return null;
+  } });
+  if (!startup) {
+    expect(overlay.calls('show_bubble')).toEqual([['show_bubble', greeting]]);
+    overlay.media.addEventListener.mock.calls[0]?.[1]({ matches: false });
+    await advance();
+    overlay.tap();
+    await advance();
+  }
+  const previousShows = startup ? 0 : 1;
+  expect(overlay.calls('show_bubble')).toHaveLength(previousShows);
+  await advance(999);
+  expect(sends).toBe(failOn);
+  await advance(1);
+  expect(sends).toBe(failOn + 1);
+  expect(overlay.calls('set_bubble_system_motion').at(-1)).toEqual(['set_bubble_system_motion', { on: startup }]);
+  expect(overlay.calls('show_bubble')).toHaveLength(previousShows);
+  retry.resolve();
+  await advance();
+  expect(overlay.calls('show_bubble')).toHaveLength(previousShows + 1);
+  expect(overlay.calls('show_bubble').at(-1)?.[1]?.text).toBe(startup ? 'Em đây, chị!' : 'Chào chị!');
+});
