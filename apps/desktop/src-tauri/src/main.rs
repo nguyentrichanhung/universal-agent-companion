@@ -1,3 +1,7 @@
+mod keyboard;
+#[cfg(target_os = "linux")]
+mod x11_drag;
+
 use serde::Serialize;
 use std::{
     collections::HashMap,
@@ -20,6 +24,7 @@ use tauri_plugin_dialog::{DialogExt, FilePath};
 use u2ac_character_pack::{recover, PackEntry, PackView, ValidPack, BUNDLED_ID};
 use u2ac_companion_core::{NoticeList, Source, UiSnapshot};
 use u2ac_desktop::{
+    body::{dock_target_on_monitors, on_drag_start, resized_position, DockSide, Rect},
     ingress::{self, ControlMsg, EventInbox},
     notice::{self, NOTICE_WINDOW},
     packs::{self, PackSnapshots, ASSET_ERROR},
@@ -48,7 +53,11 @@ struct Shell {
     status: MenuItem<tauri::Wry>,
     settings: Mutex<Settings>,
     motion: CheckMenuItem<tauri::Wry>,
+    sizes: Vec<CheckMenuItem<tauri::Wry>>,
+    keyboard: keyboard::KeyboardTray,
     clicks: AtomicU64,
+    #[cfg(target_os = "linux")]
+    resize_position: Mutex<Option<(tauri::PhysicalSize<u32>, PhysicalPosition<i32>)>>,
 }
 
 // One or two live values at a time; boxing the view would only add indirection.
@@ -73,6 +82,18 @@ impl PackOutput {
         match self {
             Self::Loaded { view, .. } => &view.warnings,
             Self::Missing { warnings } => warnings,
+        }
+    }
+
+    fn supports_dock(&self, side: DockSide) -> bool {
+        let Self::Loaded { view, .. } = self else {
+            return false;
+        };
+        let dock = &view.interactions.dock;
+        match side {
+            DockSide::Left => dock.left.is_some(),
+            DockSide::Right => dock.right.is_some(),
+            DockSide::Bottom => dock.bottom.is_some(),
         }
     }
 
@@ -248,6 +269,9 @@ fn set_avatar_visibility(app: &AppHandle, window: &WebviewWindow, visible: bool)
     let result = if visible {
         window.show()
     } else {
+        #[cfg(target_os = "linux")]
+        x11_drag::cancel();
+        let _ = keyboard::release(window);
         window.hide()
     };
     if result.is_ok() {
@@ -301,6 +325,267 @@ fn play_demo(window: WebviewWindow, shell: tauri::State<'_, Shell>) -> Result<()
     Ok(())
 }
 
+const SIZES: [(f64, &str, &str); 4] = [
+    (0.5, "scale:0.5", "Mini"),
+    (0.75, "scale:0.75", "Nhỏ"),
+    (1.0, "scale:1", "Vừa"),
+    (1.5, "scale:1.5", "Lớn"),
+];
+
+fn size_index(scale: f64) -> usize {
+    SIZES
+        .iter()
+        .enumerate()
+        .min_by(|(_, a), (_, b)| (a.0 - scale).abs().total_cmp(&(b.0 - scale).abs()))
+        .map(|(index, _)| index)
+        .unwrap_or(2)
+}
+
+fn size_fits_work_area(width: u32, height: u32, work_width: u32, work_height: u32) -> bool {
+    width <= work_width && height <= work_height
+}
+
+fn startup_geometry(
+    prefs: &mut Prefs,
+    work: Rect,
+    scale_factor: f64,
+    outer_edge: impl FnOnce(Rect, DockSide) -> bool,
+) -> (LogicalSize<f64>, PhysicalPosition<i32>) {
+    let logical = |scale| LogicalSize::new(320.0 * scale, 320.0 * scale);
+    let fits = |size: tauri::PhysicalSize<u32>| {
+        size_fits_work_area(size.width, size.height, work.w, work.h)
+    };
+    let mut size = logical(prefs.scale);
+    let physical = size.to_physical::<u32>(scale_factor);
+    let saved = prefs.x.zip(prefs.y);
+    prefs.docked = prefs.docked.filter(|&side| {
+        saved.is_some_and(|(x, y)| {
+            let win = Rect {
+                x,
+                y,
+                w: physical.width,
+                h: physical.height,
+            };
+            work.contains(win) && outer_edge(win, side)
+        })
+    });
+    if !fits(physical) {
+        // Startup recovery only: live size changes still reject oversized presets.
+        prefs.scale = SIZES
+            .iter()
+            .rev()
+            .map(|&(scale, _, _)| scale)
+            .find(|&scale| fits(logical(scale).to_physical::<u32>(scale_factor)))
+            .unwrap_or(SIZES[0].0);
+        size = logical(prefs.scale);
+        if !fits(size.to_physical::<u32>(scale_factor)) {
+            // Even Mini cannot fit. Keep the Mini preference but fit this work area.
+            let side = (f64::from(work.w.min(work.h)) / scale_factor)
+                .floor()
+                .max(1.0);
+            size = LogicalSize::new(side, side);
+        }
+    }
+    let physical = size.to_physical::<u32>(scale_factor);
+    let (x, y) = saved.unwrap_or_else(|| {
+        let x = work
+            .x
+            .saturating_add((work.w.saturating_sub(physical.width) / 2) as i32);
+        let y = work
+            .y
+            .saturating_add((work.h.saturating_sub(physical.height) / 2) as i32);
+        (x, y)
+    });
+    let win = Rect {
+        x,
+        y,
+        w: physical.width,
+        h: physical.height,
+    };
+    let (x, y) = resized_position(win, win.w, win.h, work, None);
+    if saved.is_some() {
+        (prefs.x, prefs.y) = (Some(x), Some(y));
+    }
+    (size, PhysicalPosition::new(x, y))
+}
+
+fn clear_unsupported_dock(prefs: &mut Prefs, pack: &PackOutput) -> bool {
+    prefs
+        .docked
+        .take_if(|side| !pack.supports_dock(*side))
+        .is_some()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ResizeOutcome {
+    Unchanged,
+    RestoreFailed,
+    Resized,
+    Positioned,
+}
+
+fn safe_resize_position(old: Rect, target: (i32, i32), work: Rect) -> (i32, i32) {
+    resized_position(
+        Rect {
+            x: target.0,
+            y: target.1,
+            ..old
+        },
+        old.w,
+        old.h,
+        work,
+        None,
+    )
+}
+
+fn resize_safely<E>(
+    prepare: impl FnOnce() -> Result<(), E>,
+    resize: impl FnOnce() -> Result<(), E>,
+    finish: impl FnOnce() -> Result<(), E>,
+    restore: impl FnOnce() -> Result<(), E>,
+) -> ResizeOutcome {
+    if prepare().is_err() {
+        return ResizeOutcome::Unchanged;
+    }
+    if resize().is_err() {
+        return if restore().is_ok() {
+            ResizeOutcome::Unchanged
+        } else {
+            ResizeOutcome::RestoreFailed
+        };
+    }
+    if finish().is_ok() {
+        ResizeOutcome::Positioned
+    } else {
+        ResizeOutcome::Resized
+    }
+}
+
+fn update_resize_prefs(
+    prefs: &mut Prefs,
+    scale: f64,
+    outcome: ResizeOutcome,
+    moved: bool,
+    missed_target: bool,
+) -> bool {
+    let old = prefs.clone();
+    if matches!(outcome, ResizeOutcome::Resized | ResizeOutcome::Positioned) {
+        prefs.scale = scale;
+    }
+    if (outcome == ResizeOutcome::RestoreFailed && moved)
+        || (outcome == ResizeOutcome::Resized && missed_target)
+    {
+        prefs.docked = None;
+    }
+    *prefs != old
+}
+
+fn resize_avatar(window: &WebviewWindow, size: LogicalSize<f64>) -> tauri::Result<()> {
+    #[cfg(target_os = "linux")]
+    {
+        use gtk::prelude::{BinExt, GtkWindowExt, WidgetExt};
+        let native = window.gtk_window()?;
+        let (w, h) = (size.width.round() as i32, size.height.round() as i32);
+        // GTK's initial default size remains the minimum on a non-resizable window.
+        // GTK substitutes 200 px when a child has no minimum requisition.
+        if let Some(child) = native.child() {
+            child.set_size_request(1, 1);
+        }
+        native.set_default_size(w, h);
+        native.resize(w, h);
+        Ok(())
+    }
+    #[cfg(not(target_os = "linux"))]
+    window.set_size(size)
+}
+
+fn apply_scale(app: &AppHandle, scale: f64) {
+    let shell = app.state::<Shell>();
+    let scale = scale.clamp(0.5, 2.0);
+    let result = (|| -> tauri::Result<()> {
+        let window = app
+            .get_webview_window("main")
+            .ok_or_else(|| tauri::Error::WindowNotFound)?;
+        let old_pos = window.outer_position()?;
+        let old_size = window.outer_size()?;
+        let monitor = window
+            .current_monitor()?
+            .ok_or_else(|| tauri::Error::WindowNotFound)?;
+        let area = monitor.work_area();
+        let logical = LogicalSize::new(320.0 * scale, 320.0 * scale);
+        let physical = logical.to_physical::<u32>(monitor.scale_factor());
+        if !size_fits_work_area(
+            physical.width,
+            physical.height,
+            area.size.width,
+            area.size.height,
+        ) {
+            eprintln!("Kích cỡ không vừa vùng làm việc");
+            return Ok(());
+        }
+        let docked = shell.settings.lock().unwrap().prefs.docked;
+        let old = Rect {
+            x: old_pos.x,
+            y: old_pos.y,
+            w: old_size.width,
+            h: old_size.height,
+        };
+        let work = Rect {
+            x: area.position.x,
+            y: area.position.y,
+            w: area.size.width,
+            h: area.size.height,
+        };
+        let target = resized_position(old, physical.width, physical.height, work, docked);
+        let safe = safe_resize_position(old, target, work);
+        #[cfg(target_os = "linux")]
+        {
+            // GTK configure is asynchronous. A move issued while shrinking can be
+            // clamped by the WM against the old size, notably at the right/bottom.
+            *shell.resize_position.lock().unwrap() = (old_size != physical)
+                .then_some((physical, PhysicalPosition::new(target.0, target.1)));
+        }
+        let outcome = resize_safely(
+            || window.set_position(PhysicalPosition::new(safe.0, safe.1)),
+            || resize_avatar(&window, logical),
+            || window.set_position(PhysicalPosition::new(target.0, target.1)),
+            || window.set_position(old_pos),
+        );
+        if outcome != ResizeOutcome::Positioned {
+            #[cfg(target_os = "linux")]
+            shell.resize_position.lock().unwrap().take();
+            eprintln!("Không đổi được vị trí hoặc kích cỡ cửa sổ");
+        }
+        let updated = {
+            let mut settings = shell.settings.lock().unwrap();
+            if update_resize_prefs(
+                &mut settings.prefs,
+                scale,
+                outcome,
+                safe != (old.x, old.y),
+                safe != target,
+            ) {
+                settings.changed();
+                Some(settings.prefs.clone())
+            } else {
+                None
+            }
+        };
+        if let Some(updated) = updated {
+            let _ = app.emit(PREFS_EVENT, updated);
+        }
+        sync_notices(app);
+        Ok(())
+    })();
+    if result.is_err() {
+        eprintln!("Không đổi được kích cỡ cửa sổ");
+    }
+    let selected = size_index(shell.settings.lock().unwrap().prefs.scale);
+    for (index, item) in shell.sizes.iter().enumerate() {
+        let _ = item.set_checked(index == selected);
+    }
+}
+
 fn change_motion(app: &AppHandle, on: bool) {
     let shell = app.state::<Shell>();
     let updated = {
@@ -320,12 +605,175 @@ fn set_reduced_motion(window: WebviewWindow, on: bool) -> Result<(), &'static st
     Ok(())
 }
 
+fn window_rect(window: &WebviewWindow) -> tauri::Result<Rect> {
+    let position = window.outer_position()?;
+    let size = window.outer_size()?;
+    Ok(Rect {
+        x: position.x,
+        y: position.y,
+        w: size.width,
+        h: size.height,
+    })
+}
+
+fn work_rect(monitor: &tauri::Monitor) -> Rect {
+    let area = monitor.work_area();
+    Rect {
+        x: area.position.x,
+        y: area.position.y,
+        w: area.size.width,
+        h: area.size.height,
+    }
+}
+
+fn monitor_rect(monitor: &tauri::Monitor) -> Rect {
+    Rect {
+        x: monitor.position().x,
+        y: monitor.position().y,
+        w: monitor.size().width,
+        h: monitor.size().height,
+    }
+}
+
+fn monitor_dock_target(
+    win: Rect,
+    monitor: &tauri::Monitor,
+    monitors: &[tauri::Monitor],
+    available: &[DockSide],
+    threshold: i32,
+) -> Option<(DockSide, i32, i32)> {
+    let (others, physical_others): (Vec<_>, Vec<_>) = monitors
+        .iter()
+        .filter(|other| other.position() != monitor.position() || other.size() != monitor.size())
+        .map(|other| (work_rect(other), monitor_rect(other)))
+        .unzip();
+    dock_target_on_monitors(
+        win,
+        work_rect(monitor),
+        &others,
+        available,
+        threshold,
+        monitor_rect(monitor),
+        &physical_others,
+    )
+}
+
+#[tauri::command]
+fn dock_on_drop(
+    window: WebviewWindow,
+    shell: tauri::State<'_, Shell>,
+) -> Result<Option<(i32, i32)>, &'static str> {
+    require_window(&window, "main")?;
+    let monitor = window
+        .current_monitor()
+        .map_err(|_| "Không tìm được màn hình")?
+        .ok_or("Không tìm được màn hình")?;
+    let monitors = window
+        .available_monitors()
+        .map_err(|_| "Không tìm được màn hình")?;
+    let available: Vec<_> = {
+        let pack = shell.pack.lock().unwrap();
+        [DockSide::Left, DockSide::Right, DockSide::Bottom]
+            .into_iter()
+            .filter(|&side| pack.supports_dock(side))
+            .collect()
+    };
+    let win = window_rect(&window).map_err(|_| "Không tìm được cửa sổ")?;
+    let target = monitor_dock_target(
+        win,
+        &monitor,
+        &monitors,
+        &available,
+        (24.0 * monitor.scale_factor()).round() as i32,
+    );
+    if let Some((_, x, y)) = target {
+        let target = PhysicalPosition::new(x, y);
+        window
+            .set_position(target)
+            .map_err(|_| "Không di chuyển được cửa sổ")?;
+        #[cfg(target_os = "linux")]
+        x11_drag::rebase(&window, target);
+    }
+    let side = target.map(|(side, _, _)| side);
+    let updated = {
+        let mut settings = shell.settings.lock().unwrap();
+        settings.prefs.docked = side;
+        settings.changed();
+        settings.prefs.clone()
+    };
+    let _ = window.app_handle().emit(PREFS_EVENT, updated);
+    Ok(target.map(|(_, x, y)| (x, y)))
+}
+
+#[tauri::command]
+fn resume_drag(window: WebviewWindow) -> Result<(), &'static str> {
+    require_window(&window, "main")?;
+    let shell = window.state::<Shell>();
+    let updated = {
+        let mut settings = shell.settings.lock().unwrap();
+        if on_drag_start(&mut settings.prefs) {
+            settings.changed();
+            Some(settings.prefs.clone())
+        } else {
+            None
+        }
+    };
+    if let Some(updated) = updated {
+        let _ = window.app_handle().emit(PREFS_EVENT, updated);
+    }
+    Ok(())
+}
+
 #[tauri::command]
 fn start_drag(window: WebviewWindow) -> Result<(), &'static str> {
-    require_window(&window, "main")?;
-    let result = window.start_dragging();
+    resume_drag(window.clone())?;
+    let native_move = || window.start_dragging().map_err(|_| "Không kéo được cửa sổ");
+    #[cfg(target_os = "linux")]
+    let result =
+        x11_drag::start(&window).and_then(|handled| if handled { Ok(()) } else { native_move() });
+    #[cfg(not(target_os = "linux"))]
+    let result = native_move();
     eprintln!("DRAG result={}", if result.is_ok() { "ok" } else { "err" });
-    result.map_err(|_| "Không kéo được cửa sổ")
+    result
+}
+
+// A stationary native drag looks the same as a release to the webview. Read only
+// the primary button, and only when checking the end of an active drag.
+#[tauri::command]
+fn drag_button_held(window: WebviewWindow) -> Result<bool, &'static str> {
+    require_window(&window, "main")?;
+    Ok(primary_button_held())
+}
+
+#[cfg(target_os = "linux")]
+fn primary_button_held() -> bool {
+    use gtk::gdk::{prelude::SeatExt, Display, ModifierType};
+    let Some(display) = Display::default() else {
+        return false;
+    };
+    let Some(pointer) = display.default_seat().and_then(|seat| seat.pointer()) else {
+        return false;
+    };
+    display.default_screen().root_window().is_some_and(|root| {
+        root.device_position(&pointer)
+            .3
+            .contains(ModifierType::BUTTON1_MASK)
+    })
+}
+
+#[cfg(target_os = "macos")]
+fn primary_button_held() -> bool {
+    #[link(name = "CoreGraphics", kind = "framework")]
+    extern "C" {
+        fn CGEventSourceButtonState(state_id: i32, button: u32) -> bool;
+    }
+    // SAFETY: Both arguments are valid CoreGraphics enum values; no pointers are involved.
+    unsafe { CGEventSourceButtonState(0, 0) } // CombinedSessionState, Left
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn primary_button_held() -> bool {
+    false
 }
 
 const POSE_MENU_PREFIX: &str = "pose-menu:";
@@ -385,6 +833,10 @@ fn set_click_through(app: &AppHandle, value: Option<bool>) {
         let shell = app.state::<Shell>();
         let next = value.unwrap_or_else(|| !shell.settings.lock().unwrap().prefs.click_through);
         if window.set_ignore_cursor_events(next).is_ok() {
+            #[cfg(target_os = "linux")]
+            if next {
+                x11_drag::cancel();
+            }
             let updated = {
                 let mut settings = shell.settings.lock().unwrap();
                 settings.prefs.click_through = next;
@@ -702,13 +1154,25 @@ fn finish_pack_action(
     let shell = app.state::<Shell>();
     let tray = &shell.character_tray;
     let notice = packs::publish_switch(imported, result, |view| {
-        shell.settings.lock().unwrap().prefs.active_pack =
-            (view.id != BUNDLED_ID).then(|| view.id.clone());
+        let active_pack = (view.id != BUNDLED_ID).then(|| view.id.clone());
         let output = PackOutput::Loaded {
             view,
             selectable: true,
         };
+        let updated = {
+            let mut settings = shell.settings.lock().unwrap();
+            settings.prefs.active_pack = active_pack;
+            if clear_unsupported_dock(&mut settings.prefs, &output) {
+                settings.changed();
+                Some(settings.prefs.clone())
+            } else {
+                None
+            }
+        };
         *shell.pack.lock().unwrap() = output.clone();
+        if let Some(prefs) = updated {
+            let _ = app.emit(PREFS_EVENT, prefs);
+        }
         let _ = app.emit(PACK_EVENT, output);
     });
     *tray.notice.lock().unwrap() = Some(notice);
@@ -781,11 +1245,10 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
         .app_config_dir()
         .ok()
         .map(|path| path.join("prefs.json"));
-    let (settings, mut warnings) = Settings::load(path);
+    let (mut settings, mut warnings) = Settings::load(path);
     if let Some(warning) = recovery_warning {
         warnings.push(warning.into());
     }
-    let prefs = &settings.prefs;
     let bundled = app
         .path()
         .resource_dir()
@@ -794,23 +1257,55 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
     let main = app
         .get_webview_window("main")
         .ok_or_else(|| io::Error::other("Không có cửa sổ nhân vật"))?;
-    main.set_size(LogicalSize::new(320.0 * prefs.scale, 320.0 * prefs.scale))?;
-    match (prefs.x, prefs.y) {
-        (Some(x), Some(y)) => main.set_position(PhysicalPosition::new(x, y))?,
-        _ => main.center()?,
-    }
-    notice::create_notice_window(&main)?;
     let pack_snapshots = data_dir
         .as_deref()
         .and_then(|dir| PackSnapshots::new(dir).ok());
     let pack = load_pack(
         &main,
-        prefs,
+        &settings.prefs,
         data_dir.as_deref(),
         &bundled,
         pack_snapshots.as_ref(),
         warnings,
     );
+    let old_prefs = settings.prefs.clone();
+    clear_unsupported_dock(&mut settings.prefs, &pack);
+    let monitors = main.available_monitors()?;
+    // Saved positions are physical pixels, as are Tauri's monitor rectangles.
+    let saved_monitor = settings.prefs.x.zip(settings.prefs.y).and_then(|(x, y)| {
+        monitors
+            .iter()
+            .find(|m| monitor_rect(m).contains(Rect { x, y, w: 1, h: 1 }))
+    });
+    let monitor = match saved_monitor {
+        Some(monitor) => Some(monitor.clone()),
+        None => main
+            .primary_monitor()?
+            .or_else(|| monitors.first().cloned()),
+    };
+    if let Some(monitor) = monitor {
+        let (size, position) = startup_geometry(
+            &mut settings.prefs,
+            work_rect(&monitor),
+            monitor.scale_factor(),
+            |win, side| {
+                saved_monitor.is_some()
+                    && monitor_dock_target(win, &monitor, &monitors, &[side], 2).is_some()
+            },
+        );
+        resize_avatar(&main, size)?;
+        main.set_position(position)?;
+    } else {
+        settings.prefs.docked = None;
+        let side = 320.0 * settings.prefs.scale;
+        resize_avatar(&main, LogicalSize::new(side, side))?;
+        main.center()?;
+    }
+    if settings.prefs != old_prefs {
+        settings.changed();
+    }
+    let prefs = &settings.prefs;
+    notice::create_notice_window(&main)?;
     let mut runtime = Runtime::new(0);
     let initial = runtime.tick(0).expect("first snapshot");
     log_snapshot(&initial);
@@ -826,6 +1321,26 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
         prefs.reduced_motion,
         None::<&str>,
     )?;
+    let keyboard_on = prefs.keyboard_mode;
+    let keyboard = keyboard::KeyboardTray::new(app.handle(), keyboard_on)?;
+    let size_menu = Submenu::new(app, "Kích cỡ", true)?;
+    let sizes = SIZES
+        .iter()
+        .enumerate()
+        .map(|(index, (_, id, label))| {
+            CheckMenuItem::with_id(
+                app,
+                *id,
+                *label,
+                true,
+                index == size_index(prefs.scale),
+                None::<&str>,
+            )
+        })
+        .collect::<tauri::Result<Vec<_>>>()?;
+    for item in &sizes {
+        size_menu.append(item)?;
+    }
     let status = MenuItem::with_id(app, "status", "Đang mở cổng sự kiện", false, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Thoát", true, None::<&str>)?;
     let character_tray = CharacterTray {
@@ -851,6 +1366,9 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
             &visibility,
             &preview,
             &motion,
+            &keyboard.mode,
+            &keyboard.focus,
+            &size_menu,
             &character_tray.menu,
             &status,
             &quit,
@@ -865,8 +1383,15 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
         status,
         settings: Mutex::new(settings),
         motion,
+        sizes,
+        keyboard,
         clicks: AtomicU64::new(0),
+        #[cfg(target_os = "linux")]
+        resize_position: Mutex::new(None),
     });
+    app.state::<Shell>()
+        .keyboard
+        .apply(app.handle(), keyboard_on);
     let icon = app
         .default_window_icon()
         .ok_or_else(|| io::Error::other("Không có biểu tượng khay"))?;
@@ -876,6 +1401,8 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
         .show_menu_on_left_click(true)
         .on_menu_event(|app, event| match event.id().as_ref() {
             "click" => set_click_through(app, None),
+            keyboard::MODE_ITEM => keyboard::toggle(app),
+            keyboard::FOCUS_ITEM => keyboard::focus_avatar(app),
             "visibility" => {
                 if let Some(window) = app.get_webview_window("main") {
                     if let Ok(visible) = window.is_visible() {
@@ -898,6 +1425,11 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
                     .reduced_motion;
                 change_motion(app, next);
             }
+            id if SIZES.iter().any(|(_, row, _)| *row == id) => {
+                if let Some((scale, _, _)) = SIZES.iter().find(|(_, row, _)| *row == id) {
+                    apply_scale(app, *scale);
+                }
+            }
             "quit" => {
                 app.state::<Shell>()
                     .settings
@@ -911,9 +1443,6 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
         })
         .build(app)?;
 
-    // `focus: false` only prevents initial focus; the X11 overlay needs no keyboard focus.
-    #[cfg(target_os = "linux")]
-    main.set_focusable(false)?;
     // Map only after GTK has applied the frameless window configuration.
     main.show()?;
     let (status_tx, statuses) = mpsc::channel();
@@ -989,6 +1518,7 @@ fn main() -> tauri::Result<()> {
     }
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
             get_snapshot,
             get_notices,
@@ -998,6 +1528,11 @@ fn main() -> tauri::Result<()> {
             play_demo,
             set_reduced_motion,
             start_drag,
+            resume_drag,
+            drag_button_held,
+            dock_on_drop,
+            keyboard::nudge_window,
+            keyboard::release_focus,
             report_click,
             show_pose_menu
         ])
@@ -1007,6 +1542,7 @@ fn main() -> tauri::Result<()> {
         .on_window_event(|window, event| {
             if window.label() == "main" {
                 match event {
+                    WindowEvent::Focused(focused) => keyboard::on_focus(window, *focused),
                     WindowEvent::Moved(position) => {
                         if let Some(shell) = window.try_state::<Shell>() {
                             let mut settings = shell.settings.lock().unwrap();
@@ -1018,7 +1554,22 @@ fn main() -> tauri::Result<()> {
                         }
                         sync_notices(window.app_handle());
                     }
-                    WindowEvent::ScaleFactorChanged { .. } | WindowEvent::Resized(_) => {
+                    #[cfg(target_os = "linux")]
+                    WindowEvent::Resized(size) => {
+                        if let Some(shell) = window.try_state::<Shell>() {
+                            let mut pending = shell.resize_position.lock().unwrap();
+                            if let Some((_, position)) =
+                                pending.take_if(|(expected, _)| *expected == *size)
+                            {
+                                drop(pending);
+                                let _ = window.set_position(position);
+                            }
+                        }
+                        sync_notices(window.app_handle());
+                    }
+                    #[cfg(not(target_os = "linux"))]
+                    WindowEvent::Resized(_) => sync_notices(window.app_handle()),
+                    WindowEvent::ScaleFactorChanged { .. } => {
                         sync_notices(window.app_handle());
                     }
                     WindowEvent::CloseRequested { api, .. } => {
@@ -1052,6 +1603,259 @@ mod common;
 mod tests {
     use super::{common::TestDir, Settings};
     use std::fs;
+
+    #[test]
+    fn startup_revalidates_saved_dock_and_recovers_visible_geometry() {
+        use super::{startup_geometry, DockSide, Prefs, Rect};
+        use tauri::PhysicalPosition;
+
+        let work = Rect {
+            x: 0,
+            y: 27,
+            w: 1000,
+            h: 773,
+        };
+        let mut prefs = Prefs {
+            x: Some(680),
+            y: Some(400),
+            docked: Some(DockSide::Right),
+            ..Prefs::default()
+        };
+        let (_, pos) = startup_geometry(&mut prefs, work, 1.0, |_, _| true);
+        assert_eq!(prefs.docked, Some(DockSide::Right));
+        assert_eq!(pos, PhysicalPosition::new(680, 400));
+
+        startup_geometry(&mut prefs, work, 1.0, |win, side| {
+            let monitor = Rect {
+                x: 0,
+                y: 0,
+                w: 1000,
+                h: 800,
+            };
+            let neighbour = Rect { x: 1000, ..monitor };
+            let neighbour_work = Rect {
+                x: 1020,
+                w: 980,
+                ..work
+            };
+            super::dock_target_on_monitors(
+                win,
+                work,
+                &[neighbour_work],
+                &[side],
+                2,
+                monitor,
+                &[neighbour],
+            )
+            .is_some()
+        });
+        assert_eq!(prefs.docked, None, "new shared seam");
+
+        prefs.y = Some(650);
+        prefs.docked = Some(DockSide::Right);
+        let (_, pos) = startup_geometry(&mut prefs, work, 1.0, |_, _| true);
+        assert_eq!(prefs.docked, None, "rectangle extends below work area");
+        assert_eq!(pos, PhysicalPosition::new(680, 480));
+
+        let smaller = Rect {
+            w: 800,
+            h: 400,
+            ..work
+        };
+        prefs.scale = 1.5;
+        prefs.x = Some(0);
+        prefs.docked = Some(DockSide::Left);
+        let (size, pos) = startup_geometry(&mut prefs, smaller, 1.0, |_, _| true);
+        assert_eq!(prefs.docked, None);
+        assert_eq!(prefs.scale, 1.0);
+        assert_eq!(size.width, 320.0);
+        assert_eq!(pos, PhysicalPosition::new(0, 107));
+
+        let tiny = Rect {
+            w: 90,
+            h: 80,
+            ..work
+        };
+        let (size, pos) = startup_geometry(&mut prefs, tiny, 1.0, |_, _| true);
+        assert_eq!(prefs.scale, 0.5);
+        assert_eq!(size, tauri::LogicalSize::new(80.0, 80.0));
+        assert_eq!(pos, PhysicalPosition::new(0, 27));
+    }
+
+    #[test]
+    fn switching_to_non_docking_pack_restores_bottom_centre_resize_anchor() {
+        use super::{clear_unsupported_dock, resized_position, DockSide, PackOutput, Prefs, Rect};
+
+        let mut prefs = Prefs {
+            docked: Some(DockSide::Right),
+            ..Prefs::default()
+        };
+        let path =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../characters/test-pack");
+        let pack = super::packs::revalidate(&path).unwrap();
+        let bundled = PackOutput::Loaded {
+            view: super::packs::pack_view(&pack, |_| String::new()),
+            selectable: true,
+        };
+        let work = Rect {
+            x: 0,
+            y: 0,
+            w: 1000,
+            h: 800,
+        };
+        let win = Rect {
+            x: 680,
+            y: 300,
+            w: 320,
+            h: 320,
+        };
+        assert!(clear_unsupported_dock(&mut prefs, &bundled));
+        assert_eq!(
+            resized_position(win, 160, 160, work, prefs.docked),
+            (760, 460)
+        );
+        assert!(!clear_unsupported_dock(&mut prefs, &bundled));
+    }
+
+    #[test]
+    fn oversized_scale_is_rejected() {
+        assert!(!super::size_fits_work_area(480, 480, 1000, 400));
+        assert!(!super::size_fits_work_area(480, 480, 400, 1000));
+        assert!(super::size_fits_work_area(480, 480, 480, 480));
+    }
+
+    #[test]
+    fn resize_near_right_edge_stays_inside_when_moves_fail() {
+        use super::{Rect, ResizeOutcome};
+        use std::cell::{Cell, RefCell};
+        let old = Rect {
+            x: 840,
+            y: 100,
+            w: 160,
+            h: 160,
+        };
+        let work = Rect {
+            x: 0,
+            y: 0,
+            w: 1000,
+            h: 800,
+        };
+        let target = super::resized_position(old, 320, 320, work, None);
+        let safe = super::safe_resize_position(old, target, work);
+        assert_eq!(safe.0, 680);
+        let x = Cell::new(old.x);
+        let width = Cell::new(old.w);
+        let calls = RefCell::new(Vec::new());
+        let outcome = super::resize_safely(
+            || {
+                calls.borrow_mut().push("prepare");
+                x.set(safe.0);
+                Ok::<_, ()>(())
+            },
+            || {
+                calls.borrow_mut().push("resize");
+                width.set(320);
+                Ok(())
+            },
+            || {
+                calls.borrow_mut().push("finish");
+                Err(())
+            },
+            || panic!("must not restore"),
+        );
+        assert_eq!(outcome, ResizeOutcome::Resized);
+        assert_eq!(*calls.borrow(), ["prepare", "resize", "finish"]);
+        assert!(x.get() + width.get() as i32 <= 1000);
+
+        let outcome = super::resize_safely(
+            || Err::<(), ()>(()),
+            || panic!("must not resize"),
+            || panic!("must not finish"),
+            || panic!("must not restore"),
+        );
+        assert_eq!(outcome, ResizeOutcome::Unchanged);
+    }
+
+    #[test]
+    fn docked_resize_failure_restores_position_or_clears_dock() {
+        use super::{Rect, ResizeOutcome};
+        use std::cell::Cell;
+        use u2ac_desktop::{body::DockSide, prefs::Prefs};
+        let old = Rect {
+            x: 840,
+            y: 100,
+            w: 160,
+            h: 160,
+        };
+        let work = Rect {
+            x: 0,
+            y: 0,
+            w: 1000,
+            h: 800,
+        };
+        let target = super::resized_position(old, 320, 320, work, Some(DockSide::Right));
+        let safe = super::safe_resize_position(old, target, work);
+        for restore_ok in [true, false] {
+            let x = Cell::new(old.x);
+            let result = super::resize_safely(
+                || {
+                    x.set(safe.0);
+                    Ok::<_, ()>(())
+                },
+                || Err(()),
+                || panic!("must not finish"),
+                || {
+                    if restore_ok {
+                        x.set(old.x);
+                        Ok(())
+                    } else {
+                        Err(())
+                    }
+                },
+            );
+            let mut prefs = Prefs {
+                docked: Some(DockSide::Right),
+                ..Prefs::default()
+            };
+            super::update_resize_prefs(
+                &mut prefs,
+                1.5,
+                result,
+                safe != (old.x, old.y),
+                safe != target,
+            );
+            assert_eq!(prefs.scale, 1.0);
+            if restore_ok {
+                assert_eq!(result, ResizeOutcome::Unchanged);
+                assert_eq!(x.get(), 840);
+                assert_eq!(prefs.docked, Some(DockSide::Right));
+            } else {
+                assert_eq!(result, ResizeOutcome::RestoreFailed);
+                assert_eq!(x.get(), 680);
+                assert_eq!(prefs.docked, None);
+            }
+        }
+    }
+
+    #[test]
+    fn shrinking_uses_a_position_that_fits_old_and_new_sizes() {
+        use super::Rect;
+        let old = Rect {
+            x: 680,
+            y: 480,
+            w: 320,
+            h: 320,
+        };
+        let work = Rect {
+            x: 0,
+            y: 0,
+            w: 1000,
+            h: 800,
+        };
+        let target = super::resized_position(old, 160, 160, work, None);
+        assert_eq!(target, (760, 640));
+        assert_eq!(super::safe_resize_position(old, target, work), (680, 480));
+    }
 
     #[cfg(target_os = "linux")]
     #[test]

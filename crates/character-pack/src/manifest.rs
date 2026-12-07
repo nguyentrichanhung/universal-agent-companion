@@ -42,6 +42,24 @@ pub struct MenuItem {
     pub id: String,
     pub label: String,
     pub poses: Vec<String>,
+    pub effect: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct DockPose {
+    pub pose: String,
+    pub inset: f64,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Dock {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub left: Option<DockPose>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub right: Option<DockPose>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bottom: Option<DockPose>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -61,6 +79,7 @@ pub struct CalendarEntry {
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Interactions {
+    pub dock: Dock,
     pub zones: Vec<Zone>,
     pub busy_click: Vec<String>,
     pub burst: Vec<String>,
@@ -145,6 +164,20 @@ fn check_interactions(m: &PackManifest) -> Result<(), String> {
             None => Ok(()),
         }
     };
+    for (side, dock) in [
+        ("left", &i.dock.left),
+        ("right", &i.dock.right),
+        ("bottom", &i.dock.bottom),
+    ] {
+        if let Some(dock) = dock {
+            list(&format!("dock.{side}"), std::slice::from_ref(&dock.pose))?;
+            if !(0.0..0.5).contains(&dock.inset) {
+                return Err(format!(
+                    "interactions.dock.{side}.inset: phải từ 0 đến dưới 0.5"
+                ));
+            }
+        }
+    }
     if i.zones.len() > MAX_ZONES {
         return Err(format!("interactions.zones: tối đa {MAX_ZONES} vùng"));
     }
@@ -173,6 +206,16 @@ fn check_interactions(m: &PackManifest) -> Result<(), String> {
             ));
         }
         list(&format!("menu.{}", item.id), &item.poses)?;
+        if item
+            .effect
+            .as_deref()
+            .is_some_and(|effect| !["hearts", "anger", "sparkle"].contains(&effect))
+        {
+            return Err(format!(
+                "interactions.menu.{}.effect: hiệu ứng không hợp lệ",
+                item.id
+            ));
+        }
     }
     if i.idle.len() > MAX_LIST || i.calendar.len() > MAX_LIST {
         return Err(format!("interactions.idle/calendar: tối đa {MAX_LIST} mục"));

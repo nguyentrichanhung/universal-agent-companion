@@ -388,6 +388,18 @@
     "work-sleep": {
       "asset": "assets/generated/dsh-whale-state-work-sleep.webp",
       "animation": "breathe-soft"
+    },
+    "settings-peek": {
+      "asset": "assets/generated/dsh-whale-settings-peek.webp",
+      "animation": "none"
+    },
+    "workbench-peek": {
+      "asset": "assets/generated/dsh-whale-workbench-peek.webp",
+      "animation": "none"
+    },
+    "home-peek": {
+      "asset": "assets/generated/dsh-whale-home-peek.webp",
+      "animation": "none"
     }
   },
   "interactions": {
@@ -443,7 +455,8 @@
         "poses": [
           "eat",
           "daily-eat"
-        ]
+        ],
+        "effect": "hearts"
       },
       {
         "id": "poke",
@@ -452,7 +465,8 @@
           "angry",
           "meme-no",
           "waiting"
-        ]
+        ],
+        "effect": "anger"
       },
       {
         "id": "praise",
@@ -460,7 +474,8 @@
         "poses": [
           "meme-wakuwaku",
           "bold"
-        ]
+        ],
+        "effect": "sparkle"
       }
     ],
     "idle": [
@@ -652,6 +667,20 @@
       "greet": [
         "idle-cute"
       ]
+    },
+    "dock": {
+      "left": {
+        "pose": "settings-peek",
+        "inset": 0.275390625
+      },
+      "right": {
+        "pose": "workbench-peek",
+        "inset": 0.29296875
+      },
+      "bottom": {
+        "pose": "home-peek",
+        "inset": 0.103515625
+      }
     }
   }
 }

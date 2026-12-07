@@ -4,7 +4,7 @@ import { PoseDirector, resolvePose, zoneAt } from '../src';
 import type { Interactions, PackView, PresentationState, UiSnapshot } from '../src';
 
 const ids = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'];
-const none: Interactions = { zones: [], busy_click: [], burst: [], drag: null, menu: [], idle: [], night: [], calendar: [], variants: {} };
+const none: Interactions = { dock: {}, zones: [], busy_click: [], burst: [], drag: null, menu: [], idle: [], night: [], calendar: [], variants: {} };
 function view(interactions: Partial<Interactions> = {}): PackView {
   const base = golden as unknown as PackView;
   return {
@@ -176,5 +176,86 @@ describe('PoseDirector restful variants', () => {
     const d = director(view({ variants: { greet: ['a'] } }), 'idle', () => 0.99);
     d.setSnapshot(snap('greet'), T0);
     expect(d.pick(at(10), false)!.asset).toBe('a.png');
+  });
+});
+
+describe('dock and reaction results', () => {
+  const dock = { left: { pose: 'a', inset: 132 / 512 } };
+  const zones = [{ id: 'head', x0: 0, y0: 0, x1: 1, y1: 1, poses: ['b'] }];
+
+  it('dock_pose_when_restful and clears on undock', () => {
+    const d = director(view({ dock }));
+    d.setDock('left');
+    expect(d.pick(at(0), false)).toMatchObject({ reason: 'dock', asset: 'a.png', inset: 132 / 512, dock: 'left' });
+    d.setDock(null);
+    expect(d.pick(at(0), false)).toMatchObject({ reason: 'state', inset: 0, dock: null });
+  });
+
+  it('attention_beats_dock', () => {
+    for (const state of ['waiting', 'error', 'disconnected'] as const) {
+      const pack = view({ dock });
+      pack.states[state] = { ...pack.states[state], from_state: state };
+      const d = director(pack, state);
+      d.setDock('left');
+      expect(d.pick(at(0), false)).toMatchObject({ reason: 'state', inset: 0, dock: null, badge: state });
+    }
+  });
+
+  it('busy_state_ignores_dock', () => {
+    const d = director(view({ dock }), 'working');
+    d.setDock('left');
+    expect(d.pick(at(0), false)).toMatchObject({ reason: 'state', inset: 0, dock: null });
+  });
+
+  it('reaction_beats_dock and drag beats reaction', () => {
+    const d = director(view({ dock, zones, drag: 'c' }));
+    d.setDock('left');
+    d.click(0.5, 0.5, T0);
+    expect(d.pick(at(0), false)).toMatchObject({ reason: 'reaction', inset: 0, dock: null });
+    d.setDragging(true);
+    expect(d.pick(at(0), false)!.reason).toBe('drag');
+  });
+
+  it('dock_beats_calendar_and_night', () => {
+    const d = director(view({ dock, night: ['b'], calendar: [{ date: '12-25', poses: ['c'] }] }));
+    d.setDock('left');
+    expect(d.pick(new Date(2026, 11, 25, 23, 30), false)!.reason).toBe('dock');
+  });
+
+  it('undeclared_side_falls_back', () => {
+    const d = director(view({ dock }));
+    d.setDock('right');
+    expect(d.pick(at(0), false)).toMatchObject({ reason: 'state', inset: 0, dock: null });
+  });
+
+  it('click_reports_reaction_kind', () => {
+    const d = director(view({ zones, busy_click: ['c'], burst: ['d'] }));
+    expect(d.click(0.5, 0.5, T0)).toEqual({ kind: 'zone', effect: null });
+    expect(d.click(0.5, 0.5, T0 + 100)).toEqual({ kind: 'zone', effect: null });
+    expect(d.click(0.5, 0.5, T0 + 200)).toEqual({ kind: 'burst', effect: null });
+    d.setSnapshot(snap('working'), T0 + 300);
+    expect(d.click(0.5, 0.5, T0 + 300)).toEqual({ kind: 'busy', effect: null });
+    expect(director(view()).click(0.5, 0.5, T0)).toBeUndefined();
+  });
+
+  it('hidden or unresolved reactions return undefined', () => {
+    const v = view({ zones, drag: 'c' });
+    const d = director(v, 'waiting');
+    expect(d.click(0.5, 0.5, T0)).toBeUndefined();
+    d.setSnapshot(snap('idle', 'preview'), T0);
+    expect(d.click(0.5, 0.5, T0)).toBeUndefined();
+    d.setSnapshot(snap('idle'), T0);
+    d.setDragging(true);
+    expect(d.click(0.5, 0.5, T0)).toBeUndefined();
+    const missing = director(view({ zones: [{ ...zones[0], poses: ['missing'] }] }));
+    expect(missing.click(0.5, 0.5, T0)).toBeUndefined();
+  });
+
+  it('menu_reports_effect', () => {
+    const d = director(view({ menu: [{ id: 'feed', label: 'Feed', poses: ['a'], effect: 'hearts' }, { id: 'other', label: 'Other', poses: ['b'] }, { id: 'empty', label: 'Empty', poses: [] }] }));
+    expect(d.menu('feed', T0)).toEqual({ kind: 'menu', effect: 'hearts' });
+    expect(d.menu('other', T0)).toEqual({ kind: 'menu', effect: 'sparkle' });
+    expect(d.menu('empty', T0)).toBeUndefined();
+    expect(d.menu('missing', T0)).toBeUndefined();
   });
 });

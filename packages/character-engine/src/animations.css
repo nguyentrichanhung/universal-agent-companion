@@ -14,5 +14,31 @@
 @keyframes hop-soft { 40% { transform: translateY(-8px); } }
 @keyframes react-soft { 35% { transform: translateY(-12px) scale(1.1, 0.9) rotate(-4deg); } }
 @media (prefers-reduced-motion: reduce) {
-  .anim-breathe-soft, .anim-sway-soft, .anim-hop-soft, .anim-react-soft { animation: none !important; }
+  .anim-breathe-soft, .anim-sway-soft, .anim-hop-soft, .anim-react-soft,
+  .anim-spin-soft, .particle-rise, .particle-burst { animation: none !important; }
 }
+
+.anim-spin-soft { animation: spin-soft 600ms ease-in-out; }
+@keyframes spin-soft {
+  0% { transform: rotate(0); }
+  45% { transform: rotate(155deg) scale(.88); }
+  100% { transform: rotate(360deg); }
+}
+.particle-rise { animation: particle-rise 800ms ease-out var(--particle-delay) both; }
+.particle-burst { animation: particle-burst 650ms ease-out var(--particle-delay) both; }
+@keyframes particle-rise {
+  0% { opacity: 0; transform: translate(-50%, -50%) scale(.65); }
+  15% { opacity: 1; }
+  100% { opacity: 0; transform: translate(calc(-50% + var(--dx)), calc(-50% + var(--dy))); }
+}
+@keyframes particle-burst {
+  0% { opacity: 0; transform: translate(-50%, -50%) scale(.4); }
+  18% { opacity: 1; }
+  100% { opacity: 0; transform: translate(calc(-50% + var(--dx)), calc(-50% + var(--dy))) scale(.7); }
+}
+
+.anim-squash { --pose-transition: squash 90ms ease-in forwards; animation: var(--pose-transition); }
+.anim-pop { --pose-transition: pop 180ms ease-out; animation: var(--pose-transition); }
+@keyframes squash { to { scale: 1.08 0.88; } }
+@keyframes pop { 0% { scale: 1.08 0.88; } 65% { scale: 0.96 1.06; } 100% { scale: 1; } }
+@media (prefers-reduced-motion: reduce) { .anim-squash, .anim-pop { animation: none !important; } }

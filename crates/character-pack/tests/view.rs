@@ -302,7 +302,7 @@ fn pose_urls_are_resolved() {
     change_manifest(&d, |m| {
         m["poses"] =
             serde_json::json!({ "p": { "asset": "poses/p.png", "animation": "react-soft" } });
-        m["interactions"] = serde_json::json!({ "drag": "p", "variants": { "completed": ["p"] } });
+        m["interactions"] = serde_json::json!({ "drag": "p", "variants": { "completed": ["p"] }, "dock": {"left": {"pose": "p", "inset": 0.25}}, "menu": [{"id":"feed", "label":"Cho ăn", "poses":["p"], "effect":"hearts"}] });
     });
     let p = validate_dir(&d).unwrap();
     let root = p.dir.clone();
@@ -312,6 +312,12 @@ fn pose_urls_are_resolved() {
     assert_eq!(v.poses["p"].asset_url, "poses/p.png");
     assert_eq!(v.poses["p"].animation, "react-soft");
     assert_eq!(v.interactions.drag.as_deref(), Some("p"));
+    let json = serde_json::to_value(&v).unwrap();
+    assert_eq!(
+        json["interactions"]["dock"],
+        serde_json::json!({"left": {"pose": "p", "inset": 0.25}})
+    );
+    assert_eq!(json["interactions"]["menu"][0]["effect"], "hearts");
     let schema =
         serde_json::from_str(include_str!("../../../schemas/pack-view.v1.schema.json")).unwrap();
     assert!(jsonschema::is_valid(

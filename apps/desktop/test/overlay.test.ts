@@ -1,4 +1,4 @@
-import { expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { UiSnapshot } from '@u2ac/character-engine';
 import view from '../../../fixtures/golden/pack-view.test-pack.json';
 import { invoke } from '@tauri-apps/api/core';
@@ -6,6 +6,22 @@ import { listen } from '@tauri-apps/api/event';
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
 vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn() }));
+
+const intervals: ReturnType<typeof setInterval>[] = [];
+const realSetInterval = globalThis.setInterval;
+beforeEach(() => {
+  vi.spyOn(globalThis, 'setInterval').mockImplementation(((...args: Parameters<typeof setInterval>) => {
+    const interval = realSetInterval(...args);
+    intervals.push(interval);
+    return interval;
+  }) as typeof setInterval);
+});
+afterEach(() => {
+  intervals.splice(0).forEach(clearInterval);
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
 
 it('retires the previous pose and shows the error badge when decoding fails', async () => {
   const broken = 'broken.png';
@@ -23,7 +39,7 @@ it('retires the previous pose and shows the error badge when decoding fails', as
     querySelectorAll: () => layers,
     querySelector: (id: string) => id === '#badge' ? badge : id === '#overlay-status' ? status : {},
     addEventListener() {},
-    documentElement: { classList: { toggle() {} } },
+    documentElement: { classList: { toggle() {} }, dataset: {}, style: { setProperty() {} } },
   });
   const previous: UiSnapshot = {
     schema_version: '1.0', state: 'completed', seq: 1, active_sessions: 0, pending_approvals: 0,
@@ -44,7 +60,8 @@ it('retires the previous pose and shows the error badge when decoding fails', as
     await import('../src/overlay');
     await vi.waitFor(() => expect(layers.some((layer) => !layer.hidden && layer.src === view.states.completed.asset_url)).toBe(true));
     update({ payload: { ...previous, seq: 2, state: 'error' } });
-    await vi.waitFor(() => expect(badge).toMatchObject({ hidden: false, dataset: { kind: 'error' } }));
+    await vi.waitFor(() => expect(status.hidden).toBe(false));
+    expect(badge).toMatchObject({ hidden: false, dataset: { kind: 'error' } });
     expect(layers.every((layer) => layer.hidden)).toBe(true);
     expect(error).toHaveBeenCalled();
   } finally {
@@ -77,12 +94,13 @@ async function setupSwitch(reducedMotion: boolean, holdDecode = false) {
     }
   }
   const layers = [new ImageStub(), new ImageStub()];
+  const root = { classList: { toggle() {} }, dataset: {} as Record<string, string>, style: { setProperty: vi.fn() } };
   vi.stubGlobal('Image', ImageStub);
   vi.stubGlobal('document', {
     querySelectorAll: () => layers,
-    querySelector: (id: string) => id === '#badge' ? { hidden: true, dataset: {}, setAttribute() {} } : {},
+    querySelector: (id: string) => id === '#badge' ? { hidden: true, dataset: {}, setAttribute() {} } : id === '#fx' ? { replaceChildren() {} } : {},
     addEventListener() {},
-    documentElement: { classList: { toggle() {} } },
+    documentElement: root,
   });
   const snapshot: UiSnapshot = {
     schema_version: '1.0', state: 'idle', seq: 1, active_sessions: 0, pending_approvals: 0,
@@ -100,7 +118,7 @@ async function setupSwitch(reducedMotion: boolean, holdDecode = false) {
   });
   await import('../src/overlay');
   await vi.waitFor(() => expect(layers.some((layer) => !layer.hidden && layer.src === view.states.idle.asset_url)).toBe(true));
-  return { layers, switchToNew: (sameIdle = false) => switchPack?.({ payload: { ...view, states: { ...view.states, idle: { ...view.states.idle, asset_url: sameIdle ? view.states.idle.asset_url : newAsset } } } }), release, releaseDisplay, isDisplayDecoding: () => decodingDisplay, newAsset, isDecoding: () => decodingNew, offDomDecodes: () => [...offDomDecodes] };
+  return { root, layers, switchToAsset: (asset: string) => switchPack({ payload: { ...view, states: { ...view.states, idle: { ...view.states.idle, asset_url: asset } } } }), switchToNew: (sameIdle = false) => switchPack?.({ payload: { ...view, states: { ...view.states, idle: { ...view.states.idle, asset_url: sameIdle ? view.states.idle.asset_url : newAsset } } } }), release, releaseDisplay, isDisplayDecoding: () => decodingDisplay, newAsset, isDecoding: () => decodingNew, offDomDecodes: () => [...offDomDecodes] };
 }
 
 it("keeps the old pose visible until the new pack's pose decodes", async () => {
@@ -139,30 +157,56 @@ it('settles the looping idle pose', async () => {
   try {
     const { layers } = await setupSwitch(false);
     const idle = layers.find((layer) => !layer.hidden && layer.src === view.states.idle.asset_url);
-    expect(idle?.className).toBe(`anim-${view.states.idle.animation} anim-settle`);
+    await vi.waitFor(() => expect(idle?.className).toBe(`anim-${view.states.idle.animation} anim-settle`));
   } finally { vi.unstubAllGlobals(); }
 });
 
-async function setupInteractive(failDrag = true) {
+async function setupInteractive(failDrag = true, reducedMotion = false, systemReducedMotion = false) {
   vi.resetModules();
   vi.mocked(invoke).mockReset();
-  class ImageStub {
+  class ImageStub extends EventTarget {
     src = '';
     hidden = true;
     className = '';
+    properties = new Map<string, string>();
+    style = { setProperty: (key: string, value: string) => this.properties.set(key, value) };
+    classList = {
+      add: (...names: string[]) => { this.className = [...new Set([...this.className.split(' '), ...names])].join(' '); },
+      remove: (...names: string[]) => { this.className = this.className.split(' ').filter((name) => !names.includes(name)).join(' '); },
+      contains: (name: string) => this.className.split(' ').includes(name),
+    };
     getAttribute() { return this.src; }
     async decode() {}
   }
   const layers = [new ImageStub(), new ImageStub()];
   const handlers: Record<string, (event: Record<string, unknown>) => void> = {};
+  vi.stubGlobal('addEventListener', (name: string, handler: (event: Record<string, unknown>) => void) => {
+    handlers[name] = handler;
+  });
+  const particles: SvgStub[] = [];
+  class SvgStub extends EventTarget {
+    style = { setProperty() {} };
+    classList = { add() {} };
+    setAttribute() {}
+    append() {}
+    remove() { const index = particles.indexOf(this); if (index >= 0) particles.splice(index, 1); }
+  }
+  const fx = {
+    get childElementCount() { return particles.length; },
+    get firstElementChild() { return particles[0]; },
+    append: (particle: SvgStub) => particles.push(particle),
+    replaceChildren: () => { particles.length = 0; },
+  };
+  vi.stubGlobal('matchMedia', () => ({ matches: systemReducedMotion, addEventListener() {} }));
   vi.stubGlobal('Image', ImageStub);
   vi.stubGlobal('innerWidth', 320);
   vi.stubGlobal('innerHeight', 320);
   vi.stubGlobal('document', {
     querySelectorAll: () => layers,
-    querySelector: (id: string) => id === '#badge' ? { hidden: true, dataset: {}, setAttribute() {} } : {},
+    querySelector: (id: string) => id === '#badge' ? { hidden: true, dataset: {}, setAttribute() {} } : id === '#fx' ? fx : {},
+    createElementNS: () => new SvgStub(),
     addEventListener(name: string, handler: (event: Record<string, unknown>) => void) { handlers[name] = handler; },
-    documentElement: { classList: { toggle() {} } },
+    documentElement: { classList: { toggle() {} }, dataset: {}, style: { setProperty() {} } },
   });
   const snapshot: UiSnapshot = {
     schema_version: '1.0', state: 'idle', seq: 1, active_sessions: 0, pending_approvals: 0,
@@ -178,19 +222,20 @@ async function setupInteractive(failDrag = true) {
   const interactive = {
     ...view,
     poses: { r: { asset_url: 'r.png', animation: 'react-soft' }, m: { asset_url: 'm.png', animation: 'react-soft' }, d: { asset_url: 'd.png', animation: 'react-soft' } },
-    interactions: { ...view.interactions, drag: 'd', zones: [{ id: 'head', x0: 0, y0: 0, x1: 1, y1: 0.5, poses: ['r'] }], menu: [{ id: 'feed', label: 'Cho ăn', poses: ['m'] }] },
+    interactions: { ...view.interactions, drag: 'd', burst: ['r'], zones: [{ id: 'head', x0: 0, y0: 0, x1: 1, y1: 0.5, poses: ['r'] }], menu: [{ id: 'feed', label: 'Cho ăn', poses: ['m'] }] },
   };
   vi.mocked(invoke).mockImplementation(async (cmd) => {
-    if (cmd === 'get_prefs') return { reduced_motion: false };
+    if (cmd === 'get_prefs') return { reduced_motion: reducedMotion, scale: 1, docked: null, keyboard_mode: false };
     if (cmd === 'get_snapshot') return snapshot;
     if (cmd === 'get_pack_view') return interactive;
     if (cmd === 'start_drag' && failDrag) throw new Error('no drag');
+    if (cmd === 'drag_button_held') return false;
     return undefined;
   });
   await import('../src/overlay');
   await vi.waitFor(() => expect(layers.some((layer) => !layer.hidden && layer.src === view.states.idle.asset_url)).toBe(true));
   const shown = () => layers.filter((layer) => !layer.hidden).map((layer) => layer.src);
-  return { handlers, menuHandlers, moveHandlers, shown };
+  return { handlers, menuHandlers, moveHandlers, shown, particles, visible: () => layers.find((image) => !image.hidden)! };
 }
 
 it('click_on_head_shows_zone_pose', async () => {
@@ -204,13 +249,17 @@ it('click_on_head_shows_zone_pose', async () => {
 
 it('contextmenu_invokes_show_pose_menu_and_menu_event_reacts', async () => {
   try {
-    const { handlers, menuHandlers, shown } = await setupInteractive();
+    const { handlers, menuHandlers, shown, visible } = await setupInteractive();
     const event = { preventDefault: vi.fn() };
     handlers.contextmenu(event);
     expect(event.preventDefault).toHaveBeenCalled();
     expect(invoke).toHaveBeenCalledWith('show_pose_menu');
     menuHandlers.forEach((handler) => handler({ payload: 'feed' }));
+    await vi.waitFor(() => expect(visible().classList.contains('anim-squash')).toBe(true), { interval: 5 });
+    expect(shown()).toEqual([view.states.idle.asset_url]);
     await vi.waitFor(() => expect(shown()).toEqual(['m.png']));
+    expect(visible().classList.contains('anim-pop')).toBe(true);
+    await vi.waitFor(() => expect(visible().classList.contains('anim-react-soft')).toBe(true));
   } finally { vi.unstubAllGlobals(); }
 });
 
@@ -222,6 +271,7 @@ it('failed_drag_returns_to_state_pose', async () => {
     await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith('start_drag'));
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(shown()).toEqual([view.states.idle.asset_url]);
+    expect(invoke).not.toHaveBeenCalledWith('dock_on_drop');
   } finally { vi.unstubAllGlobals(); }
 });
 
@@ -243,7 +293,7 @@ it('hidden_window_stops_the_tick', async () => {
 
 it('native_drag_ends_when_window_stops_moving', async () => {
   try {
-    const { handlers, moveHandlers, shown } = await setupInteractive(false);
+    const { handlers, moveHandlers, shown, visible } = await setupInteractive(false);
     handlers.pointerdown({ button: 0, clientX: 100, clientY: 100 });
     handlers.pointermove({ buttons: 1, clientX: 120, clientY: 120 });
     await vi.waitFor(() => expect(shown()).toEqual(['d.png']));
@@ -251,16 +301,538 @@ it('native_drag_ends_when_window_stops_moving', async () => {
     await new Promise((resolve) => setTimeout(resolve, 300));
     expect(shown()).toEqual(['d.png']);
     await vi.waitFor(() => expect(shown()).toEqual([view.states.idle.asset_url]), { timeout: 1500 });
+    handlers.animationend({ target: visible(), animationName: 'hop-soft' });
   } finally { vi.unstubAllGlobals(); }
 });
 
 it('pointer_move_without_button_ends_drag', async () => {
   try {
-    const { handlers, shown } = await setupInteractive(false);
+    const { handlers, shown, visible } = await setupInteractive(false);
     handlers.pointerdown({ button: 0, clientX: 100, clientY: 100 });
     handlers.pointermove({ buttons: 1, clientX: 120, clientY: 120 });
     await vi.waitFor(() => expect(shown()).toEqual(['d.png']));
     handlers.pointermove({ buttons: 0, clientX: 130, clientY: 130 });
     await vi.waitFor(() => expect(shown()).toEqual([view.states.idle.asset_url]));
+    handlers.animationend({ target: visible(), animationName: 'hop-soft' });
   } finally { vi.unstubAllGlobals(); }
+});
+
+async function setupMode(source: UiSnapshot['source'], state: UiSnapshot['state'], scale: number, { distinctWaiting = false, docked, decode }: {
+  distinctWaiting?: boolean;
+  docked?: UiSnapshot['state'];
+  decode?: (asset: string) => Promise<void> | undefined;
+} = {}) {
+  vi.resetModules();
+  class ImageStub {
+    src = ''; hidden = true; className = '';
+    getAttribute() { return this.src; }
+    async decode() { await decode?.(this.src); }
+  }
+  const layers = [new ImageStub(), new ImageStub()];
+  const mode = { hidden: true, textContent: '' };
+  const glow = { hidden: true };
+  const badge = { hidden: true, dataset: {}, setAttribute() {} };
+  const status = { hidden: true };
+  const root = { classList: { toggle() {} }, dataset: {} as Record<string, string>, style: { setProperty() {} } };
+  vi.stubGlobal('Image', ImageStub);
+  vi.stubGlobal('document', {
+    querySelectorAll: () => layers,
+    querySelector: (id: string) => id === '#mode' ? mode : id === '#glow' ? glow : id === '#badge' ? badge : id === '#overlay-status' ? status : {},
+    addEventListener() {},
+    documentElement: root,
+  });
+  const snapshot: UiSnapshot = { schema_version: '1.0', state, seq: 1, active_sessions: 0, pending_approvals: 0, connection: 'listening', source, transient_until_ms: null };
+  let update!: (event: { payload: UiSnapshot }) => void;
+  let prefs!: (event: { payload: unknown }) => void;
+  vi.mocked(listen).mockImplementation(async (name, handler) => {
+    if (name === 'u2ac://snapshot') update = handler as typeof update;
+    if (name === 'u2ac://prefs') prefs = handler as typeof prefs;
+    return () => {};
+  });
+  vi.mocked(invoke).mockImplementation(async (cmd) => {
+    if (cmd === 'get_prefs') return { reduced_motion: false, scale, docked: docked ? 'left' : null, keyboard_mode: false };
+    if (cmd === 'get_snapshot') return snapshot;
+    if (docked) return {
+      ...view,
+      states: { ...view.states, [docked]: { ...view.states.idle, from_state: docked, asset_url: 'attention.png' } },
+      poses: { peek: { asset_url: 'peek.png', animation: 'none' } },
+      interactions: { ...view.interactions, dock: { left: { pose: 'peek', inset: 0.25 } } },
+    };
+    return distinctWaiting ? { ...view, states: { ...view.states, waiting: { ...view.states.waiting, from_state: 'waiting', asset_url: 'waiting.png' } } } : view;
+  });
+  await import('../src/overlay');
+  await vi.waitFor(() => expect(layers.some((layer) => !layer.hidden)).toBe(true));
+  let seq = 1;
+  return { layers, mode, glow, root, badge, status, update: (next: Partial<UiSnapshot>) => update({ payload: { ...snapshot, ...next, seq: ++seq } }), prefs: (nextScale: number) => prefs({ payload: { reduced_motion: false, scale: nextScale, docked: null, keyboard_mode: false } }) };
+}
+
+it('label_preview_beats_busy', async () => {
+  try {
+    const { mode, update } = await setupMode('preview', 'working', 0.5);
+    expect(mode).toMatchObject({ hidden: false, textContent: 'Xem trước' });
+    update({ source: 'demo' });
+    expect(mode).toMatchObject({ hidden: false, textContent: 'Kịch bản mẫu' });
+  } finally { vi.unstubAllGlobals(); }
+});
+
+it('label_busy_live_shows_dang_lam', async () => {
+  try {
+    const { mode } = await setupMode('live', 'working', 1);
+    expect(mode).toMatchObject({ hidden: false, textContent: 'Đang làm' });
+  } finally { vi.unstubAllGlobals(); }
+});
+
+it('label_hidden_in_mini', async () => {
+  try {
+    const { mode, glow, prefs } = await setupMode('live', 'working', 1);
+    prefs(0.5);
+    expect(mode.hidden).toBe(true);
+    expect(glow.hidden).toBe(false);
+    prefs(0.75);
+    expect(mode.textContent).toBe('Đang làm');
+  } finally { vi.unstubAllGlobals(); }
+});
+
+it('label_empty_when_idle', async () => {
+  try {
+    const { mode } = await setupMode('live', 'idle', 1);
+    expect(mode).toMatchObject({ hidden: true, textContent: '' });
+  } finally { vi.unstubAllGlobals(); }
+});
+
+it('glow_only_for_live_busy_states', async () => {
+  try {
+    const { glow, update } = await setupMode('live', 'idle', 1);
+    for (const state of ['processing', 'planning', 'working', 'coding', 'reading', 'searching', 'terminal', 'testing', 'multi_agent'] as const) {
+      update({ state, source: 'live' });
+      expect(glow.hidden, state).toBe(false);
+      update({ state, source: 'preview' });
+      expect(glow.hidden, `${state} preview`).toBe(true);
+      update({ state, source: 'demo' });
+      expect(glow.hidden, `${state} demo`).toBe(true);
+    }
+    for (const state of ['waiting', 'idle', 'completed', 'error', 'disconnected'] as const) {
+      update({ state, source: 'live' });
+      expect(glow.hidden, state).toBe(true);
+    }
+  } finally { vi.unstubAllGlobals(); }
+});
+
+
+it('dock_pose_sets_data_dock_and_inset', async () => {
+  try {
+    const { root, switchToNew } = await setupSwitch(true);
+    const { PoseDirector } = await import('@u2ac/character-engine');
+    const original = PoseDirector.prototype.pick;
+    vi.spyOn(PoseDirector.prototype, 'pick').mockImplementation(function (...args) {
+      const pose = original.apply(this, args);
+      return pose && { ...pose, reason: 'dock', dock: 'left', inset: 0.25 };
+    });
+    switchToNew(true);
+    expect(root.dataset.dock).toBe('left');
+    expect(root.style.setProperty).toHaveBeenCalledWith('--inset', '0.25');
+  } finally { vi.unstubAllGlobals(); }
+});
+
+it('non_dock_pose_clears_data_dock', async () => {
+  try {
+    const { root, switchToNew } = await setupSwitch(true);
+    root.dataset.dock = 'right';
+    switchToNew(true);
+    expect(root.dataset.dock).toBeUndefined();
+  } finally { vi.unstubAllGlobals(); }
+});
+
+
+it('attention_pose_lands_without_waiting_for_squash', async () => {
+  try {
+    const { layers, update, badge } = await setupMode('live', 'idle', 1, { distinctWaiting: true });
+    update({ state: 'waiting' });
+    expect(badge).toMatchObject({ hidden: false, dataset: { kind: 'waiting' } });
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(layers.filter((layer) => !layer.hidden).map((layer) => layer.src)).toEqual(['waiting.png']);
+    expect(badge.hidden).toBe(true); // The dedicated art now carries the cue.
+  } finally { vi.unstubAllGlobals(); }
+});
+
+
+it('clears a superseded waiting badge before working art decodes', async () => {
+  let releaseWaiting!: () => void;
+  let releaseWorking!: () => void;
+  const waiting = new Promise<void>((resolve) => { releaseWaiting = resolve; });
+  const working = new Promise<void>((resolve) => { releaseWorking = resolve; });
+  const workingAsset = view.states.working.asset_url;
+  const decoding = new Set<string>();
+  const { layers, update, badge } = await setupMode('live', 'idle', 1, {
+    distinctWaiting: true,
+    decode: (asset) => {
+      decoding.add(asset);
+      if (asset === 'waiting.png') return waiting;
+      if (asset === workingAsset) return working;
+    },
+  });
+  const shown = () => layers.filter((layer) => !layer.hidden).map((layer) => layer.src);
+  try {
+    update({ state: 'waiting', pending_approvals: 1 });
+    await vi.waitFor(() => expect(decoding.has('waiting.png')).toBe(true));
+    expect(badge).toMatchObject({ hidden: false, dataset: { kind: 'waiting' } });
+
+    update({ state: 'working', active_sessions: 1, pending_approvals: 0 });
+    expect(badge.hidden).toBe(true);
+    await vi.waitFor(() => expect(decoding.has(workingAsset)).toBe(true));
+    expect(shown()).toEqual([view.states.idle.asset_url]);
+    expect(badge.hidden).toBe(true);
+  } finally {
+    releaseWaiting();
+    releaseWorking();
+  }
+  await vi.waitFor(() => expect(shown()).toEqual([workingAsset]));
+  expect(badge.hidden).toBe(true);
+});
+
+it.each(['waiting', 'error', 'disconnected'] as const)('unpeeks and shows %s while attention art decodes and if it fails', async (state) => {
+  let reject!: (reason: Error) => void;
+  const pending = new Promise<void>((_, fail) => { reject = fail; });
+  let decoding = false;
+  const { layers, update, root, badge, status } = await setupMode('live', 'idle', 1, {
+    decode: (asset) => {
+      if (asset === 'attention.png') { decoding = true; return pending; }
+    },
+    docked: state,
+  });
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  expect(root.dataset.dock).toBe('left');
+  update({ state });
+  try {
+    expect(root.dataset.dock).toBeUndefined();
+    expect(badge).toMatchObject({ hidden: false, dataset: { kind: state } });
+    expect(status.hidden).toBe(true);
+    await vi.waitFor(() => expect(decoding).toBe(true));
+    expect(layers.some((layer) => !layer.hidden && layer.src === 'peek.png')).toBe(true);
+  } finally {
+    reject(new Error('decode failed'));
+    await vi.waitFor(() => expect(status.hidden).toBe(false));
+  }
+  expect(layers.every((layer) => layer.hidden)).toBe(true);
+  expect(badge).toMatchObject({ hidden: false, dataset: { kind: state } });
+});
+
+it.each(['squash', 'pop'])('restores the visible pose when %s is superseded by a slow decode', async (phase) => {
+  try {
+    const { layers, switchToAsset, switchToNew, isDecoding } = await setupSwitch(false, true);
+    const normal = `anim-${view.states.idle.animation} anim-settle`;
+    await vi.waitFor(() => expect(layers.find((layer) => !layer.hidden)?.className).toBe(normal));
+    switchToAsset('intermediate.png');
+    await vi.waitFor(() => expect(layers.find((layer) => !layer.hidden)?.className).toBe(`anim-${phase}`), { interval: 5 });
+    const visible = layers.find((layer) => !layer.hidden)!;
+    const asset = visible.src;
+    switchToNew();
+    expect(visible.className).toBe(normal);
+    await vi.waitFor(() => expect(isDecoding()).toBe(true));
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    expect(visible.hidden).toBe(false);
+    expect(visible.src).toBe(asset);
+    expect(visible.className).toBe(normal);
+  } finally { vi.unstubAllGlobals(); }
+});
+
+function startDrag(handlers: Awaited<ReturnType<typeof setupInteractive>>['handlers']) {
+  handlers.pointerdown({ button: 0, clientX: 100, clientY: 100 });
+  handlers.pointermove({ buttons: 1, clientX: 120, clientY: 120 });
+}
+
+it.each([[true, false], [false, true]])('reduced_motion_spawns_no_particles (pref %s, system %s)', async (pref, system) => {
+  const { handlers, particles, visible, shown, moveHandlers } = await setupInteractive(false, pref, system);
+  for (let i = 0; i < 3; i++) handlers.click({ clientX: 160, clientY: 40 });
+  await vi.waitFor(() => expect(shown()).toEqual(['r.png']));
+  expect(particles).toHaveLength(0);
+  expect(visible().classList.contains('anim-spin-soft')).toBe(false);
+  startDrag(handlers);
+  await vi.waitFor(() => expect(shown()).toEqual(['d.png']));
+  const now = vi.spyOn(performance, 'now').mockReturnValue(100);
+  moveHandlers.forEach((handler) => handler({ payload: { x: 40, y: 5 } }));
+  now.mockReturnValue(150);
+  moveHandlers.forEach((handler) => handler({ payload: { x: 90, y: 5 } }));
+  expect(visible().properties.has('--tilt')).toBe(false);
+  handlers.pointerup({ button: 0 });
+  await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith('dock_on_drop'));
+  expect(visible().classList.contains('anim-hop-soft')).toBe(false);
+});
+
+it('particles_capped_at_30', async () => {
+  const { handlers, particles } = await setupInteractive();
+  handlers.click({ clientX: 160, clientY: 40 });
+  const oldest = particles[0];
+  for (let i = 0; i < 12; i++) handlers.click({ clientX: 160, clientY: 40 });
+  expect(particles).toHaveLength(30);
+  expect(particles).not.toContain(oldest);
+  particles[0].dispatchEvent(new Event('animationend'));
+  expect(particles).toHaveLength(29);
+});
+
+it('hidden_window_clears_particles', async () => {
+  const { handlers, particles } = await setupInteractive();
+  handlers.click({ clientX: 160, clientY: 40 });
+  expect(particles.length).toBeGreaterThan(0);
+  Object.assign(document, { hidden: true });
+  handlers.visibilitychange({});
+  expect(particles).toHaveLength(0);
+});
+
+it('burst_spins_the_visible_layer', async () => {
+  const { handlers, visible, shown } = await setupInteractive();
+  for (let i = 0; i < 3; i++) handlers.click({ clientX: 160, clientY: 40 });
+  await vi.waitFor(() => expect(shown()).toEqual(['r.png']));
+  expect(visible().classList.contains('anim-spin-soft')).toBe(true);
+  handlers.animationend({ target: visible(), animationName: 'spin-soft' });
+  expect(visible().classList.contains('anim-spin-soft')).toBe(false);
+});
+
+it('drop_calls_dock_on_drop_once', async () => {
+  const { handlers, shown, visible } = await setupInteractive(false);
+  startDrag(handlers);
+  await vi.waitFor(() => expect(shown()).toEqual(['d.png']));
+  handlers.pointerup({ button: 0 });
+  handlers.pointercancel({});
+  await vi.waitFor(() => expect(shown()).toEqual([view.states.idle.asset_url]));
+  expect(visible().classList.contains('anim-hop-soft')).toBe(true);
+  expect(invoke).not.toHaveBeenCalledWith('dock_on_drop');
+  handlers.animationend({ target: visible(), animationName: 'hop-soft' });
+  handlers.animationend({ target: visible(), animationName: 'hop-soft' });
+  expect(vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === 'dock_on_drop')).toHaveLength(1);
+});
+
+it('own_moves_do_not_retrigger_drop', async () => {
+  const { handlers, moveHandlers, shown, visible } = await setupInteractive(false);
+  const move = (x: number) => moveHandlers.forEach((handler) => handler({ payload: { x, y: 0 } }));
+  move(1);
+  expect(invoke).not.toHaveBeenCalledWith('dock_on_drop');
+  startDrag(handlers);
+  await vi.waitFor(() => expect(shown()).toEqual(['d.png']));
+  move(2);
+  await vi.waitFor(() => expect(shown()).toEqual([view.states.idle.asset_url]), { timeout: 1500 });
+  handlers.animationend({ target: visible(), animationName: 'hop-soft' });
+  expect(vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === 'dock_on_drop')).toHaveLength(1);
+  move(3);
+  move(4);
+  await new Promise((resolve) => setTimeout(resolve, 650));
+  expect(vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === 'dock_on_drop')).toHaveLength(1);
+});
+
+it('window_moves_tilt_against_the_drag_and_release_resets_it', async () => {
+  const { handlers, moveHandlers, shown, visible } = await setupInteractive(false);
+  startDrag(handlers);
+  await vi.waitFor(() => expect(shown()).toEqual(['d.png']));
+  const now = vi.spyOn(performance, 'now').mockReturnValue(100);
+  moveHandlers.forEach((handler) => handler({ payload: { x: 40, y: 5 } }));
+  now.mockReturnValue(150);
+  moveHandlers.forEach((handler) => handler({ payload: { x: 90, y: 5 } }));
+  expect(visible().properties.get('--tilt')).toBe('-8deg');
+  handlers.pointerup({ button: 0 });
+  expect(visible().properties.get('--tilt')).toBe('0deg');
+  await vi.waitFor(() => expect(shown()).toEqual([view.states.idle.asset_url]));
+  handlers.animationend({ target: visible(), animationName: 'hop-soft' });
+});
+
+
+it('a native drag docks during a pause, ignores its own snap, and can resume', async () => {
+  const { handlers, moveHandlers, shown, visible } = await setupInteractive(false);
+  let held = true;
+  vi.mocked(invoke).mockImplementation(async (cmd) => cmd === 'drag_button_held' ? held : cmd === 'dock_on_drop' ? [0, 0] : undefined);
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  const calls = (command: string) => vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === command);
+  startDrag(handlers);
+  const move = (x: number) => moveHandlers.forEach((handler) => handler({ payload: { x, y: 0 } }));
+  move(1);
+  handlers.pointercancel({}); // The WM takes ownership of the native pointer stream.
+  await vi.advanceTimersByTimeAsync(599);
+  expect(calls('dock_on_drop')).toHaveLength(0);
+  expect(shown()).toEqual(['d.png']);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(visible().classList.contains('anim-hop-soft')).toBe(true);
+  handlers.animationend({ target: visible(), animationName: 'hop-soft' });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(calls('dock_on_drop')).toHaveLength(1);
+  move(0); // Applied snap.
+  move(1); // A queued copy of the pre-snap position.
+  expect(calls('resume_drag')).toHaveLength(0);
+  move(2);
+  expect(calls('resume_drag')).toHaveLength(1);
+  expect(calls('start_drag')).toHaveLength(1);
+  held = false;
+  await vi.advanceTimersByTimeAsync(600);
+  handlers.animationend({ target: visible(), animationName: 'hop-soft' });
+  expect(calls('dock_on_drop')).toHaveLength(2);
+});
+
+it.each([false, true])('retries on release only if the WM withheld the paused snap (%s applied)', async (applied) => {
+  const { handlers, moveHandlers } = await setupInteractive(false, true);
+  let held = true;
+  vi.mocked(invoke).mockImplementation(async (cmd) => cmd === 'drag_button_held' ? held : cmd === 'dock_on_drop' ? [0, 0] : undefined);
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  const move = (x: number) => moveHandlers.forEach(fn => fn({ payload: { x, y: 0 } }));
+  const docks = () => vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === 'dock_on_drop');
+  startDrag(handlers);
+  move(12);
+  await vi.advanceTimersByTimeAsync(600);
+  expect(docks()).toHaveLength(1);
+  if (applied) move(0);
+  held = false;
+  await vi.advanceTimersByTimeAsync(600);
+  expect(docks()).toHaveLength(applied ? 1 : 2);
+  await vi.advanceTimersByTimeAsync(600);
+  expect(docks()).toHaveLength(applied ? 1 : 2);
+});
+
+it('quick_click_after_a_swallowed_release_still_docks_once', async () => {
+  const { handlers, shown, visible } = await setupInteractive(false);
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  startDrag(handlers);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(visible().classList.contains('anim-squash')).toBe(true);
+  await vi.advanceTimersByTimeAsync(90);
+  expect(shown()).toEqual(['d.png']);
+
+  // The window manager swallowed the first release. The next press is a click, not a drag.
+  const click = { button: 0, clientX: 160, clientY: 40 };
+  handlers.pointerdown(click);
+  handlers.pointerup(click);
+  handlers.click(click);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(visible().classList.contains('anim-squash')).toBe(true);
+  expect(visible().classList.contains('anim-hop-soft')).toBe(true);
+  await vi.advanceTimersByTimeAsync(90);
+  expect(shown()).toEqual(['r.png']);
+  expect(visible().classList.contains('anim-pop')).toBe(true);
+  expect(visible().classList.contains('anim-hop-soft')).toBe(true);
+  expect(invoke).not.toHaveBeenCalledWith('dock_on_drop');
+  handlers.animationend({ target: visible(), animationName: 'hop-soft' });
+  await vi.advanceTimersByTimeAsync(800);
+  expect(vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === 'dock_on_drop')).toHaveLength(1);
+});
+
+it.each(['delivered', 'swallowed'])('stale_start_response_cannot_dock_during_a_newer_drag (release %s)', async (release) => {
+  const { handlers, shown, visible } = await setupInteractive(false);
+  let resolveStart!: () => void;
+  const pending = new Promise<void>((resolve) => { resolveStart = resolve; });
+  vi.mocked(invoke).mockImplementationOnce(() => pending);
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  startDrag(handlers);
+  if (release === 'delivered') handlers.pointerup({ button: 0 });
+  startDrag(handlers);
+  resolveStart();
+  await vi.advanceTimersByTimeAsync(90);
+  expect(invoke).not.toHaveBeenCalledWith('dock_on_drop');
+  expect(shown()).toEqual(['d.png']);
+  expect(visible().classList.contains('anim-hop-soft')).toBe(false);
+  handlers.pointerup({ button: 0 });
+  await vi.advanceTimersByTimeAsync(0);
+  handlers.animationend({ target: visible(), animationName: 'hop-soft' });
+  expect(vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === 'dock_on_drop')).toHaveLength(1);
+});
+
+it.each(['hidden', 'interrupted'])('docks once if the pending hop is %s', async (reason) => {
+  const { handlers, visible } = await setupInteractive(false);
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  startDrag(handlers);
+  handlers.pointerup({ button: 0 });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(visible().classList.contains('anim-hop-soft')).toBe(true);
+  expect(invoke).not.toHaveBeenCalledWith('dock_on_drop');
+  if (reason === 'hidden') {
+    Object.assign(document, { hidden: true });
+    handlers.visibilitychange({});
+    expect(invoke).toHaveBeenCalledWith('dock_on_drop');
+  }
+  await vi.advanceTimersByTimeAsync(800);
+  expect(visible().classList.contains('anim-hop-soft')).toBe(false);
+  expect(vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === 'dock_on_drop')).toHaveLength(1);
+});
+
+it.each([
+  [false, 'click'], [true, 'click'], [false, 'drag'], [true, 'drag'],
+] as const)('a held second press defers docking (reduced motion %s, then %s)', async (reduced, next) => {
+  const { handlers, shown, visible } = await setupInteractive(false, reduced);
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  const calls = (command: string) => vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === command);
+  startDrag(handlers);
+  await vi.advanceTimersByTimeAsync(90);
+  expect(shown()).toEqual(['d.png']);
+
+  // The first release was swallowed. Hold the next press well past the hop fallback.
+  handlers.pointerdown({ button: 0, clientX: 100, clientY: 100 });
+  await vi.advanceTimersByTimeAsync(800);
+  expect(calls('dock_on_drop')).toHaveLength(0);
+  if (next === 'drag') {
+    handlers.pointermove({ buttons: 1, clientX: 120, clientY: 120 });
+    await vi.advanceTimersByTimeAsync(90);
+    expect(shown()).toEqual(['d.png']);
+    expect(calls('dock_on_drop')).toHaveLength(0);
+  }
+  handlers.pointerup({ button: 0 });
+  await vi.advanceTimersByTimeAsync(0);
+  if (!reduced) {
+    expect(visible().classList.contains('anim-hop-soft')).toBe(true);
+    expect(calls('dock_on_drop')).toHaveLength(0);
+    handlers.animationend({ target: visible(), animationName: 'hop-soft' });
+  }
+  await vi.advanceTimersByTimeAsync(800);
+  expect(calls('start_drag')).toHaveLength(next === 'drag' ? 2 : 1);
+  expect(calls('dock_on_drop')).toHaveLength(1);
+});
+
+it.each([
+  ['pointercancel', false], ['pointercancel', true], ['blur', false], ['blur', true],
+] as const)('%s abandons the drop blocked by a second press (reduced motion %s)', async (event, reduced) => {
+  const { handlers, visible } = await setupInteractive(false, reduced);
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  startDrag(handlers);
+  await vi.advanceTimersByTimeAsync(0);
+
+  // The first release was swallowed; the next press loses its stream while still held.
+  handlers.pointerdown({ button: 0, clientX: 100, clientY: 100 });
+  handlers[event]({});
+  await vi.advanceTimersByTimeAsync(800);
+  expect(invoke).not.toHaveBeenCalledWith('dock_on_drop');
+  handlers.pointerup({ button: 0 });
+  await vi.advanceTimersByTimeAsync(800);
+  expect(invoke).not.toHaveBeenCalledWith('dock_on_drop');
+
+  // Abandoning the old drop does not prevent the next native drag from docking.
+  startDrag(handlers);
+  handlers.pointerup({ button: 0 });
+  await vi.advanceTimersByTimeAsync(0);
+  if (!reduced) handlers.animationend({ target: visible(), animationName: 'hop-soft' });
+  expect(vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === 'dock_on_drop')).toHaveLength(1);
+});
+
+it('cancelling a second press abandons an already running hop', async () => {
+  const { handlers, visible } = await setupInteractive(false);
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  startDrag(handlers);
+  handlers.pointerup({ button: 0 });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(visible().classList.contains('anim-hop-soft')).toBe(true);
+
+  handlers.pointerdown({ button: 0, clientX: 100, clientY: 100 });
+  handlers.pointercancel({});
+  handlers.animationend({ target: visible(), animationName: 'hop-soft' });
+  await vi.advanceTimersByTimeAsync(800);
+  expect(invoke).not.toHaveBeenCalledWith('dock_on_drop');
+});
+
+it('a hop already running cannot dock while a later press is held', async () => {
+  const { handlers, visible } = await setupInteractive(false);
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  startDrag(handlers);
+  handlers.pointerup({ button: 0 });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(visible().classList.contains('anim-hop-soft')).toBe(true);
+
+  handlers.pointerdown({ button: 0, clientX: 100, clientY: 100 });
+  handlers.animationend({ target: visible(), animationName: 'hop-soft' });
+  await vi.advanceTimersByTimeAsync(800);
+  expect(invoke).not.toHaveBeenCalledWith('dock_on_drop');
+  handlers.pointerup({ button: 0 });
+  expect(vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === 'dock_on_drop')).toHaveLength(1);
 });

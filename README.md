@@ -40,10 +40,21 @@ Script kiểm tra pack, cài vào thư mục dữ liệu user và chọn pack tr
 
 ### Tương tác với nhân vật
 
-Pack có thể khai báo thêm `poses` và `interactions` trong manifest (tùy chọn). Manifest Rose mẫu dùng 89/92 tư thế: bấm vào đầu, bụng hoặc đuôi để Rose phản ứng; bấm nhanh 3 lần để ra mắt sao; kéo cửa sổ thì Rose "bị nhấc lên"; chuột phải mở menu Cho ăn, Chọc, Khen. Khi agent rảnh trên 60 giây, Rose tự làm việc vặt; ban đêm (23:00–05:59) và ngày lễ có tư thế riêng; mỗi lần agent đổi trạng thái, Rose chọn một trong nhiều tư thế hợp nghĩa. Trạng thái chờ duyệt, lỗi và mất kết nối luôn giữ ảnh chính. Xem [thiết kế](docs/superpowers/specs/2026-12-06-rose-interactions-design.md).
+**Trạng thái kiểm chứng Nhóm 1:** Bản thử X11 đã vẽ được Rose và bám mép vùng làm việc khi đang giữ chuột. Trên GNOME X11 có thanh bên dành riêng, Rose bám mép vùng làm việc chứ không chạm mép màn hình vật lý. Xem [kết quả kiểm chứng và các bước chưa nghiệm thu](docs/validation/ROSE_BODY_EFFECTS.md).
+
+Pack có thể khai báo thêm `poses` và `interactions` trong manifest (tùy chọn). Manifest Rose mẫu dùng đủ **92/92 tư thế**. Bấm đầu, bụng hoặc đuôi để Rose phản ứng và tung hạt; bấm nhanh 3 lần để tung chùm hạt và xoay nhẹ. Kéo thì Rose nghiêng, thả thì Rose nảy. Chuột phải mở menu **Cho ăn**, **Chọc**, **Khen**.
+
+- **Kích cỡ** trong khay: Mini (0,5×), Nhỏ (0,75×), Vừa (1×, mặc định), Lớn (1,5×). Đổi ngay, không cần mở lại app.
+- **Nấp cạnh:** thả Rose trong vòng 24 px logic tính từ mép ngoài vùng làm việc bên trái, phải hoặc dưới để Rose bám mép và ló ra khi agent rảnh. Kéo ra để bỏ bám. Khi agent bận, Rose hiện tư thế bình thường với quầng sáng tĩnh và nhãn **Đang làm** (ẩn nhãn ở cỡ Mini). Chờ duyệt, lỗi và mất kết nối luôn giữ ảnh chính và huy hiệu.
+- **Giảm chuyển động:** tắt hạt, xoay, nghiêng, nảy và đổi ảnh ngay.
+- **Chế độ bàn phím** trong khay mặc định tắt: bật lên rồi bấm **Ctrl+Alt+R** (hoặc chọn **Chọn Rose**) để hiện và đưa focus đến Rose. **Enter/Space** để vỗ, **mũi tên** để dời 8 px, **Shift+mũi tên** để dời 40 px, **Shift+F10** để mở menu, **Esc** để rời Rose. Bấm chuột vào Rose không lấy focus.
+
+Khi agent rảnh trên 60 giây, Rose tự làm việc vặt; ban đêm (23:00–05:59) và ngày lễ có tư thế riêng. Xem [thiết kế tương tác](docs/superpowers/specs/2026-12-06-rose-interactions-design.md).
 
 ## Giới hạn hiện tại
 
+- “Thả” được phát hiện sau 600 ms không di chuyển cửa sổ.
+- Căn mép và chế độ bàn phím chưa được kiểm tra trực tiếp trên macOS. Hành vi dự kiến trên macOS: Esc chỉ bỏ focus trong nội dung Rose, không chuyển về cửa sổ trước đó.
 - Gói macOS chỉ ký ad-hoc, không ký Developer ID và chưa công chứng; Linux chỉ có `.deb`, chỉ hỗ trợ X11/XWayland.
 - Trên Linux (WebKitGTK), nền trong suốt giữ lại điểm ảnh cũ nên đổi tư thế để lại bóng ([báo lỗi upstream](docs/upstream/webkitgtk-transparent-ghost.md)). Vì vậy trên Linux Rose đứng trên một tấm nền đặc bo góc. Ngoài tấm nền thì không có gì để vẽ nên không thấy bóng. macOS vẫn dùng nền trong suốt.
 - RAM: chỉ tiêu ban đầu (cộng RSS từng tiến trình, < 150 MB) không đạt trên Linux, khoảng 310–330 MiB, phần lớn do WebKitGTK. Chủ dự án đổi sang PSS sau khi đo: Linux khoảng 138 MB khi rảnh; khi Rose đang chờ duyệt, vượt 150 MB ở 2/3 lượt đo ([đo hiệu năng](docs/validation/PERFORMANCE.md)).
