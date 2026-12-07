@@ -553,7 +553,19 @@ fn twelve_sessions_two_providers_over_socket() {
 
         // Completing Codex's shell must not clear Claude's shell with the same tool ID.
         send_batch(&[tool_event(1, 16, E::ToolCompleted, 2, ToolCategory::Shell)]);
-        assert!(runtime.tick(inbox.now_ms()).is_none());
+        let still_shell = live_tick(&mut runtime);
+        assert_eq!(
+            (
+                still_shell.state,
+                still_shell.tool_category,
+                still_shell.active_sessions
+            ),
+            (P::Terminal, Some(ToolCategory::Shell), 12)
+        );
+        assert_eq!(
+            still_shell.activity_seq,
+            working.activity_seq.map(|n| n + 1)
+        );
         // Replay the already-completed Claude tool start with its original event ID.
         send_batch(&[
             tool_event(0, 17, E::ToolCompleted, 2, ToolCategory::Shell),

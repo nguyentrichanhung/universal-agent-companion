@@ -19,6 +19,16 @@ pub fn present(live: &UiSnapshot, ov: Option<&Override>, now_ms: u64) -> (UiSnap
                     state: ov.state,
                     source: ov.source,
                     transient_until_ms: Some(ov.until_ms),
+                    tool_category: if ov.source == Source::Live {
+                        live.tool_category
+                    } else {
+                        None
+                    },
+                    activity_seq: if ov.source == Source::Live {
+                        live.activity_seq
+                    } else {
+                        None
+                    },
                     ..live.clone()
                 },
                 true,
