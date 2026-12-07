@@ -143,7 +143,7 @@ fn request_focus(window: &WebviewWindow) -> tauri::Result<()> {
         window.show()?;
         sync_avatar_visibility(window.app_handle(), true);
     }
-    window.set_focusable(true)?;
+    accept_focus(window, true)?;
     let started = Instant::now();
     REQUEST.with_borrow_mut(|request| {
         *request = Some(FocusRequest {
@@ -153,7 +153,7 @@ fn request_focus(window: &WebviewWindow) -> tauri::Result<()> {
             previous,
         });
     });
-    if let Err(error) = window.set_focus() {
+    if let Err(error) = activate(window) {
         let _ = release(window);
         return Err(error);
     }
@@ -174,11 +174,39 @@ fn request_focus(window: &WebviewWindow) -> tauri::Result<()> {
             });
             if revert {
                 REQUEST.take();
-                let _ = window.set_focusable(false);
+                let _ = accept_focus(&window, false);
             }
         });
     });
     Ok(())
+}
+
+fn activate(window: &WebviewWindow) -> tauri::Result<()> {
+    #[cfg(target_os = "linux")]
+    {
+        use gtk::prelude::WidgetExt;
+        if let Some(native) = window.gtk_window()?.window() {
+            native.focus(focus_timestamp(&native));
+            return Ok(());
+        }
+    }
+    window.set_focus()
+}
+
+#[cfg(target_os = "linux")]
+fn focus_timestamp(window: &gtk::gdk::Window) -> u32 {
+    use gtk::{glib::translate::ToGlibPtr, prelude::ObjectExt};
+
+    extern "C" {
+        fn gdk_x11_get_server_time(window: *mut gtk::gdk::ffi::GdkWindow) -> u32;
+    }
+    if window.display().type_().name() == "GdkX11Display" {
+        // GDK's X11 activation request needs a current server timestamp because the
+        // global shortcut (or AppIndicator callback) isn't a GTK input event.
+        unsafe { gdk_x11_get_server_time(window.to_glib_none().0) }
+    } else {
+        gtk::gdk::ffi::GDK_CURRENT_TIME as u32
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -211,6 +239,14 @@ pub fn on_focus(window: &Window, focused: bool) {
             }
         });
     } else {
+        #[cfg(target_os = "linux")]
+        if let Ok(native) = window.gtk_window() {
+            // A native pose menu temporarily grabs focus without changing the
+            // active X11 toplevel. Keep the handoff until Rose actually loses it.
+            if active_window(&native).is_none() {
+                return;
+            }
+        }
         REQUEST.take();
         let _ = window.set_focusable(false);
     }
@@ -221,13 +257,32 @@ pub fn release(window: &WebviewWindow) -> tauri::Result<()> {
     #[cfg(target_os = "linux")]
     if let Some(previous) = request.and_then(|request| request.previous) {
         if !previous.is_destroyed() {
-            previous.focus(gtk::gdk::ffi::GDK_CURRENT_TIME as u32);
+            // Get the server time from our own GDK window, which receives property
+            // notifications. Querying it on a foreign window may block the GTK loop.
+            use gtk::prelude::WidgetExt;
+            let time = window
+                .gtk_window()?
+                .window()
+                .as_ref()
+                .map_or(0, focus_timestamp);
+            previous.focus(time);
         }
     }
     #[cfg(not(target_os = "linux"))]
     drop(request);
     // Tauri does not expose NSApp.deactivate; on macOS only the overlay control blurs.
-    window.set_focusable(false)
+    accept_focus(window, false)
+}
+
+fn accept_focus(window: &WebviewWindow, on: bool) -> tauri::Result<()> {
+    #[cfg(target_os = "linux")]
+    {
+        use gtk::prelude::GtkWindowExt;
+        window.gtk_window()?.set_accept_focus(on);
+        Ok(())
+    }
+    #[cfg(not(target_os = "linux"))]
+    window.set_focusable(on)
 }
 
 #[tauri::command]

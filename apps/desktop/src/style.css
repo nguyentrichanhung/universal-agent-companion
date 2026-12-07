@@ -62,6 +62,7 @@
   transition: rotate 200ms ease-out;
 }
 .overlay img.body-effect { animation-delay: var(--body-effect-delay); animation-iteration-count: 1; }
+.overlay img.body-effect.anim-hop-soft { animation-duration: 240ms; }
 .overlay img.body-effect.anim-spin-soft { transform-origin: center; }
 .hidden-window img, .reduced-motion img { animation: none !important; transition: none; rotate: none; }
 #fx { position: absolute; inset: 0; overflow: hidden; pointer-events: none; z-index: 1; }

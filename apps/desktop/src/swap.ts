@@ -1,7 +1,7 @@
 type Timers = { set: typeof setTimeout; clear: typeof clearTimeout };
 
 export function createSwapper(opts: { squashMs: number; popMs: number; safetyMs: number; reduced: () => boolean; timers?: Timers }) {
-  const timers = opts.timers ?? { set: setTimeout, clear: clearTimeout };
+  const timers = opts.timers ?? { set: setTimeout.bind(globalThis), clear: clearTimeout.bind(globalThis) };
   let squash: ReturnType<typeof setTimeout> | undefined;
   let safety: ReturnType<typeof setTimeout> | undefined;
   let pop: ReturnType<typeof setTimeout> | undefined;

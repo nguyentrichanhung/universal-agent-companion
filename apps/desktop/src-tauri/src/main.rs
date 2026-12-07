@@ -1,5 +1,7 @@
 mod bubble;
 mod keyboard;
+#[cfg(target_os = "linux")]
+mod x11_drag;
 
 use serde::Serialize;
 use std::{
@@ -63,6 +65,8 @@ struct Shell {
     avatar_visible: AtomicBool,
     bubble: bubble::Bubble,
     speech_tray: bubble::SpeechTray,
+    #[cfg(target_os = "linux")]
+    resize_position: Mutex<Option<(tauri::PhysicalSize<u32>, PhysicalPosition<i32>)>>,
 }
 
 // One or two live values at a time; boxing the view would only add indirection.
@@ -289,6 +293,8 @@ fn set_avatar_visibility(
     if visible {
         window.show()?;
     } else {
+        #[cfg(target_os = "linux")]
+        x11_drag::cancel();
         let _ = keyboard::release(window);
         let _ = shell.bubble.hard_hide();
         window.hide()?;
@@ -444,6 +450,25 @@ fn update_resize_prefs(
     *prefs != old
 }
 
+fn resize_avatar(window: &WebviewWindow, size: LogicalSize<f64>) -> tauri::Result<()> {
+    #[cfg(target_os = "linux")]
+    {
+        use gtk::prelude::{BinExt, GtkWindowExt, WidgetExt};
+        let native = window.gtk_window()?;
+        let (w, h) = (size.width.round() as i32, size.height.round() as i32);
+        // GTK's initial default size remains the minimum on a non-resizable window.
+        // GTK substitutes 200 px when a child has no minimum requisition.
+        if let Some(child) = native.child() {
+            child.set_size_request(1, 1);
+        }
+        native.set_default_size(w, h);
+        native.resize(w, h);
+        Ok(())
+    }
+    #[cfg(not(target_os = "linux"))]
+    window.set_size(size)
+}
+
 fn apply_scale(app: &AppHandle, scale: f64) {
     let shell = app.state::<Shell>();
     let scale = scale.clamp(0.5, 2.0);
@@ -483,13 +508,22 @@ fn apply_scale(app: &AppHandle, scale: f64) {
         };
         let target = resized_position(old, physical.width, physical.height, work, docked);
         let safe = safe_resize_position(old, target, work);
+        #[cfg(target_os = "linux")]
+        {
+            // GTK configure is asynchronous. A move issued while shrinking can be
+            // clamped by the WM against the old size, notably at the right/bottom.
+            *shell.resize_position.lock().unwrap() = (old_size != physical)
+                .then_some((physical, PhysicalPosition::new(target.0, target.1)));
+        }
         let outcome = resize_safely(
             || window.set_position(PhysicalPosition::new(safe.0, safe.1)),
-            || window.set_size(logical),
+            || resize_avatar(&window, logical),
             || window.set_position(PhysicalPosition::new(target.0, target.1)),
             || window.set_position(old_pos),
         );
         if outcome != ResizeOutcome::Positioned {
+            #[cfg(target_os = "linux")]
+            shell.resize_position.lock().unwrap().take();
             eprintln!("Không đổi được vị trí hoặc kích cỡ cửa sổ");
         }
         let updated = {
@@ -576,7 +610,7 @@ fn monitor_rect(monitor: &tauri::Monitor) -> Rect {
 fn dock_on_drop(
     window: WebviewWindow,
     shell: tauri::State<'_, Shell>,
-) -> Result<Option<DockSide>, &'static str> {
+) -> Result<Option<(i32, i32)>, &'static str> {
     require_window(&window, "main")?;
     let monitor = window
         .current_monitor()
@@ -626,9 +660,12 @@ fn dock_on_drop(
         &physical_others,
     );
     if let Some((_, x, y)) = target {
+        let target = PhysicalPosition::new(x, y);
         window
-            .set_position(PhysicalPosition::new(x, y))
+            .set_position(target)
             .map_err(|_| "Không di chuyển được cửa sổ")?;
+        #[cfg(target_os = "linux")]
+        x11_drag::rebase(&window, target);
     }
     let side = target.map(|(side, _, _)| side);
     let updated = {
@@ -639,11 +676,11 @@ fn dock_on_drop(
     };
     sync_notices(window.app_handle());
     let _ = window.app_handle().emit(PREFS_EVENT, updated);
-    Ok(side)
+    Ok(target.map(|(_, x, y)| (x, y)))
 }
 
 #[tauri::command]
-fn start_drag(window: WebviewWindow) -> Result<(), &'static str> {
+fn resume_drag(window: WebviewWindow) -> Result<(), &'static str> {
     require_window(&window, "main")?;
     let shell = window.state::<Shell>();
     let updated = {
@@ -659,9 +696,20 @@ fn start_drag(window: WebviewWindow) -> Result<(), &'static str> {
         sync_notices(window.app_handle());
         let _ = window.app_handle().emit(PREFS_EVENT, updated);
     }
-    let result = window.start_dragging();
+    Ok(())
+}
+
+#[tauri::command]
+fn start_drag(window: WebviewWindow) -> Result<(), &'static str> {
+    resume_drag(window.clone())?;
+    let native_move = || window.start_dragging().map_err(|_| "Không kéo được cửa sổ");
+    #[cfg(target_os = "linux")]
+    let result =
+        x11_drag::start(&window).and_then(|handled| if handled { Ok(()) } else { native_move() });
+    #[cfg(not(target_os = "linux"))]
+    let result = native_move();
     eprintln!("DRAG result={}", if result.is_ok() { "ok" } else { "err" });
-    result.map_err(|_| "Không kéo được cửa sổ")
+    result
 }
 
 // A stationary native drag looks the same as a release to the webview. Read only
@@ -760,6 +808,10 @@ fn set_click_through(app: &AppHandle, value: Option<bool>) {
         let shell = app.state::<Shell>();
         let next = value.unwrap_or_else(|| !shell.settings.lock().unwrap().prefs.click_through);
         if window.set_ignore_cursor_events(next).is_ok() {
+            #[cfg(target_os = "linux")]
+            if next {
+                x11_drag::cancel();
+            }
             let updated = {
                 let mut settings = shell.settings.lock().unwrap();
                 settings.prefs.click_through = next;
@@ -1199,21 +1251,38 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
     let main = app
         .get_webview_window("main")
         .ok_or_else(|| io::Error::other("Không có cửa sổ nhân vật"))?;
-    main.set_size(LogicalSize::new(
-        320.0 * settings.prefs.scale,
-        320.0 * settings.prefs.scale,
-    ))?;
-    match (settings.prefs.x, settings.prefs.y) {
-        (Some(x), Some(y)) => main.set_position(PhysicalPosition::new(x, y))?,
-        _ => main.center()?,
-    }
+    let logical_size = LogicalSize::new(320.0 * settings.prefs.scale, 320.0 * settings.prefs.scale);
+    resize_avatar(&main, logical_size)?;
+    let saved = settings.prefs.x.zip(settings.prefs.y);
     if let Some(side) = settings.prefs.docked {
-        if let Some(monitor) = main.current_monitor()? {
-            if !still_docked(window_rect(&main)?, work_rect(&monitor), side) {
-                settings.prefs.docked = None;
-                settings.changed();
-            }
+        // The toolkit can queue the startup move and size until the window is mapped.
+        // Validate the saved position, not the still-unmapped window geometry.
+        let valid = if let Some((x, y)) = saved {
+            main.monitor_from_point(f64::from(x), f64::from(y))?
+                .is_some_and(|monitor| {
+                    let size = logical_size.to_physical::<u32>(monitor.scale_factor());
+                    still_docked(
+                        Rect {
+                            x,
+                            y,
+                            w: size.width,
+                            h: size.height,
+                        },
+                        work_rect(&monitor),
+                        side,
+                    )
+                })
+        } else {
+            false
+        };
+        if !valid {
+            settings.prefs.docked = None;
+            settings.changed();
         }
+    }
+    match saved {
+        Some((x, y)) => main.set_position(PhysicalPosition::new(x, y))?,
+        None => main.center()?,
     }
     let prefs = &settings.prefs;
     notice::create_notice_window(&main)?;
@@ -1313,6 +1382,8 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
         avatar_visible: AtomicBool::new(false),
         bubble: bubble::Bubble::default(),
         speech_tray,
+        #[cfg(target_os = "linux")]
+        resize_position: Mutex::new(None),
     });
     update_speech(&main);
     app.state::<Shell>()
@@ -1468,6 +1539,7 @@ fn main() -> tauri::Result<()> {
             play_demo,
             set_reduced_motion,
             start_drag,
+            resume_drag,
             drag_button_held,
             dock_on_drop,
             keyboard::nudge_window,
@@ -1499,7 +1571,22 @@ fn main() -> tauri::Result<()> {
                         }
                         sync_notices(window.app_handle());
                     }
-                    WindowEvent::ScaleFactorChanged { .. } | WindowEvent::Resized(_) => {
+                    #[cfg(target_os = "linux")]
+                    WindowEvent::Resized(size) => {
+                        if let Some(shell) = window.try_state::<Shell>() {
+                            let mut pending = shell.resize_position.lock().unwrap();
+                            if let Some((_, position)) =
+                                pending.take_if(|(expected, _)| *expected == *size)
+                            {
+                                drop(pending);
+                                let _ = window.set_position(position);
+                            }
+                        }
+                        sync_notices(window.app_handle());
+                    }
+                    #[cfg(not(target_os = "linux"))]
+                    WindowEvent::Resized(_) => sync_notices(window.app_handle()),
+                    WindowEvent::ScaleFactorChanged { .. } => {
                         sync_notices(window.app_handle());
                     }
                     WindowEvent::CloseRequested { api, .. } => {

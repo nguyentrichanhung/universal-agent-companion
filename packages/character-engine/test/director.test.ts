@@ -193,9 +193,11 @@ describe('dock and reaction results', () => {
 
   it('attention_beats_dock', () => {
     for (const state of ['waiting', 'error', 'disconnected'] as const) {
-      const d = director(view({ dock }), state);
+      const pack = view({ dock });
+      pack.states[state] = { ...pack.states[state], from_state: state };
+      const d = director(pack, state);
       d.setDock('left');
-      expect(d.pick(at(0), false)).toMatchObject({ reason: 'state', inset: 0, dock: null });
+      expect(d.pick(at(0), false)).toMatchObject({ reason: 'state', inset: 0, dock: null, badge: state });
     }
   });
 
