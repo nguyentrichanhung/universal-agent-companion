@@ -12,6 +12,8 @@
     "connection": {"enum": ["listening", "disconnected", "error"]},
     "source": {"enum": ["live", "preview", "demo"]},
     "transient_until_ms": {"type": ["integer", "null"], "minimum": 0},
-    "seq": {"type": "integer", "minimum": 0}
+    "seq": {"type": "integer", "minimum": 0},
+    "tool_category": {"enum": ["read", "code_edit", "search", "shell", "test", "mcp", "subagent", "other"]},
+    "activity_seq": {"type": "integer", "minimum": 0}
   }
 }

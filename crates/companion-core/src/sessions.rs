@@ -501,11 +501,11 @@ impl Sessions {
         }
     }
 
-    pub(crate) fn presentation(&mut self, now_ms: u64) -> (P, Option<u64>, u32, u32) {
+    pub(crate) fn presentation(&mut self, now_ms: u64) -> (P, Option<u64>, u32, u32, Option<T>) {
         self.prune(now_ms);
         let mut active: u32 = 0;
         let mut pending: u32 = 0;
-        let (state, until) = self
+        let (state, until, category) = self
             .sessions
             .iter()
             .map(|(key, s)| {
@@ -513,10 +513,20 @@ impl Sessions {
                 pending =
                     pending.saturating_add(u32::try_from(s.approvals.len()).unwrap_or(u32::MAX));
                 let (priority, state, until) = s.presentation(now_ms);
-                ((priority, s.last_seen_ms, stable_key(key)), state, until)
+                let category = (priority == 5)
+                    .then(|| s.tools.last().map(|(_, category)| *category))
+                    .flatten();
+                (
+                    (priority, s.last_seen_ms, stable_key(key)),
+                    state,
+                    until,
+                    category,
+                )
             })
-            .max_by_key(|(key, _, _)| *key)
-            .map_or((P::Idle, None), |(_, state, until)| (state, until));
-        (state, until, active, pending)
+            .max_by_key(|(key, _, _, _)| *key)
+            .map_or((P::Idle, None, None), |(_, state, until, category)| {
+                (state, until, category)
+            });
+        (state, until, active, pending, category)
     }
 }
