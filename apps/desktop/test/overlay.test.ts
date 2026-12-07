@@ -62,7 +62,8 @@ it('retires the previous pose and shows the error badge when decoding fails', as
     await import('../src/overlay');
     await vi.waitFor(() => expect(layers.some((layer) => !layer.hidden && layer.src === view.states.completed.asset_url)).toBe(true));
     update({ payload: { ...previous, seq: 2, state: 'error' } });
-    await vi.waitFor(() => expect(badge).toMatchObject({ hidden: false, dataset: { kind: 'error' } }));
+    await vi.waitFor(() => expect(status.hidden).toBe(false));
+    expect(badge).toMatchObject({ hidden: false, dataset: { kind: 'error' } });
     expect(layers.every((layer) => layer.hidden)).toBe(true);
     expect(error).toHaveBeenCalled();
   } finally {
@@ -252,13 +253,17 @@ it('click_on_head_shows_zone_pose', async () => {
 
 it('contextmenu_invokes_show_pose_menu_and_menu_event_reacts', async () => {
   try {
-    const { handlers, menuHandlers, shown } = await setupInteractive();
+    const { handlers, menuHandlers, shown, visible } = await setupInteractive();
     const event = { preventDefault: vi.fn() };
     handlers.contextmenu(event);
     expect(event.preventDefault).toHaveBeenCalled();
     expect(invoke).toHaveBeenCalledWith('show_pose_menu');
     menuHandlers.forEach((handler) => handler({ payload: 'feed' }));
+    await vi.waitFor(() => expect(visible().classList.contains('anim-squash')).toBe(true), { interval: 5 });
+    expect(shown()).toEqual([view.states.idle.asset_url]);
     await vi.waitFor(() => expect(shown()).toEqual(['m.png']));
+    expect(visible().classList.contains('anim-pop')).toBe(true);
+    await vi.waitFor(() => expect(visible().classList.contains('anim-react-soft')).toBe(true));
   } finally { vi.unstubAllGlobals(); }
 });
 
@@ -316,22 +321,25 @@ it('pointer_move_without_button_ends_drag', async () => {
   } finally { vi.unstubAllGlobals(); }
 });
 
-async function setupMode(source: UiSnapshot['source'], state: UiSnapshot['state'], scale: number, distinctWaiting = false) {
+async function setupMode(source: UiSnapshot['source'], state: UiSnapshot['state'], scale: number, distinctWaiting = false, docked?: { state: UiSnapshot['state']; decode: () => Promise<void> }) {
   vi.resetModules();
   class ImageStub {
     src = ''; hidden = true; className = '';
     getAttribute() { return this.src; }
-    async decode() {}
+    async decode() { if (docked && this.src === 'attention.png') await docked.decode(); }
   }
   const layers = [new ImageStub(), new ImageStub()];
   const mode = { hidden: true, textContent: '' };
   const glow = { hidden: true };
+  const badge = { hidden: true, dataset: {}, setAttribute() {} };
+  const status = { hidden: true };
+  const root = { classList: { toggle() {} }, dataset: {} as Record<string, string>, style: { setProperty() {} } };
   vi.stubGlobal('Image', ImageStub);
   vi.stubGlobal('document', {
     querySelectorAll: () => layers,
-    querySelector: (id: string) => id === '#mode' ? mode : id === '#glow' ? glow : id === '#badge' ? { hidden: true, dataset: {}, setAttribute() {} } : {},
+    querySelector: (id: string) => id === '#mode' ? mode : id === '#glow' ? glow : id === '#badge' ? badge : id === '#overlay-status' ? status : {},
     addEventListener() {},
-    documentElement: { classList: { toggle() {} }, dataset: {}, style: { setProperty() {} } },
+    documentElement: root,
   });
   const snapshot: UiSnapshot = { schema_version: '1.0', state, seq: 1, active_sessions: 0, pending_approvals: 0, connection: 'listening', source, transient_until_ms: null };
   let update!: (event: { payload: UiSnapshot }) => void;
@@ -343,14 +351,20 @@ async function setupMode(source: UiSnapshot['source'], state: UiSnapshot['state'
   });
   vi.mocked(invoke).mockImplementation(async (cmd) => {
     if (cmd === 'get_avatar_visible') return true;
-    if (cmd === 'get_prefs') return { reduced_motion: false, scale, docked: null, keyboard_mode: false };
+    if (cmd === 'get_prefs') return { reduced_motion: false, scale, docked: docked ? 'left' : null, keyboard_mode: false };
     if (cmd === 'get_snapshot') return snapshot;
-    return distinctWaiting ? { ...view, states: { ...view.states, waiting: { ...view.states.waiting, asset_url: 'waiting.png' } } } : view;
+    if (docked) return {
+      ...view,
+      states: { ...view.states, [docked.state]: { ...view.states.idle, from_state: docked.state, asset_url: 'attention.png' } },
+      poses: { peek: { asset_url: 'peek.png', animation: 'none' } },
+      interactions: { ...view.interactions, dock: { left: { pose: 'peek', inset: 0.25 } } },
+    };
+    return distinctWaiting ? { ...view, states: { ...view.states, waiting: { ...view.states.waiting, from_state: 'waiting', asset_url: 'waiting.png' } } } : view;
   });
   await import('../src/overlay');
   await vi.waitFor(() => expect(layers.some((layer) => !layer.hidden)).toBe(true));
   let seq = 1;
-  return { layers, mode, glow, update: (next: Partial<UiSnapshot>) => update({ payload: { ...snapshot, ...next, seq: ++seq } }), prefs: (nextScale: number) => prefs({ payload: { reduced_motion: false, scale: nextScale, docked: null, keyboard_mode: false } }) };
+  return { layers, mode, glow, root, badge, status, update: (next: Partial<UiSnapshot>) => update({ payload: { ...snapshot, ...next, seq: ++seq } }), prefs: (nextScale: number) => prefs({ payload: { reduced_motion: false, scale: nextScale, docked: null, keyboard_mode: false } }) };
 }
 
 it('label_preview_beats_busy', async () => {
@@ -433,13 +447,40 @@ it('non_dock_pose_clears_data_dock', async () => {
 
 it('attention_pose_lands_without_waiting_for_squash', async () => {
   try {
-    const { layers, update } = await setupMode('live', 'idle', 1, true);
+    const { layers, update, badge } = await setupMode('live', 'idle', 1, true);
     update({ state: 'waiting' });
+    expect(badge).toMatchObject({ hidden: false, dataset: { kind: 'waiting' } });
     await new Promise((resolve) => setTimeout(resolve, 30));
     expect(layers.filter((layer) => !layer.hidden).map((layer) => layer.src)).toEqual(['waiting.png']);
+    expect(badge.hidden).toBe(true); // The dedicated art now carries the cue.
   } finally { vi.unstubAllGlobals(); }
 });
 
+
+it.each(['waiting', 'error', 'disconnected'] as const)('unpeeks and shows %s while attention art decodes and if it fails', async (state) => {
+  let reject!: (reason: Error) => void;
+  const pending = new Promise<void>((_, fail) => { reject = fail; });
+  let decoding = false;
+  const { layers, update, root, badge, status } = await setupMode('live', 'idle', 1, true, {
+    decode: () => { decoding = true; return pending; },
+    state,
+  });
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  expect(root.dataset.dock).toBe('left');
+  update({ state });
+  try {
+    expect(root.dataset.dock).toBeUndefined();
+    expect(badge).toMatchObject({ hidden: false, dataset: { kind: state } });
+    expect(status.hidden).toBe(true);
+    await vi.waitFor(() => expect(decoding).toBe(true));
+    expect(layers.some((layer) => !layer.hidden && layer.src === 'peek.png')).toBe(true);
+  } finally {
+    reject(new Error('decode failed'));
+    await vi.waitFor(() => expect(status.hidden).toBe(false));
+  }
+  expect(layers.every((layer) => layer.hidden)).toBe(true);
+  expect(badge).toMatchObject({ hidden: false, dataset: { kind: state } });
+});
 
 it.each(['squash', 'pop'])('restores the visible pose when %s is superseded by a slow decode', async (phase) => {
   try {
@@ -543,9 +584,9 @@ async function setupSpeech(options: {
     if (cmd === 'get_snapshot') return snapshot;
     if (cmd === 'get_pack_view') return options.pack ?? speechPack;
     if (cmd === 'get_avatar_visible') return true;
+    if (cmd === 'get_user_idle_ms') return options.ipc?.(cmd) ?? 'unknown';
     if (options.ipc) return options.ipc(cmd);
     if (cmd === 'show_bubble') return true;
-    if (cmd === 'get_user_idle_ms') return null;
   });
   // Import spies after resetModules, so the overlay shares the same class prototypes.
   const engine = await import('@u2ac/character-engine');
@@ -592,7 +633,7 @@ it('no_pack_does_not_poll_or_show', async () => {
 });
 
 it.each(['visibility', 'document', 'pack'])('poll_visible_at_10s_and_ignore_stale_result (%s)', async (change) => {
-  const old = deferred<number>();
+  const old = deferred<{ millis: number }>();
   let queries = 0;
   const overlay = await setupSpeech({ state: 'working', ipc(cmd) {
     if (cmd === 'get_user_idle_ms') {
@@ -610,7 +651,7 @@ it.each(['visibility', 'document', 'pack'])('poll_visible_at_10s_and_ignore_stal
     await advance(2000);
     overlay.hideDocument(false);
   } else overlay.emit('u2ac://pack', { ...speechPack });
-  old.resolve(200_000);
+  old.resolve({ millis: 200_000 });
   await advance();
   expect(overlay.pick.mock.calls.some(([arg]) => arg.idleSampleMs === 200_000)).toBe(false);
   await advance(change === 'pack' ? 9999 : 7999);
@@ -623,9 +664,8 @@ it.each(['visibility', 'document', 'pack'])('poll_visible_at_10s_and_ignore_stal
 it('live_overlay_interaction_routes', async () => {
   const nativeStart = deferred<void>();
   const dock = deferred<[number, number]>();
-  let shows = 0;
   const overlay = await setupSpeech({ state: 'working', ipc(cmd) {
-    if (cmd === 'show_bubble') return ++shows !== 6; // decline drag.drop, allowing dock.enter
+    if (cmd === 'show_bubble') return true;
     if (cmd === 'start_drag') return nativeStart.promise;
     if (cmd === 'dock_on_drop') return dock.promise;
   } });
@@ -649,7 +689,7 @@ it('live_overlay_interaction_routes', async () => {
     overlay.emit('tauri://move', { x: i, y: 0 });
   }
   overlay.handlers.pointerup({ button: 0 }); await advance();
-  expect(overlay.calls('show_bubble').at(-1)?.[1]?.text).toBe('Chạm đất!');
+  expect(overlay.calls('show_bubble').at(-1)?.[1]?.text).toBe('Bắt đầu kéo!');
   dock.resolve([0, 0]); await advance();
   expect(overlay.calls('show_bubble').at(-1)?.[1]?.text).toBe('Tới mép rồi!');
   overlay.emit('tauri://move', { x: 0, y: 0 });
@@ -657,7 +697,52 @@ it('live_overlay_interaction_routes', async () => {
   overlay.handlers.pointerup({ button: 0 }); await advance(1000);
   expect(overlay.calls('start_drag')).toHaveLength(1);
   expect(overlay.calls('dock_on_drop')).toHaveLength(1);
-  expect(overlay.calls('show_bubble')).toHaveLength(7);
+  expect(overlay.calls('show_bubble')).toHaveLength(6);
+});
+
+it.each(['not docked', 'sparse pack', 'dock failed'])('offers drop after the dock result (%s)', async (kind) => {
+  const lines = { ...dialogue.lines };
+  delete (lines as Partial<typeof lines>)['dock.enter'];
+  const overlay = await setupSpeech({ state: 'working', pack: {
+    ...speechPack, dialogue: { ...dialogue, lines: kind === 'sparse pack' ? lines : dialogue.lines },
+  }, ipc(cmd) {
+    if (cmd === 'show_bubble') return true;
+    if (cmd === 'dock_on_drop') {
+      if (kind === 'dock failed') throw new Error('dock failed');
+      return kind === 'not docked' ? null : [0, 0];
+    }
+  } });
+  overlay.drag(); await advance();
+  for (let i = 0; i < 12; i++) {
+    await advance(500);
+    overlay.emit('tauri://move', { x: i, y: 0 });
+  }
+  overlay.handlers.pointerup({ button: 0 }); await advance();
+  expect(overlay.calls('show_bubble').map(([, args]) => args?.text)).toEqual(['Bắt đầu kéo!', 'Chạm đất!']);
+});
+
+it('preserves comeback when a poll reaches the native throttle early', async () => {
+  let probes = 0;
+  let lastArrival = -Infinity;
+  const overlay = await setupSpeech({ state: 'working', pack: {
+    ...speechPack, dialogue: { ...dialogue, lines: {
+      ...dialogue.lines, 'greet.comeback': [{ text: 'Mừng chị trở lại!' }],
+    } },
+  }, ipc(cmd) {
+    if (cmd === 'show_bubble') return true;
+    if (cmd !== 'get_user_idle_ms') return;
+    const probe = ++probes;
+    return new Promise((resolve) => setTimeout(() => {
+      const arrival = performance.now();
+      if (arrival - lastArrival < 10_000) return resolve('throttled');
+      lastArrival = arrival;
+      resolve({ millis: probe === 1 ? 200_000 : 400 });
+    }, probe === 1 ? 60 : 20));
+  } });
+  await advance(20_100);
+  expect(probes).toBe(3);
+  expect(overlay.pick.mock.calls.filter(([arg]) => arg.idleSampleMs !== undefined).map(([arg]) => arg.idleSampleMs)).toEqual([200_000, 400]);
+  expect(overlay.calls('show_bubble').map(([, args]) => args?.text)).toEqual(['Mừng chị trở lại!']);
 });
 
 it.each(['false', 'error'])('rejected_show_leaves_greeting_available (%s)', async (failure) => {
@@ -981,6 +1066,8 @@ it('quick_click_after_a_swallowed_release_still_docks_once', async () => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
   startDrag(handlers);
   await vi.advanceTimersByTimeAsync(0);
+  expect(visible().classList.contains('anim-squash')).toBe(true);
+  await vi.advanceTimersByTimeAsync(90);
   expect(shown()).toEqual(['d.png']);
 
   // The window manager swallowed the first release. The next press is a click, not a drag.
@@ -989,7 +1076,11 @@ it('quick_click_after_a_swallowed_release_still_docks_once', async () => {
   handlers.pointerup(click);
   handlers.click(click);
   await vi.advanceTimersByTimeAsync(0);
+  expect(visible().classList.contains('anim-squash')).toBe(true);
+  expect(visible().classList.contains('anim-hop-soft')).toBe(true);
+  await vi.advanceTimersByTimeAsync(90);
   expect(shown()).toEqual(['r.png']);
+  expect(visible().classList.contains('anim-pop')).toBe(true);
   expect(visible().classList.contains('anim-hop-soft')).toBe(true);
   expect(invoke).not.toHaveBeenCalledWith('dock_on_drop');
   handlers.animationend({ target: visible(), animationName: 'hop-soft' });
@@ -1007,7 +1098,7 @@ it.each(['delivered', 'swallowed'])('stale_start_response_cannot_dock_during_a_n
   if (release === 'delivered') handlers.pointerup({ button: 0 });
   startDrag(handlers);
   resolveStart();
-  await vi.advanceTimersByTimeAsync(0);
+  await vi.advanceTimersByTimeAsync(90);
   expect(invoke).not.toHaveBeenCalledWith('dock_on_drop');
   expect(shown()).toEqual(['d.png']);
   expect(visible().classList.contains('anim-hop-soft')).toBe(false);
@@ -1042,7 +1133,7 @@ it.each([
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
   const calls = (command: string) => vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === command);
   startDrag(handlers);
-  await vi.advanceTimersByTimeAsync(0);
+  await vi.advanceTimersByTimeAsync(90);
   expect(shown()).toEqual(['d.png']);
 
   // The first release was swallowed. Hold the next press well past the hop fallback.
@@ -1051,7 +1142,7 @@ it.each([
   expect(calls('dock_on_drop')).toHaveLength(0);
   if (next === 'drag') {
     handlers.pointermove({ buttons: 1, clientX: 120, clientY: 120 });
-    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(90);
     expect(shown()).toEqual(['d.png']);
     expect(calls('dock_on_drop')).toHaveLength(0);
   }

@@ -133,7 +133,10 @@ fn request_focus(window: &WebviewWindow) -> tauri::Result<()> {
     #[cfg(target_os = "linux")]
     let gtk_window = window.gtk_window()?;
     #[cfg(target_os = "linux")]
-    let previous = active_window(&gtk_window);
+    let previous = {
+        use gtk::prelude::WidgetExt;
+        active_window(&gtk_window).filter(|active| gtk_window.window().as_ref() != Some(active))
+    };
 
     if !window.is_visible()? {
         // Tauri queues GTK show, but Tao ignores set_focus while GTK is still hidden.
@@ -219,12 +222,19 @@ fn active_window(window: &gtk::ApplicationWindow) -> Option<gtk::gdk::Window> {
 
     let screen = WidgetExt::screen(window)?;
     // gtk-rs omits this deprecated GDK3 API. It returns a nullable, owned reference.
-    let active: Option<gdk::Window> = unsafe {
+    unsafe {
         from_glib_full(gdk::ffi::gdk_screen_get_active_window(
             screen.to_glib_none().0,
         ))
-    };
-    active.filter(|active| window.window().as_ref() != Some(active))
+    }
+}
+
+fn end_focus_request<T: PartialEq>(rose: Option<T>, active: Option<T>) -> bool {
+    if active.is_some() && rose == active {
+        return false;
+    }
+    REQUEST.take();
+    true
 }
 
 pub fn focus_should_revert(requested_at_ms: u64, now_ms: u64, focused: bool) -> bool {
@@ -240,14 +250,20 @@ pub fn on_focus(window: &Window, focused: bool) {
         });
     } else {
         #[cfg(target_os = "linux")]
-        if let Ok(native) = window.gtk_window() {
-            // A native pose menu temporarily grabs focus without changing the
-            // active X11 toplevel. Keep the handoff until Rose actually loses it.
-            if active_window(&native).is_none() {
-                return;
-            }
+        let (rose, active) = {
+            use gtk::prelude::WidgetExt;
+            window
+                .gtk_window()
+                .ok()
+                .map(|native| (native.window(), active_window(&native)))
+                .unwrap_or_default()
+        };
+        #[cfg(not(target_os = "linux"))]
+        let (rose, active) = (None::<()>, None);
+        // A pose menu can grab focus while Rose remains the active X11 toplevel.
+        if !end_focus_request(rose, active) {
+            return;
         }
-        REQUEST.take();
         let _ = window.set_focusable(false);
     }
 }
@@ -357,6 +373,24 @@ pub fn nudge_window(
 #[cfg(test)]
 mod tests {
     use super::{apply_mode_result, focus_should_revert, nudge_ok};
+
+    #[test]
+    fn keeps_menu_grab_but_releases_request_when_no_toplevel_is_active() {
+        use super::{end_focus_request, FocusRequest, REQUEST};
+        REQUEST.with_borrow_mut(|request| {
+            *request = Some(FocusRequest {
+                started: std::time::Instant::now(),
+                focused: true,
+                #[cfg(target_os = "linux")]
+                previous: None,
+            });
+        });
+        assert!(!end_focus_request(Some(1), Some(1)));
+        assert!(REQUEST.with_borrow(Option::is_some));
+        assert!(end_focus_request(Some(1), None));
+        // A subsequent shortcut is no longer blocked by the old request.
+        assert!(!REQUEST.with_borrow(Option::is_some));
+    }
 
     #[test]
     fn nudge_rejects_large_steps() {

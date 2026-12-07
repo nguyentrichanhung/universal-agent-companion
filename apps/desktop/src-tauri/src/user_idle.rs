@@ -1,3 +1,11 @@
+#[derive(Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IdleSample {
+    Throttled,
+    Unknown,
+    Millis(u64),
+}
+
 #[derive(Default)]
 pub struct IdleProbe {
     last_probe_ms: Option<u64>,
@@ -9,16 +17,18 @@ impl IdleProbe {
         now_ms: u64,
         visible: bool,
         query: impl FnOnce() -> Option<u64>,
-    ) -> Option<u64> {
-        if !visible
-            || self
-                .last_probe_ms
-                .is_some_and(|last| now_ms.saturating_sub(last) < 10_000)
+    ) -> IdleSample {
+        if !visible {
+            return IdleSample::Unknown;
+        }
+        if self
+            .last_probe_ms
+            .is_some_and(|last| now_ms.saturating_sub(last) < 10_000)
         {
-            return None;
+            return IdleSample::Throttled;
         }
         self.last_probe_ms = Some(now_ms);
-        query()
+        query().map_or(IdleSample::Unknown, IdleSample::Millis)
     }
 }
 
@@ -168,15 +178,28 @@ mod tests {
     #[test]
     fn probe_limits_calls_and_keeps_no_result() {
         let mut probe = IdleProbe::default();
-        assert_eq!(probe.sample(0, false, || panic!("hidden")), None);
-        assert_eq!(probe.sample(0, true, || Some(180_000)), Some(180_000));
-        assert_eq!(probe.sample(9_999, true, || panic!("too soon")), None);
-        assert_eq!(probe.sample(10_000, true, || None), None);
         assert_eq!(
-            probe.sample(10_001, true, || panic!("failed probes also throttle")),
-            None
+            probe.sample(0, false, || panic!("hidden")),
+            IdleSample::Unknown
         );
-        assert_eq!(probe.sample(20_000, true, || Some(7)), Some(7));
+        assert_eq!(
+            probe.sample(60, true, || Some(180_000)),
+            IdleSample::Millis(180_000)
+        );
+        // The renderer's starts were 10s apart, but the second IPC arrived faster.
+        assert_eq!(
+            probe.sample(10_020, true, || panic!("too soon")),
+            IdleSample::Throttled
+        );
+        assert_eq!(probe.sample(10_060, true, || None), IdleSample::Unknown);
+        assert_eq!(
+            probe.sample(10_061, true, || panic!("failed probes also throttle")),
+            IdleSample::Throttled
+        );
+        assert_eq!(
+            probe.sample(20_060, true, || Some(7)),
+            IdleSample::Millis(7)
+        );
     }
 
     #[test]

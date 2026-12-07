@@ -131,6 +131,7 @@ export class SpeechDirector {
     if (night) return this.endEdge?.night === night ? choose(lateNight) : null;
 
     const beforeWork: (Candidate | undefined)[] = [event ? { key: event.type } : undefined];
+    if (event?.type === 'dock.enter') beforeWork.push({ key: 'drag.drop' });
     if (careReady) beforeWork.push(
       once('work.long', this.busyRun, nowMs, 25 * minute, true),
       once('care.stuck', this.stuckRun, nowMs, 8 * minute, true),
