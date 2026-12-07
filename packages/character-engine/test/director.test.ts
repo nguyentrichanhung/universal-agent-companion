@@ -180,13 +180,13 @@ describe('PoseDirector restful variants', () => {
 });
 
 describe('dock and reaction results', () => {
-  const dock = { left: { pose: 'a', inset: 132 } };
+  const dock = { left: { pose: 'a', inset: 132 / 512 } };
   const zones = [{ id: 'head', x0: 0, y0: 0, x1: 1, y1: 1, poses: ['b'] }];
 
   it('dock_pose_when_restful and clears on undock', () => {
     const d = director(view({ dock }));
     d.setDock('left');
-    expect(d.pick(at(0), false)).toMatchObject({ reason: 'dock', asset: 'a.png', inset: 132, dock: 'left' });
+    expect(d.pick(at(0), false)).toMatchObject({ reason: 'dock', asset: 'a.png', inset: 132 / 512, dock: 'left' });
     d.setDock(null);
     expect(d.pick(at(0), false)).toMatchObject({ reason: 'state', inset: 0, dock: null });
   });
