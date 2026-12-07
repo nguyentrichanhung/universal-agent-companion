@@ -264,3 +264,29 @@ spec defines it as reduced cadence, not mute; the extended voice spec names
 **Im lặng** for suppression. For a line with no audio, also run the
 synthetic fixture and accept a `work.success` text bubble without a clip;
 missing audio must not suppress the text.
+
+### Post-gate observation (2026-12-07)
+
+The rebuilt `u2ac` `0.2.0` amd64 artifact was extracted, not installed into
+Ubuntu. Using its `u2ac-pack`, installed Rose Chibi `0.1.0` into a disposable
+data directory with synthetic 512×512 art in place of the private images.
+The installer accepted the versioned manifest and all 1,272 approved clips.
+Five installed `work.start` clip selections decoded end-to-end (`ffmpeg -v
+error -xerror -i CLIP -f null -`); that checks media bytes, not audition:
+
+| Selected line | Address | File decode | Human audition |
+|---|---|---|---|
+| `work.start` #1 | anh | Pass | Not heard |
+| `work.start` #2 | chị | Pass | Not heard |
+| `work.start` #3 | anh | Pass | Not heard |
+| `work.start` #4 | chị | Pass | Not heard |
+| `work.start` #5 | anh | Pass | Not heard |
+
+In the extracted release app under private Xvfb, the installed Rose pack was
+loaded and a synthetic work start made the player request an approved `anh`
+clip. The same versioned-asset pipeline failure occurred and the private
+sink recorded 152,268 samples, peak 0. No successful five-line audition,
+volume check or silence/lifecycle check can be claimed from a silent run.
+**Blocked** until the Linux asset playback issue is fixed; then **pending
+owner** to run the fresh VM installation and audition above. No reference
+recording or transcript was accessed for these checks.
