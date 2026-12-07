@@ -3,7 +3,8 @@ import type { Dialogue, GrowthContext, GrowthSpeechKey, PackView, PresentationSt
 export interface SpeechPrefs { mode: SpeechMode; address: string | null }
 export type SpeechEvent =
   | { type: 'click'; zone?: string; reaction?: Reaction; burst?: boolean }
-  | { type: 'growth.egg' | 'click.burst' }
+  | { type: 'growth.egg' }
+  | { type: 'click.burst' }
   | { type: 'menu'; id: string }
   | { type: 'drag.start' | 'drag.drop' | 'dock.enter' };
 export interface SpeechLine { key: string; text: string; pose?: string; durationMs: number }
@@ -42,12 +43,17 @@ export function speechBlocked(snap: UiSnapshot): boolean {
 
 const pad = (n: number) => String(n).padStart(2, '0');
 const localDay = (t: Date) => `${t.getFullYear()}-${pad(t.getMonth() + 1)}-${pad(t.getDate())}`;
-function overnight(t: Date, hour: number): string | undefined {
+function overnight(t: Date): string | undefined {
+  const hour = t.getHours();
   if (hour >= 23) return localDay(t);
   if (hour >= 6) return undefined;
   const evening = new Date(t);
   evening.setDate(evening.getDate() - 1);
   return localDay(evening);
+}
+
+export function inSpeechQuietHours(t: Date): boolean {
+  return overnight(t) !== undefined;
 }
 
 function once(key: string, run: Run | undefined, now: number, delay: number, care = false): Candidate | undefined {
@@ -135,7 +141,7 @@ export class SpeechDirector {
     this.prefs = { ...prefs };
 
     const hour = localTime.getHours();
-    const night = overnight(localTime, hour);
+    const night = overnight(localTime);
     this.observe(input, night);
     const burst = event?.type === 'click' && (event.burst ?? this.observeClick(nowMs, event.reaction));
     if (this.pending) return null;
@@ -144,10 +150,10 @@ export class SpeechDirector {
     const lateNight = night && careReady ? this.dated('care.late-night', `night:${night}`, true) : undefined;
     const choose = (...candidates: (Candidate | undefined)[]) => this.reserve(dialogue, prefs, !!night, candidates);
     // A committed egg cue is a direct response, independent of the burst IPC reply.
-    if (event?.type === 'click.burst') return choose({ key: event.type });
     if (event?.type === 'growth.egg') return this.growthRequest === event.type ? choose({ key: event.type }) : null;
-    if (event?.type === 'click' || event?.type === 'menu') {
+    if (event?.type === 'click' || event?.type === 'click.burst' || event?.type === 'menu') {
       if (night) return choose(lateNight, { key: 'idle.night' });
+      if (event.type === 'click.burst') return choose({ key: event.type });
       if (event.type === 'menu') return choose({ key: `menu.${event.id}` });
       const busyClick = event.reaction?.kind === 'busy' || (!event.reaction || burst) && busy.has(snapshot.state);
       // The daily egg replaces this direct click response; other growth cues remain proactive.

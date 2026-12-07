@@ -1,6 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import { LruCache, MAX_PARTICLES, particleBurst, PoseDirector, SnapshotGate, SpeechDirector, speechBlocked, tiltFor, zoneAt } from '@u2ac/character-engine';
+import { LruCache, MAX_PARTICLES, particleBurst, inSpeechQuietHours, PoseDirector, SnapshotGate, SpeechDirector, speechBlocked, tiltFor, zoneAt } from '@u2ac/character-engine';
 import type { GrowthSpeechKey, PackView, Reaction, Shape, SpeechEvent, SpeechOffer, SpeechPrefs, UiSnapshot } from '@u2ac/character-engine';
 import { watchPack, watchPrefs, watchValue } from './ipc';
 import type { DockSide } from './ipc';
@@ -558,7 +558,7 @@ function updateGrowth(next: GrowthSummary, initial: boolean) {
   if (!initial && pack && snapshot?.source === 'live') {
     for (const cue of next.cues) {
       const intent = queuedGrowthCue(cue);
-      if (!speech.isShowingGrowth(intent.key) && !growthQueue.some(({ key }) => key === intent.key)) growthQueue.push(intent);
+      if (!growthQueue.some(({ key }) => key === intent.key)) growthQueue.push(intent);
     }
   }
   if (growthQueue.length) speech.update();
@@ -654,9 +654,11 @@ function createSpeechWiring() {
     growthDisplay = growth?.key;
     const displayed = await invoke<boolean>('show_bubble', { text: offer.text, duration_ms: offer.durationMs }).catch(() => false);
     showInFlight = false;
-    if (requested === revision && growthIsSafe() && selector.settle(offer.offerId, displayed === true ? performance.now() : null) && offer.pose) {
+    if (requested === revision && growthIsSafe() && selector.settle(offer.offerId, displayed === true ? performance.now() : null)) {
+      // Only a current, acknowledged display consumes a queued cue. Hunger isn't queued.
+      if (growth && growthQueue[0] === growth) growthQueue.shift();
       if (growth) presentGrowthPose(growth, offer.pose);
-      else {
+      else if (offer.pose) {
         director.reactToSpeech(offer.pose, Date.now());
         render();
       }
@@ -677,11 +679,12 @@ function createSpeechWiring() {
       }
       selector.requestGrowth(intent.key, true);
       const offer = selector.pick({ ...input, event: intent.key === 'growth.egg' ? { type: 'growth.egg' } : undefined });
-      // The selector consumes offered or ineligible requests, but retains paced ones.
-      const exhausted = !selector.hasGrowthRequest();
+      const selected = offer?.key === intent.key;
+      // An ineligible line can be skipped; a paced or in-flight cue stays at the head.
+      const exhausted = !selected && !selector.hasGrowthRequest();
       if (exhausted) growthQueue.shift();
       selector.clearGrowthRequest();
-      if (offer) void show(offer, offer.key === intent.key ? intent : undefined);
+      if (offer) void show(offer, selected ? intent : undefined);
       if (offer || !exhausted) return true;
     }
     return false;
@@ -689,7 +692,8 @@ function createSpeechWiring() {
 
   function checkHunger(input: SpeechInput): boolean {
     const { nowMs, snapshot: { state } } = input;
-    if (!summary || summary.satiety >= 30 || prefs.mode === 'silent' || nowMs - lastHungry < HUNGRY_INTERVAL ||
+    if (!summary || summary.satiety >= 30 || prefs.mode === 'silent' || inSpeechQuietHours(input.localTime) ||
+      nowMs - lastHungry < HUNGRY_INTERVAL ||
       (state !== 'idle' && state !== 'sleeping' && state !== 'greet')) return false;
     const intent: GrowthIntent = queuedGrowthCue('hungry');
     if (!pack?.dialogue?.lines[intent.key]?.length) {
@@ -741,7 +745,6 @@ function createSpeechWiring() {
       update(undefined, undefined, true);
     },
     setGrowth: selector.setGrowth.bind(selector),
-    isShowingGrowth: (key: GrowthSpeechKey) => showInFlight && growthDisplay === key,
     requestBurst() {
       if (!pack?.dialogue) return;
       readyBursts.push({ type: 'click.burst' });

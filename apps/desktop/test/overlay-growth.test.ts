@@ -49,7 +49,7 @@ const snapshot: UiSnapshot = {
   schema_version: '1.0', state: 'idle', seq: 1, active_sessions: 0, pending_approvals: 0,
   connection: 'listening', source: 'live', transient_until_ms: null,
 };
-async function overlay(options: { initial?: Partial<GrowthSummary>; mode?: string; dock?: 'left' | null } = {}) {
+async function overlay(options: { initial?: Partial<GrowthSummary>; mode?: string; dock?: 'left' | null; showBubble?: () => boolean | Promise<boolean> } = {}) {
   vi.resetModules();
   vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
   vi.setSystemTime(new Date(2026, 11, 7, 7));
@@ -84,7 +84,8 @@ async function overlay(options: { initial?: Partial<GrowthSummary>; mode?: strin
   vi.mocked(invoke).mockReset().mockImplementation(async (cmd, args) => {
     if (cmd === 'get_prefs') return prefs;
     if (cmd === 'get_pack_view') return pack;
-    if (cmd === 'get_avatar_visible' || cmd === 'show_bubble') return true;
+    if (cmd === 'get_avatar_visible') return true;
+    if (cmd === 'show_bubble') return options.showBubble?.() ?? true;
     if (cmd === 'get_snapshot') return snapshot;
     if (cmd === 'get_growth_summary') {
       expect(events['u2ac://growth']).toBeDefined();
@@ -176,6 +177,37 @@ it.each(['waiting', 'error', 'disconnected'] as const)('defers and coalesces a c
   expect(s.played()).toEqual(['growth.achievement']);
 });
 
+it.each(['attention', 'false', 'rejection'] as const)('retains the head unlock after an unsatisfied bubble offer (%s)', async failure => {
+  const first = deferred<boolean>();
+  let attempts = 0;
+  const s = await overlay({ showBubble: () => ++attempts === 1 ? first.promise : true });
+  s.growth({ cues: ['achievement', 'levelup'] });
+  await tick();
+  expect(s.played()).toEqual(['growth.achievement']);
+  if (failure === 'attention') s.update({ state: 'waiting' });
+  if (failure === 'rejection') first.reject(new Error('bubble unavailable'));
+  else first.resolve(failure === 'attention'); // A late success for an invalidated offer is stale.
+  await tick();
+  expect(s.played()).toEqual(['growth.achievement']);
+  if (failure === 'attention') s.update({});
+  await tick(1000);
+  expect(s.played()).toEqual(['growth.achievement', 'growth.achievement']);
+  expect(s.poses).toHaveBeenCalledExactlyOnceWith('achievement', expect.any(Number));
+  await tick(7000);
+  expect(s.played()).toEqual(['growth.achievement', 'growth.achievement', 'growth.levelup']);
+});
+
+it('does not resurrect an in-flight unlock after a pack replacement', async () => {
+  const first = deferred<boolean>();
+  const s = await overlay({ showBubble: () => first.promise });
+  s.growth({ cues: ['achievement'] });
+  await tick();
+  s.emit('u2ac://pack', { ...pack });
+  first.resolve(false);
+  await tick(7000);
+  expect(s.played()).toEqual(['growth.achievement']);
+});
+
 it.each(['pack', 'epoch', 'demo'] as const)('projects the initial summary but does not replay cues after %s changes', async (change) => {
   const s = await overlay();
   expect(s.bond).toHaveBeenLastCalledWith(7);
@@ -260,6 +292,32 @@ it('does not present hungry pose or speech while working or muted', async () => 
   await tick(1000);
   expect(s.poses).not.toHaveBeenCalled();
   expect(s.played()).toEqual([]);
+});
+
+it('suppresses pose-only hunger during quiet hours and presents it after 06:00', async () => {
+  const s = await overlay({ initial: { satiety: 29.99 } });
+  s.emit('u2ac://pack', { ...pack, dialogue: undefined });
+  vi.setSystemTime(new Date(2026, 11, 8, 5, 59, 58));
+  await tick(1000);
+  expect(s.poses).not.toHaveBeenCalled();
+  await tick(1000);
+  expect(s.poses).toHaveBeenCalledExactlyOnceWith('hungry', expect.any(Number));
+  expect(s.played()).toEqual([]);
+});
+
+it('uses the regular nighttime response for a negatively acknowledged burst', async () => {
+  const s = await overlay();
+  s.emit('u2ac://pack', { ...pack, dialogue: { ...pack.dialogue!, lines: {
+    ...pack.dialogue!.lines, 'care.late-night': [{ text: 'care.late-night' }], 'idle.night': [{ text: 'idle.night' }],
+  } } });
+  vi.setSystemTime(new Date(2026, 11, 7, 23));
+  s.tap(); await tick(100);
+  s.tap(); await tick(100);
+  s.tap(); await tick(100);
+  expect(s.played()).toEqual(['care.late-night', 'idle.night']);
+  s.ack.resolve({ egg: false });
+  await tick();
+  expect(s.played()).toEqual(['care.late-night', 'idle.night', 'idle.night']);
 });
 
 it.each(['cue-before', 'cue-after', 'false', 'old-pack', 'old-epoch', 'attention', 'reject', 'no-egg-line'] as const)(
