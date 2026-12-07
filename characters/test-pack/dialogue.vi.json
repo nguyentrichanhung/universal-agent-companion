@@ -1,0 +1,191 @@
+{
+  "schema_version": "1.0",
+  "address": {
+    "default": "anh",
+    "choices": [
+      "anh",
+      "chị"
+    ]
+  },
+  "lines": {
+    "greet.morning": [
+      {
+        "text": "{Goi} chào buổi sáng!"
+      }
+    ],
+    "greet.forenoon": [
+      {
+        "text": "Chào buổi sáng nhé!"
+      }
+    ],
+    "greet.noon": [
+      {
+        "text": "Đến giờ trưa rồi."
+      }
+    ],
+    "greet.afternoon": [
+      {
+        "text": "Chào buổi chiều!"
+      }
+    ],
+    "greet.evening": [
+      {
+        "text": "Chào buổi tối!"
+      }
+    ],
+    "greet.comeback": [
+      {
+        "text": "Mừng bạn trở lại!"
+      }
+    ],
+    "idle.chat": [
+      {
+        "text": "Mọi thứ vẫn ổn."
+      }
+    ],
+    "idle.night": [
+      {
+        "text": "Đêm đã xuống rồi.",
+        "when": {
+          "night": true
+        }
+      }
+    ],
+    "click.head": [
+      {
+        "text": "Bạn vừa chạm đầu."
+      }
+    ],
+    "click.belly": [
+      {
+        "text": "Bạn vừa chạm bụng."
+      }
+    ],
+    "click.tail": [
+      {
+        "text": "Bạn vừa chạm vùng dưới."
+      }
+    ],
+    "click.busy": [
+      {
+        "text": "Đang bận một chút."
+      }
+    ],
+    "click.burst": [
+      {
+        "text": "Bạn bấm thật nhanh!"
+      }
+    ],
+    "menu.sample": [
+      {
+        "text": "Đã chọn mục thử."
+      }
+    ],
+    "drag.start": [
+      {
+        "text": "Bắt đầu di chuyển."
+      }
+    ],
+    "drag.drop": [
+      {
+        "text": "Đã thả xuống."
+      }
+    ],
+    "dock.enter": [
+      {
+        "text": "Đã tới mép màn hình."
+      }
+    ],
+    "work.start": [
+      {
+        "text": "Bắt đầu công việc."
+      }
+    ],
+    "work.thinking": [
+      {
+        "text": "Đang suy nghĩ."
+      }
+    ],
+    "work.tool.read": [
+      {
+        "text": "Đang đọc dữ liệu."
+      }
+    ],
+    "work.tool.code_edit": [
+      {
+        "text": "Đang sửa mã."
+      }
+    ],
+    "work.tool.search": [
+      {
+        "text": "Đang tìm kiếm."
+      }
+    ],
+    "work.tool.shell": [
+      {
+        "text": "Đang chạy lệnh."
+      }
+    ],
+    "work.tool.test": [
+      {
+        "text": "Đang kiểm thử."
+      }
+    ],
+    "work.tool.mcp": [
+      {
+        "text": "Đang dùng công cụ MCP."
+      }
+    ],
+    "work.tool.subagent": [
+      {
+        "text": "Đang gọi tác vụ phụ."
+      }
+    ],
+    "work.tool.other": [
+      {
+        "text": "Đang dùng công cụ khác."
+      }
+    ],
+    "work.success": [
+      {
+        "text": "Công việc hoàn tất."
+      }
+    ],
+    "work.failure": [
+      {
+        "text": "Công việc bị gián đoạn."
+      }
+    ],
+    "work.long": [
+      {
+        "text": "Công việc vẫn tiếp tục."
+      }
+    ],
+    "work.multi": [
+      {
+        "text": "Có nhiều tác vụ đang chạy."
+      }
+    ],
+    "care.late-night": [
+      {
+        "text": "Đã khuya rồi."
+      }
+    ],
+    "care.stuck": [
+      {
+        "text": "Hãy nghỉ một chút nhé."
+      }
+    ],
+    "care.sit": [
+      {
+        "text": "Đứng dậy thư giãn nhé."
+      }
+    ],
+    "festival.sample": [
+      {
+        "text": "Chúc một ngày lễ vui vẻ!",
+        "pose": "sample"
+      }
+    ]
+  }
+}
