@@ -178,6 +178,9 @@ async function setupInteractive(failDrag = true, reducedMotion = false, systemRe
   }
   const layers = [new ImageStub(), new ImageStub()];
   const handlers: Record<string, (event: Record<string, unknown>) => void> = {};
+  vi.stubGlobal('addEventListener', (name: string, handler: (event: Record<string, unknown>) => void) => {
+    handlers[name] = handler;
+  });
   const particles: SvgStub[] = [];
   class SvgStub extends EventTarget {
     style = { setProperty() {} };
@@ -606,6 +609,46 @@ it.each([
   await vi.advanceTimersByTimeAsync(800);
   expect(calls('start_drag')).toHaveLength(next === 'drag' ? 2 : 1);
   expect(calls('dock_on_drop')).toHaveLength(1);
+});
+
+it.each([
+  ['pointercancel', false], ['pointercancel', true], ['blur', false], ['blur', true],
+] as const)('%s abandons the drop blocked by a second press (reduced motion %s)', async (event, reduced) => {
+  const { handlers, visible } = await setupInteractive(false, reduced);
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  startDrag(handlers);
+  await vi.advanceTimersByTimeAsync(0);
+
+  // The first release was swallowed; the next press loses its stream while still held.
+  handlers.pointerdown({ button: 0, clientX: 100, clientY: 100 });
+  handlers[event]({});
+  await vi.advanceTimersByTimeAsync(800);
+  expect(invoke).not.toHaveBeenCalledWith('dock_on_drop');
+  handlers.pointerup({ button: 0 });
+  await vi.advanceTimersByTimeAsync(800);
+  expect(invoke).not.toHaveBeenCalledWith('dock_on_drop');
+
+  // Abandoning the old drop does not prevent the next native drag from docking.
+  startDrag(handlers);
+  handlers.pointerup({ button: 0 });
+  await vi.advanceTimersByTimeAsync(0);
+  if (!reduced) handlers.animationend({ target: visible(), animationName: 'hop-soft' });
+  expect(vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === 'dock_on_drop')).toHaveLength(1);
+});
+
+it('cancelling a second press abandons an already running hop', async () => {
+  const { handlers, visible } = await setupInteractive(false);
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  startDrag(handlers);
+  handlers.pointerup({ button: 0 });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(visible().classList.contains('anim-hop-soft')).toBe(true);
+
+  handlers.pointerdown({ button: 0, clientX: 100, clientY: 100 });
+  handlers.pointercancel({});
+  handlers.animationend({ target: visible(), animationName: 'hop-soft' });
+  await vi.advanceTimersByTimeAsync(800);
+  expect(invoke).not.toHaveBeenCalledWith('dock_on_drop');
 });
 
 it('a hop already running cannot dock while a later press is held', async () => {

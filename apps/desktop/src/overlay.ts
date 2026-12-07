@@ -167,7 +167,7 @@ let dragged = false;
 let menuOrigin: [number, number] = [0.5, 0.5];
 document.addEventListener('pointerdown', (event) => {
   if (event.button === 0) {
-    // A fresh press proves release; only a new drag may supersede the pending drop.
+    // A fresh press proves the previous drag released, but blocks its drop while held.
     press = [event.clientX, event.clientY];
     setDragging(false);
     dragged = false;
@@ -175,7 +175,7 @@ document.addEventListener('pointerdown', (event) => {
 });
 document.addEventListener('pointermove', (event) => {
   if (!(event.buttons & 1)) {
-    finishPress();
+    releasePress();
     setDragging(false);
     return;
   }
@@ -195,11 +195,10 @@ document.addEventListener('pointermove', (event) => {
 });
 document.addEventListener('pointerup', (event) => {
   if (event.button !== 0) return;
-  finishPress();
+  releasePress();
   setDragging(false);
 });
-// Losing the webview pointer stream does not mean the native drag released.
-document.addEventListener('pointercancel', finishPress);
+document.addEventListener('pointercancel', cancelPress);
 document.addEventListener('click', (event) => {
   if (dragged) return;
   void invoke('report_click').catch(() => {});
@@ -216,11 +215,18 @@ document.addEventListener('contextmenu', (event) => {
   }
   void invoke('show_pose_menu').catch(() => {});
 });
-globalThis.addEventListener?.('blur', finishPress);
+globalThis.addEventListener?.('blur', cancelPress);
 
-function finishPress() {
+function releasePress() {
   press = undefined;
   advanceDrop();
+}
+
+function cancelPress() {
+  if (!press) return; // An active native drag still tracks its own release.
+  // Losing the stream doesn't prove release; discard the blocked drop instead of snapping.
+  press = undefined;
+  clearNativeDrag();
 }
 
 function clearNativeDrag() {
