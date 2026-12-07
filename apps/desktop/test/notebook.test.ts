@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { readFileSync } from 'node:fs';
 import { notebookApi } from '../src/notebook';
 import { watchGrowth } from '../src/growth-ipc';
 
@@ -49,7 +50,7 @@ it('renders the projection safely and forwards quest claims', async () => {
   const root = new ElementStub('main'); const dispose = mountNotebook(root as unknown as HTMLElement, api);
   await vi.waitFor(() => expect(descendants(root).some(x => x.textContent === '<b>tên</b>')).toBe(true));
   expect(descendants(root).filter(x => x.attributes.role === 'tab').map(x => x.textContent)).toEqual(['Tổng quan','Nhiệm vụ','Thành tựu','Nhật ký','Trò chơi','Cài đặt']);
-  expect(descendants(root).some(x => x.textContent === 'Độ no: 29.85 / 100 ')).toBe(true);
+  expect(descendants(root).some(x => x.textContent === 'Độ no: 30 / 100 ')).toBe(true);
   descendants(root).find(x => x.textContent === 'Nhiệm vụ' && x.tag === 'button')!.click();
   expect(descendants(root).filter(x => /^\d+\/\d+$/.test(x.textContent)).map(x => x.textContent)).toEqual(['1/1','2/5','0/1']);
   descendants(root).find(x => x.textContent === 'Nhận thưởng' && !x.disabled)!.click();
@@ -166,4 +167,33 @@ it('invalidates a game immediately on a pack switch, even if its faces are uncha
   pending.resolve(fixture);
   await vi.waitFor(() => expect(mount).toHaveBeenCalledTimes(2));
   dispose();
+});
+
+
+it('rounds every displayed stat and its accessible value without changing the projection', async () => {
+  const view = { ...fixture, growth: { ...fixture.growth, mood: 39.49, affinity: 2000.5, satiety: 29.5 } };
+  const s = setup({ get: vi.fn().mockResolvedValue(view) }); await ready(s);
+  const meters = descendants(s.root).filter(x => x.tag === 'meter');
+  expect(meters.map(x => x.value)).toEqual([39, 2001, 30]);
+  expect(meters.map(x => x.attributes['aria-valuenow'])).toEqual(['39', '2001', '30']);
+  for (const text of ['Tâm trạng: 39 / 100 ', 'Độ thân: 2001 / 10000 ', 'Độ no: 30 / 100 ']) {
+    expect(descendants(s.root).some(x => x.textContent === text)).toBe(true);
+  }
+  expect(view.growth.satiety).toBe(29.5); s.dispose();
+});
+
+it('declares flat meter track and fill styles', () => {
+  const css = readFileSync(new URL('../src/notebook.css', import.meta.url), 'utf8');
+  for (const selector of ['meter::-webkit-meter-bar', 'meter::-webkit-meter-optimum-value', 'meter::-webkit-meter-suboptimum-value', 'meter::-webkit-meter-even-less-good-value', 'meter::-moz-meter-bar']) {
+    const block = css.split(`${selector} {`)[1]?.split('}')[0];
+    expect(block).toBeDefined();
+    expect(block).toMatch(/background(?:-image)?:\s*(?:none|#[0-9a-f]+)/i);
+    expect(block).not.toMatch(/gradient/i);
+  }
+});
+
+it('includes the notebook entry in the avatar popup', () => {
+  const main = readFileSync(new URL('../src-tauri/src/main.rs', import.meta.url), 'utf8');
+  const showMenu = main.split('fn show_pose_menu(')[1].split('fn dispatch_menu_event(')[0];
+  expect(showMenu).toMatch(/notebook::MENU_ID[\s\S]*?menu\.append\(&notebook\)[\s\S]*?window\.popup_menu\(&menu\)/);
 });
