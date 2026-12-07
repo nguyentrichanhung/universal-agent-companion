@@ -20,6 +20,9 @@ pub struct LiveContext {
     pub keyword_cue: Option<KeywordCue>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_kind: Option<ToolKind>,
+    // Validated start-event UUID, not a provider tool call ID.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_run_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_category: Option<ToolCategory>,
 }
