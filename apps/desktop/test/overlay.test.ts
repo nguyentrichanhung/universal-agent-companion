@@ -115,7 +115,7 @@ async function setupSwitch(reducedMotion: boolean, holdDecode = false) {
   });
   await import('../src/overlay');
   await vi.waitFor(() => expect(layers.some((layer) => !layer.hidden && layer.src === view.states.idle.asset_url)).toBe(true));
-  return { root, layers, switchToNew: (sameIdle = false) => switchPack?.({ payload: { ...view, states: { ...view.states, idle: { ...view.states.idle, asset_url: sameIdle ? view.states.idle.asset_url : newAsset } } } }), release, releaseDisplay, isDisplayDecoding: () => decodingDisplay, newAsset, isDecoding: () => decodingNew, offDomDecodes: () => [...offDomDecodes] };
+  return { root, layers, switchToAsset: (asset: string) => switchPack({ payload: { ...view, states: { ...view.states, idle: { ...view.states.idle, asset_url: asset } } } }), switchToNew: (sameIdle = false) => switchPack?.({ payload: { ...view, states: { ...view.states, idle: { ...view.states.idle, asset_url: sameIdle ? view.states.idle.asset_url : newAsset } } } }), release, releaseDisplay, isDisplayDecoding: () => decodingDisplay, newAsset, isDecoding: () => decodingNew, offDomDecodes: () => [...offDomDecodes] };
 }
 
 it("keeps the old pose visible until the new pack's pose decodes", async () => {
@@ -400,5 +400,25 @@ it('attention_pose_lands_without_waiting_for_squash', async () => {
     update({ state: 'waiting' });
     await new Promise((resolve) => setTimeout(resolve, 30));
     expect(layers.filter((layer) => !layer.hidden).map((layer) => layer.src)).toEqual(['waiting.png']);
+  } finally { vi.unstubAllGlobals(); }
+});
+
+
+it.each(['squash', 'pop'])('restores the visible pose when %s is superseded by a slow decode', async (phase) => {
+  try {
+    const { layers, switchToAsset, switchToNew, isDecoding } = await setupSwitch(false, true);
+    const normal = `anim-${view.states.idle.animation} anim-settle`;
+    await vi.waitFor(() => expect(layers.find((layer) => !layer.hidden)?.className).toBe(normal));
+    switchToAsset('intermediate.png');
+    await vi.waitFor(() => expect(layers.find((layer) => !layer.hidden)?.className).toBe(`anim-${phase}`), { interval: 5 });
+    const visible = layers.find((layer) => !layer.hidden)!;
+    const asset = visible.src;
+    switchToNew();
+    expect(visible.className).toBe(normal);
+    await vi.waitFor(() => expect(isDecoding()).toBe(true));
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    expect(visible.hidden).toBe(false);
+    expect(visible.src).toBe(asset);
+    expect(visible.className).toBe(normal);
   } finally { vi.unstubAllGlobals(); }
 });

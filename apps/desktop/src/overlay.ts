@@ -22,6 +22,8 @@ let cache = new LruCache<Promise<HTMLImageElement> | undefined>(2);
 const gate = new SnapshotGate();
 let active = 0;
 let generation = 0;
+let currentAnimation = '';
+let popTimer: ReturnType<typeof setTimeout> | undefined;
 let snapshot: UiSnapshot | undefined;
 let pack: PackView | undefined;
 let reducedMotion = false;
@@ -49,7 +51,11 @@ function preload(asset: string): Promise<HTMLImageElement> {
 
 function render() {
   const request = ++generation;
-  if (document.hidden || !snapshot) { swapper.cancel(); return; }
+  swapper.cancel();
+  clearTimeout(popTimer);
+  const current = layers[active];
+  if (current.className === 'anim-squash' || current.className === 'anim-pop') current.className = currentAnimation;
+  if (document.hidden || !snapshot) return;
   const pose = pack ? director.pick(new Date(), reducedMotion) : undefined;
   const modeText = modeLabel(snapshot.source, snapshot.state, scale);
   glow.hidden = !showBusyGlow(snapshot.source, snapshot.state);
@@ -71,6 +77,7 @@ function render() {
     place();
     showBadge(pose.badge);
     visible.className = animation;
+    currentAnimation = animation;
     return;
   }
   const next = layers[1 - active];
@@ -84,6 +91,7 @@ function render() {
       place();
       visible.hidden = true;
       next.className = animation;
+      currentAnimation = animation;
       next.hidden = false;
       showBadge(pose.badge);
       status.hidden = true;
@@ -93,7 +101,7 @@ function render() {
     swapper.request(land, () => { visible.className = 'anim-squash'; }, () => {
       if (generation !== request) return;
       next.className = 'anim-pop';
-      setTimeout(() => { if (generation === request) next.className = animation; }, 180);
+      popTimer = setTimeout(() => { next.className = animation; }, 180);
     });
   }).catch(() => {
     if (generation !== request) return;
