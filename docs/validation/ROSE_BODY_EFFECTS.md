@@ -1,6 +1,6 @@
 # Kiểm chứng thân thể và hiệu ứng Rose (Nhóm 1)
 
-**Chưa nghiệm thu Nhóm 1.** Vòng sửa 3 kiểm lại bám mép khi vẫn giữ chuột và sửa lỗi không bắt đầu được lượt kéo kế tiếp. Mép vật lý có vùng dành riêng và các bước pending owner bên dưới vẫn chưa nghiệm thu.
+**Chưa nghiệm thu Nhóm 1.** Vòng sửa 3 kiểm lại bám mép khi vẫn giữ chuột và sửa lỗi không bắt đầu được lượt kéo kế tiếp. Vòng sửa 4 tách lỗi căn mép vật lý khỏi việc đo hiệu năng và cài gói. Mép vật lý trái có vùng dành riêng và các bước pending owner bên dưới vẫn chưa nghiệm thu.
 
 ## Môi trường và cách chạy
 
@@ -27,4 +27,13 @@
 | Bấm chuột không lấy focus | **Đạt trong lượt kiểm** | ID active giữ nguyên qua `r3/zones-final.log` khi tắt keyboard mode. Khi bật nhưng chưa chọn Rose, kiểm ở vòng 1. |
 | Giảm chuyển động; ẩn/hiện; bóng ảnh | **Đạt các mẫu đã quan sát** | Bản cuối ghi giảm chuyển động bật, Enter phản ứng (`r3/keys-final.log`), `IsUnMapped`/`IsViewable` và hai ảnh đứng yên trước/sau ẩn giống từng điểm ảnh (`r3/passive-final.log`). Kiểm thử tự động và `r1/r1e-reduced.png` xác nhận phản ứng không hạt. Không thấy bóng trong các mẫu phản ứng, chưa kiểm toàn bộ chuỗi đổi ảnh. |
 
-[Hiệu năng](PERFORMANCE.md): chưa xác nhận **+15 MB PSS, CPU idle không tăng** với đủ mẫu trước/sau; vòng 3 dừng do thao tác ngoài kịch bản. Chủ dự án chạy Claude thật, xác minh cài bằng cơ sở dữ liệu gói hệ thống bình thường, nghiệm thu owner, kiểm macOS và thay đổi topology: **pending owner**. Trên macOS, hành vi dự kiến là Esc chỉ bỏ focus trong Rose, không chuyển về cửa sổ trước đó.
+[Hiệu năng](PERFORMANCE.md): vòng 4 đủ ba lượt 60 s mỗi bản với đầu vào bị tách khỏi tiến trình đo. PSS tăng **1,50 MB**, dưới trần +15 MB trong điều kiện này; CPU tăng quan sát **0,04 điểm phần trăm**, nằm trong khoảng sai số chồng nhau, nên chưa xác nhận CPU không tăng. Chủ dự án chạy Claude thật, xác minh cài bằng cơ sở dữ liệu gói hệ thống bình thường, nghiệm thu owner, kiểm macOS và thay đổi topology: **pending owner**. Trên macOS, hành vi dự kiến là Esc chỉ bỏ focus trong Rose, không chuyển về cửa sổ trước đó.
+
+## Vòng sửa 4: gói Linux và mép trái dành riêng
+
+- Đóng gói lại `.deb` release amd64 theo CI: `691892fcf3a3a233e3193f6fc06b106a48620341f72e2ca9d7b64970dd26b7d9`. Cài bằng `dpkg` với dependency checking và root riêng `/tmp/u2ac-live-g1/r4-dpkg`: `install ok installed`, layout và `ldd` đạt. Log `/tmp/u2ac-live-g1/r4-build.log`, `r4-ldd.log`. Trình cài của repo chép 92 ảnh WebP vào data riêng (`r4-perf.log`). Gate đầy đủ đạt (`r4-gate.status` = `0`, `r4-gate.log`): 361 kiểm thử Rust đạt, 2 bỏ qua có chủ đích; Vitest 131 + 2 đạt. Không cài đè gói thật; bước cài hệ thống bình thường vẫn **pending owner**.
+- `BadWindow` ở `r3/docks-final.log` xuất hiện lúc truy vấn ID cửa sổ cũ qua X11 giữa các lượt khởi động lại; các dòng đó không phải mẫu đo vị trí. GDK báo lỗi bộ đếm cập nhật trong lượt warm-up bị loại (`perf-r3-main.log`), cùng lượt có thao tác ngoài kịch bản; chưa xác định nguyên nhân của lỗi GDK.
+
+Retest hồi quy yêu cầu đích `(0,410)` khi cửa sổ dừng tại `(86,410)`. Lượt đỏ `/tmp/u2ac-live-g1/r4-red.log` cho thấy hàm chọn `(70,410)` theo ngưỡng 24 px của vùng làm việc. Đây không phải lỗi tệp ảnh: ở vòng 3, khoảng từ đường cắt đến mép cửa sổ là 1 px. Trong phép thử độc lập trên `:0` với gói vòng 3, yêu cầu X11 đưa riêng cửa sổ Rose tới `(0,410)` cũng được Mutter đặt thành `(70,410)`, với `_NET_WORKAREA` và focus không đổi. Đổi tọa độ đích trong Rust là chưa đủ để đạt yêu cầu trên màn hình này. Lượt kéo vòng 4 dừng trước khi gửi chuột do phát hiện con trỏ đang di chuyển (`evidence/r4/edges.log`). Khi đo lại ảnh đã có (`evidence/r4/art-gap-recheck.log`), cả ba đường cắt đều cách mép cửa sổ 1 px: cộng tọa độ X11 thì trái 71 px, phải/dưới 1 px.
+
+Chưa đổi chính sách của ứng dụng để lách vùng dành riêng của trình quản lý cửa sổ: đặc tả dùng mép ngoài vùng làm việc làm ngưỡng bám, còn tiêu chí hình ảnh yêu cầu cách mép màn hình vật lý ≤ 2 px. **Pending owner:** quyết định cách xử lý khi hai mép khác nhau hoặc cung cấp phiên không có vùng dành riêng để đo ba mép vật lý; không coi số đo trong cửa sổ là số đo tới cạnh màn hình.
