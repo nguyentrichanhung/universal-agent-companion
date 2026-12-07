@@ -127,3 +127,52 @@ Chỉ thiết lập vùng nhận chuột rỗng một lần không đủ: baseli
 Cả sáu lượt có đủ 13 mẫu PSS, WebKitWebProcess ổn định, không tiến trình con nào thoát theo mẫu CPU và không tìm thấy ánh xạ WebKitGTK 4.1/JSC bên ngoài cây trong 12 lần quét trước/sau. Tải nền 1 phút khoảng 29–46. Ảnh idle sau warm-up giống hệt ở hai bản; geometry/prefs không đổi, không có `CLICK`, `DRAG` hay `POSE_MENU`. Bộ lọc đã bỏ 2 lần nhấn chuột ở `main`, 6 ở Nhóm 1. Cả hai bản đều có một cảnh báo `gdk_window_thaw_toplevel_updates` lúc khởi động, trước mẫu đầu; không có lại trong phép đo. Lượt tìm ID lúc khởi động baseline gặp `BadWindow` một lần rồi tìm lại đúng ID trước warm-up; không dùng ID cũ để lấy mẫu.
 
 **PSS: đạt trần +15 MB trong phép đo có kiểm soát.** Trung bình 143,66 → 145,17 MB, tăng **1,50 MB** (tính từ số chưa làm tròn). **CPU không tăng: chưa kết luận.** Trung bình 1,14% → 1,18% (+0,04 điểm phần trăm), hai khoảng sai số bộ đếm trung bình chồng nhau (1,04–1,24% và 1,08–1,28%) và các lượt dao động. Các khoảng này không bao hàm nhiễu tải nền. Không xác nhận ngưỡng CPU; cần phiên yên tĩnh không cần lọc đầu vào để đo lại nếu dùng kết quả làm điều kiện nghiệm thu (**pending owner**).
+
+## Rose Nhóm 4 — chi phí hook opt-in
+
+Dùng hai binary `cargo build --locked --release -p u2ac-hook-bridge`: bản
+trước Nhóm 4 (`5d092dd`) và bản tích hợp Nhóm 4 (`10869e4`). Chạy trên một
+máy với cùng cài đặt, lưu exit code và chỉ ghi số đo, không ghi nội dung:
+
+```sh
+python3 tools/perf/hook_extended.py --baseline "$OLD_BIN/u2ac-hook" \
+  --candidate "$NEW_BIN/u2ac-hook" --runs 1000
+```
+
+Bốn nhóm tải (Claude/Codex × prompt/shell), mỗi nhóm có **1.000 mẫu cho
+mỗi bản/chế độ** sau 20 lượt làm nóng: baseline không cờ, bản mới ghi hai
+cờ `false`, bản mới ghi hai cờ `true`. Cùng một socket Unix riêng, mỗi
+lượt chạy đúng một tiến trình, đo monotonic từ ngay trước launch đến exit
+(gồm I/O với hook; kiểm dòng nhận được sau mốc exit). Xen kẽ một đầu vào
+ngắn và một đầu vào vượt giới hạn 4 KiB prompt / 1 KiB shell để dùng hết
+phần đầu bộ phân loại. Tất cả là dữ liệu tổng hợp. Ngoài lượt đo, kiểm
+bản mới khi không có tệp cờ. Thiếu/dư dòng, đổi byte `1.1` (trừ UUID/giờ
+mẫu), dữ liệu ngoài hợp đồng hint hoặc tiến trình có log đều làm lệnh thất
+bại. p95 là nearest-rank; `on − baseline ≤ 2 ms` cho **từng** nhóm, so
+trên số chưa làm tròn.
+
+Lượt quan sát 07/12/2026: Ubuntu 22.04.5, Linux `5.15.0-204-generic`,
+Xeon Gold 6230 (40 CPU logic), RAM 125 GiB, Cargo 1.100.1, Python 3.14.8.
+Máy dùng chung (load một phút 29,58 → 27,80; có build nền), không cần GUI.
+
+| Provider / đường hook | Baseline p95, ms | Bản mới tắt, ms | Bản mới bật, ms | Bật − baseline, ms |
+|---|---:|---:|---:|---:|
+| Claude / prompt | 3,550 | 3,692 | 4,162 | +0,612 |
+| Claude / shell | 3,670 | 3,722 | 3,717 | +0,047 |
+| Codex / prompt | 3,677 | 3,801 | 3,960 | +0,282 |
+| Codex / shell | 3,799 | 4,020 | 4,557 | +0,758 |
+
+Lượt trên đủ 12.000 mẫu và cả bốn so sánh đều đạt ngân sách, exit 0.
+Lượt lặp sau khi bổ sung kiểm tra trùng khóa JSON (vẫn trên máy dùng chung,
+load 25,38 → 28,33) cũng exit 0:
+
+| Provider / đường hook | Baseline p95, ms | Bản mới tắt, ms | Bản mới bật, ms | Bật − baseline, ms |
+|---|---:|---:|---:|---:|
+| Claude / prompt | 5,615 | 6,042 | 4,512 | −1,103 |
+| Claude / shell | 3,984 | 4,145 | 4,710 | +0,726 |
+| Codex / prompt | 6,130 | 5,077 | 7,296 | +1,166 |
+| Codex / shell | 6,334 | 6,921 | 4,752 | −1,582 |
+
+Chưa phải phiên đo độc quyền: **pending owner** chạy lại cùng lệnh,
+không build nền, ghi tải đầu/cuối và phiên bản hai binary. Không dùng
+bảng này để kết luận CPU/PSS hay độ trễ khung hình của desktop.

@@ -49,6 +49,7 @@
     "active": true,
     "linux": {
       "deb": {
+        "depends": ["gstreamer1.0-plugins-good"],
         "files": {
           "/usr/share/u2ac/plugin": "../../../integrations/plugin"
         }

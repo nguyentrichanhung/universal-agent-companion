@@ -2,6 +2,8 @@
 
 **Trạng thái: ACCEPTED** — người dùng duyệt baseline tại G0, 2026-12-03. Các ý `proposed` trong thân ADR là phạm vi P1 trở đi.
 
+Xem [ADR-008](ADR-008-optional-extended-features.md) cho map pose, điều kiện thoại và MP3 cục bộ tùy chọn. Các giới hạn an toàn và quyền ảnh vẫn áp dụng.
+
 ## Bối cảnh và quyết định đề xuất
 
 `proposed`: Dùng manifest v1 độc lập nhân vật, PNG/WebP trong suốt, canvas vuông cùng tỉ lệ và neo giữa đáy; 768/1024 px khuyến nghị, chấp nhận 512 px. Bắt buộc fallback `idle`, pose thiếu dùng fallback; chỉ tên animation dựng sẵn, không script/HTML/URL ngoài. Chọn pose theo trạng thái chuẩn, không dùng `tool_overrides` theo từ khóa từ upstream. Import nguyên tử, giới hạn cả kích thước decode, tổng pack và cache; giảm chuyển động và dừng animation khi ẩn. Ngưỡng decode/tổng pack cần được xác định và kiểm thử ở sản phẩm (`proposed`), không phải ràng buộc đã có trong schema spike.

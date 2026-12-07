@@ -83,20 +83,32 @@ script dùng bộ cài gói đi kèm. Ảnh Rose không nằm trong bản phát 
 ## Nâng cấp, gỡ và quay về bản trước
 
 - **Nâng cấp:** thoát U2AC, cài bản mới thay bản cũ rồi chạy `u2ac-setup
-  install` của bản mới để cập nhật cả plugin và lệnh hook. App mới nhận
-  sự kiện từ hook cũ, nhưng app cũ không nhận sự kiện từ hook mới.
+  install` của bản mới. Cập nhật `.deb` không thay hook đã cài cho provider;
+  chạy lại lệnh cài để dùng các công tắc phân loại mới. App mới nhận `1.0`,
+  `1.1` và `1.2`; hook trước Nhóm 4 vẫn gửi `1.1`. Hook mới chỉ gửi `1.2`
+  khi thật sự có hint. App trước Nhóm 4 không nhận `1.2`.
 - **Gỡ:** thoát U2AC và chạy `u2ac-setup uninstall` (trên macOS:
   `/Applications/U2AC.app/Contents/MacOS/u2ac-setup uninstall`) trước khi
   xoá `U2AC.app` hoặc chạy `sudo apt remove u2ac` trên Ubuntu. U2AC không
   xoá các phê duyệt hook mà bạn đã lưu trong Codex.
-- **Quay về bản trước:** khi bản hiện tại còn trên máy, thoát app và gỡ
-  plugin/hook bằng `u2ac-setup uninstall` của bản đó. Sau đó thay app bằng
-  bản trước và **chạy `u2ac-setup install` của chính bản trước**. Nếu chỉ
-  thay app, hook mới vẫn gửi sự kiện theo định dạng mới nên app cũ không
-  phản ứng. Với bản 0.1.0, dùng artefact macOS chứa `U2AC.app.zip` và chạy
-  `bin/u2ac-setup install` từ thư mục đã giải nén ở vị trí cố định; giữ
-  `bin` và `share` cạnh nhau. Trên Linux, bản 0.1.0 chưa có `.deb`; gỡ
-  gói hiện tại và dùng lại bộ đã build ở chế độ release của bản 0.1.0.
+- **Quay về bản trước:** nếu có thể, tắt **Chủ đề prompt** và **Loại lệnh
+  shell** trong bản mới, rồi thoát app. Nếu còn `features.json` trong thư
+  mục socket riêng của app đã thoát, xóa **chỉ** tệp đó (không xóa cả thư
+  mục): trên Ubuntu, thường là `$XDG_RUNTIME_DIR/u2ac/features.json` hoặc
+  `/tmp/u2ac-$(id -u)/features.json` khi không có `XDG_RUNTIME_DIR`; trên
+  macOS là `$(getconf DARWIN_USER_TEMP_DIR)/u2ac/features.json`. Nếu đã tự
+  đặt `U2AC_SOCKET`, dùng thư mục cha của socket đó. Gỡ plugin/hook bằng
+  `u2ac-setup uninstall` của bản hiện tại trước khi thay app, sau đó
+  **chạy `u2ac-setup install` của chính bản trước** theo
+  [ADR-007](adr/ADR-007-single-character-notices.md). Không tắt tất cả sự
+  kiện: hook cũ khôi phục định dạng mà app cũ hiểu. Với bản 0.1.0, dùng
+  artefact macOS chứa `U2AC.app.zip` và chạy `bin/u2ac-setup install` từ
+  thư mục đã giải nén ở vị trí cố định; giữ `bin` và `share` cạnh nhau.
+  Trên Linux, bản 0.1.0 chưa có `.deb`; gỡ gói hiện tại và dùng lại bộ đã
+  build ở chế độ release của bản 0.1.0.
+
+[Phạm vi opt-in và quyền giọng Rose](adr/ADR-008-optional-extended-features.md)
+· [Kiểm định phát hành](validation/ROSE_EXTENDED.md).
 
 ## Giới hạn đã biết
 
