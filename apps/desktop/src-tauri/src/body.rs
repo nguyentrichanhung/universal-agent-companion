@@ -70,34 +70,56 @@ pub fn dock_target(
     available: &[DockSide],
     threshold: i32,
 ) -> Option<(DockSide, i32, i32)> {
-    let x = i64::from(work.x);
-    let y = i64::from(work.y);
-    let right = x + i64::from(work.w);
-    let bottom = y + i64::from(work.h);
     let mut best = None;
     for side in [DockSide::Bottom, DockSide::Left, DockSide::Right] {
         let distance = edge_distance(win, work, side);
         if !available.contains(&side) || distance > i64::from(threshold) {
             continue;
         }
-        let shared = others.iter().any(|other| {
-            let ox = i64::from(other.x);
-            let oy = i64::from(other.y);
-            let oright = ox + i64::from(other.w);
-            let obottom = oy + i64::from(other.h);
-            match side {
-                DockSide::Left => (oright - x).abs() <= 1 && oy < bottom && obottom > y,
-                DockSide::Right => (ox - right).abs() <= 1 && oy < bottom && obottom > y,
-                DockSide::Bottom => (oy - bottom).abs() <= 1 && ox < right && oright > x,
-            }
-        });
-        if shared || best.as_ref().is_some_and(|(d, _, _, _)| *d <= distance) {
+        if edge_shared(work, others, side)
+            || best.as_ref().is_some_and(|(d, _, _, _)| *d <= distance)
+        {
             continue;
         }
         let (px, py) = resized_position(win, win.w, win.h, work, Some(side));
         best = Some((distance, side, px, py));
     }
     best.map(|(_, side, x, y)| (side, x, y))
+}
+
+fn edge_shared(area: Rect, others: &[Rect], side: DockSide) -> bool {
+    let x = i64::from(area.x);
+    let y = i64::from(area.y);
+    let right = x + i64::from(area.w);
+    let bottom = y + i64::from(area.h);
+    others.iter().any(|other| {
+        let ox = i64::from(other.x);
+        let oy = i64::from(other.y);
+        let oright = ox + i64::from(other.w);
+        let obottom = oy + i64::from(other.h);
+        match side {
+            DockSide::Left => (oright - x).abs() <= 1 && oy < bottom && obottom > y,
+            DockSide::Right => (ox - right).abs() <= 1 && oy < bottom && obottom > y,
+            DockSide::Bottom => (oy - bottom).abs() <= 1 && ox < right && oright > x,
+        }
+    })
+}
+
+pub fn dock_target_on_monitors(
+    win: Rect,
+    work: Rect,
+    other_work: &[Rect],
+    available: &[DockSide],
+    threshold: i32,
+    monitor: Rect,
+    other_monitors: &[Rect],
+) -> Option<(DockSide, i32, i32)> {
+    let outer: Vec<_> = available
+        .iter()
+        .copied()
+        .filter(|side| !edge_shared(monitor, other_monitors, *side))
+        .collect();
+    dock_target(win, work, other_work, &outer, threshold)
 }
 
 #[cfg(test)]
@@ -156,6 +178,50 @@ mod tests {
                 &[rect(1000, 0, 1000, 800)],
                 SIDES,
                 24
+            ),
+            None
+        );
+    }
+    #[test]
+    fn physical_shared_edge_is_excluded_when_work_areas_are_inset() {
+        let monitor = rect(0, 0, 1000, 800);
+        let others = [rect(1000, 0, 1000, 800)];
+        let work = rect(0, 0, 1000, 800);
+        let other_work = [rect(1010, 0, 990, 800)];
+        assert_eq!(
+            dock_target_on_monitors(
+                rect(900, 100, 100, 100),
+                work,
+                &other_work,
+                SIDES,
+                24,
+                monitor,
+                &others
+            ),
+            None
+        );
+        assert_eq!(
+            dock_target_on_monitors(
+                rect(0, 100, 100, 100),
+                work,
+                &other_work,
+                SIDES,
+                24,
+                monitor,
+                &others
+            ),
+            Some((DockSide::Left, 0, 100))
+        );
+        // Also exclude an inset on the current monitor's work area.
+        assert_eq!(
+            dock_target_on_monitors(
+                rect(890, 100, 100, 100),
+                rect(0, 0, 990, 800),
+                &other_work,
+                SIDES,
+                24,
+                monitor,
+                &others
             ),
             None
         );

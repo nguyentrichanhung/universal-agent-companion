@@ -20,7 +20,9 @@ use tauri_plugin_dialog::{DialogExt, FilePath};
 use u2ac_character_pack::{recover, PackEntry, PackView, ValidPack, BUNDLED_ID};
 use u2ac_companion_core::{NoticeList, Source, UiSnapshot};
 use u2ac_desktop::{
-    body::{dock_target, on_drag_start, resized_position, still_docked, DockSide, Rect},
+    body::{
+        dock_target_on_monitors, on_drag_start, resized_position, still_docked, DockSide, Rect,
+    },
     ingress::{self, ControlMsg, EventInbox},
     notice::{self, NOTICE_WINDOW},
     packs::{self, PackSnapshots, ASSET_ERROR},
@@ -505,6 +507,15 @@ fn work_rect(monitor: &tauri::Monitor) -> Rect {
     }
 }
 
+fn monitor_rect(monitor: &tauri::Monitor) -> Rect {
+    Rect {
+        x: monitor.position().x,
+        y: monitor.position().y,
+        w: monitor.size().width,
+        h: monitor.size().height,
+    }
+}
+
 #[tauri::command]
 fn dock_on_drop(
     window: WebviewWindow,
@@ -516,12 +527,20 @@ fn dock_on_drop(
         .map_err(|_| "Không tìm được màn hình")?
         .ok_or("Không tìm được màn hình")?;
     let work = work_rect(&monitor);
-    let others: Vec<_> = window
+    let monitors = window
         .available_monitors()
-        .map_err(|_| "Không tìm được màn hình")?
+        .map_err(|_| "Không tìm được màn hình")?;
+    let other_monitors: Vec<_> = monitors
         .iter()
         .filter(|other| other.position() != monitor.position() || other.size() != monitor.size())
-        .map(work_rect)
+        .collect();
+    let others: Vec<_> = other_monitors
+        .iter()
+        .map(|other| work_rect(other))
+        .collect();
+    let physical_others: Vec<_> = other_monitors
+        .iter()
+        .map(|other| monitor_rect(other))
         .collect();
     let available = {
         let pack = shell.pack.lock().unwrap();
@@ -541,12 +560,14 @@ fn dock_on_drop(
         }
     };
     let win = window_rect(&window).map_err(|_| "Không tìm được cửa sổ")?;
-    let target = dock_target(
+    let target = dock_target_on_monitors(
         win,
         work,
         &others,
         &available,
         (24.0 * monitor.scale_factor()).round() as i32,
+        monitor_rect(&monitor),
+        &physical_others,
     );
     if let Some((_, x, y)) = target {
         window
