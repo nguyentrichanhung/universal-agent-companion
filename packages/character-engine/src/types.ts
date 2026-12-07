@@ -49,6 +49,8 @@ export type DockSide = 'left' | 'right' | 'bottom';
 export interface DockPose { pose: string; inset: number }
 export type Dock = Partial<Record<DockSide, DockPose>>;
 export type Effect = 'hearts' | 'anger' | 'sparkle';
+export type ReactionKind = 'zone' | 'busy' | 'burst' | 'menu';
+export interface Reaction { kind: ReactionKind; effect: Effect | null }
 export interface Interactions {
   dock: Dock;
   zones: Zone[];

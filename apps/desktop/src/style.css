@@ -16,6 +16,14 @@
   border: 1px solid #d9cfc8;
   border-radius: 28px;
 }
+#glow {
+  position: absolute;
+  bottom: 4%;
+  width: 70%;
+  height: 14%;
+  background: radial-gradient(ellipse, rgba(120, 170, 230, 0.35), transparent);
+  pointer-events: none;
+}
 .overlay img {
   position: absolute;
   inset: 0;
