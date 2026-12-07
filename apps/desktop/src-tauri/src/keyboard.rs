@@ -1,0 +1,332 @@
+use std::{
+    cell::RefCell,
+    thread,
+    time::{Duration, Instant},
+};
+use tauri::{
+    menu::{CheckMenuItem, MenuItem},
+    AppHandle, Emitter, LogicalPosition, Manager, PhysicalPosition, WebviewWindow, Window,
+};
+use tauri_plugin_global_shortcut::{Error as ShortcutError, GlobalShortcutExt, ShortcutState};
+use u2ac_desktop::body::{nudged_position, still_docked, Rect};
+
+use crate::{
+    notice, require_window, size_fits_work_area, window_rect, work_rect, Shell, PREFS_EVENT,
+};
+
+const SHORTCUT: &str = "CommandOrControl+Alt+R";
+const FOCUS_TIMEOUT_MS: u64 = 1000;
+pub const MODE_ITEM: &str = "keyboard";
+pub const FOCUS_ITEM: &str = "focus-rose";
+
+struct FocusRequest {
+    started: Instant,
+    focused: bool,
+    #[cfg(target_os = "linux")]
+    previous: Option<gtk::gdk::Window>,
+}
+
+// GDK objects are main-thread-only, as are the focus transitions.
+thread_local! {
+    static REQUEST: RefCell<Option<FocusRequest>> = const { RefCell::new(None) };
+}
+
+pub struct KeyboardTray {
+    pub mode: CheckMenuItem<tauri::Wry>,
+    pub focus: MenuItem<tauri::Wry>,
+}
+
+impl KeyboardTray {
+    pub fn new(app: &AppHandle, on: bool) -> tauri::Result<Self> {
+        Ok(Self {
+            mode: CheckMenuItem::with_id(
+                app,
+                MODE_ITEM,
+                tray_label(on, false),
+                true,
+                on,
+                None::<&str>,
+            )?,
+            focus: MenuItem::with_id(app, FOCUS_ITEM, "Chọn Rose", on, None::<&str>)?,
+        })
+    }
+
+    pub fn apply(&self, app: &AppHandle, on: bool) {
+        let result = set_keyboard_mode(app, on).map_err(|error| {
+            eprintln!("Không cập nhật được phím tắt bàn phím: {error}");
+        });
+        let (enabled, label) = apply_mode_result(on, result);
+        let _ = self.mode.set_checked(enabled);
+        let _ = self.mode.set_text(label);
+        let _ = self.focus.set_enabled(enabled);
+        if !enabled {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = release(&window);
+            }
+        }
+    }
+}
+
+pub fn toggle(app: &AppHandle) {
+    let shell = app.state::<Shell>();
+    let prefs = {
+        let mut settings = shell.settings.lock().unwrap();
+        settings.prefs.keyboard_mode = !settings.prefs.keyboard_mode;
+        settings.changed();
+        settings.prefs.clone()
+    };
+    shell.keyboard.apply(app, prefs.keyboard_mode);
+    let _ = app.emit(PREFS_EVENT, prefs);
+}
+
+pub fn tray_label(on: bool, failed: bool) -> &'static str {
+    if on && failed {
+        "Chế độ bàn phím (phím tắt bị trùng)"
+    } else {
+        "Chế độ bàn phím"
+    }
+}
+
+fn apply_mode_result(on: bool, register: Result<(), ()>) -> (bool, &'static str) {
+    (on, tray_label(on, register.is_err()))
+}
+
+pub fn set_keyboard_mode(app: &AppHandle, on: bool) -> Result<(), ShortcutError> {
+    let shortcuts = app.global_shortcut();
+    if on {
+        shortcuts.on_shortcut(SHORTCUT, |app, _, event| {
+            if event.state == ShortcutState::Pressed {
+                focus_avatar(app);
+            }
+        })
+    } else if shortcuts.is_registered(SHORTCUT) {
+        shortcuts.unregister(SHORTCUT)
+    } else {
+        Ok(())
+    }
+}
+
+pub fn focus_avatar(app: &AppHandle) {
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let shell = handle.state::<Shell>();
+        if !shell.settings.lock().unwrap().prefs.keyboard_mode {
+            return;
+        }
+        if let Some(window) = handle.get_webview_window("main") {
+            if let Err(error) = request_focus(&window, &shell) {
+                eprintln!("Không chọn được Rose: {error}");
+            }
+        }
+    });
+}
+
+fn request_focus(window: &WebviewWindow, shell: &Shell) -> tauri::Result<()> {
+    if window.is_focused()? {
+        // On macOS, Esc can blur the DOM without releasing native focus.
+        return window.emit_to("main", "u2ac://keyboard-focus", ());
+    }
+    if REQUEST.with_borrow(Option::is_some) {
+        return Ok(());
+    }
+    #[cfg(target_os = "linux")]
+    let gtk_window = window.gtk_window()?;
+    #[cfg(target_os = "linux")]
+    let previous = active_window(&gtk_window);
+
+    if !window.is_visible()? {
+        // Tauri queues GTK show, but Tao ignores set_focus while GTK is still hidden.
+        #[cfg(target_os = "linux")]
+        gtk::prelude::WidgetExt::show_all(&gtk_window);
+        #[cfg(not(target_os = "linux"))]
+        window.show()?;
+        notice::sync_visibility(window, &shell.current_notices(), true);
+    }
+    window.set_focusable(true)?;
+    let started = Instant::now();
+    REQUEST.with_borrow_mut(|request| {
+        *request = Some(FocusRequest {
+            started,
+            focused: false,
+            #[cfg(target_os = "linux")]
+            previous,
+        });
+    });
+    if let Err(error) = window.set_focus() {
+        let _ = release(window);
+        return Err(error);
+    }
+    let window = window.clone();
+    thread::spawn(move || {
+        thread::sleep(Duration::from_millis(FOCUS_TIMEOUT_MS));
+        let handle = window.app_handle().clone();
+        let _ = handle.run_on_main_thread(move || {
+            let revert = REQUEST.with_borrow(|request| {
+                request.as_ref().is_some_and(|request| {
+                    request.started == started
+                        && focus_should_revert(
+                            0,
+                            started.elapsed().as_millis() as u64,
+                            request.focused,
+                        )
+                })
+            });
+            if revert {
+                REQUEST.take();
+                let _ = window.set_focusable(false);
+            }
+        });
+    });
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn active_window(window: &gtk::ApplicationWindow) -> Option<gtk::gdk::Window> {
+    use gtk::{
+        gdk,
+        glib::translate::{from_glib_full, ToGlibPtr},
+        prelude::WidgetExt,
+    };
+
+    let screen = WidgetExt::screen(window)?;
+    // gtk-rs omits this deprecated GDK3 API. It returns a nullable, owned reference.
+    let active: Option<gdk::Window> = unsafe {
+        from_glib_full(gdk::ffi::gdk_screen_get_active_window(
+            screen.to_glib_none().0,
+        ))
+    };
+    active.filter(|active| window.window().as_ref() != Some(active))
+}
+
+pub fn focus_should_revert(requested_at_ms: u64, now_ms: u64, focused: bool) -> bool {
+    !focused && now_ms.saturating_sub(requested_at_ms) >= FOCUS_TIMEOUT_MS
+}
+
+pub fn on_focus(window: &Window, focused: bool) {
+    if focused {
+        REQUEST.with_borrow_mut(|request| {
+            if let Some(request) = request {
+                request.focused = true;
+            }
+        });
+    } else {
+        REQUEST.take();
+        let _ = window.set_focusable(false);
+    }
+}
+
+pub fn release(window: &WebviewWindow) -> tauri::Result<()> {
+    let request = REQUEST.take();
+    #[cfg(target_os = "linux")]
+    if let Some(previous) = request.and_then(|request| request.previous) {
+        if !previous.is_destroyed() {
+            previous.focus(gtk::gdk::ffi::GDK_CURRENT_TIME as u32);
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    drop(request);
+    // Tauri does not expose NSApp.deactivate; on macOS only the overlay control blurs.
+    window.set_focusable(false)
+}
+
+#[tauri::command]
+pub fn release_focus(window: WebviewWindow) -> Result<(), &'static str> {
+    require_window(&window, "main")?;
+    let handle = window.app_handle().clone();
+    handle
+        .run_on_main_thread(move || {
+            if let Err(error) = release(&window) {
+                eprintln!("Không bỏ được focus khỏi Rose: {error}");
+            }
+        })
+        .map_err(|_| "Không bỏ được focus khỏi Rose")
+}
+
+fn nudge_ok(dx: i32, dy: i32) -> bool {
+    (-40..=40).contains(&dx) && (-40..=40).contains(&dy)
+}
+
+#[tauri::command]
+pub fn nudge_window(
+    window: WebviewWindow,
+    shell: tauri::State<'_, Shell>,
+    dx: i32,
+    dy: i32,
+) -> Result<(), &'static str> {
+    require_window(&window, "main")?;
+    if !nudge_ok(dx, dy) {
+        return Err("Bước di chuyển quá lớn");
+    }
+    let monitor = window
+        .current_monitor()
+        .map_err(|_| "Không tìm được màn hình")?
+        .ok_or("Không tìm được màn hình")?;
+    let work = work_rect(&monitor);
+    let win = window_rect(&window).map_err(|_| "Không tìm được cửa sổ")?;
+    if !size_fits_work_area(win.w, win.h, work.w, work.h) {
+        return Err("Kích cỡ không vừa vùng làm việc");
+    }
+    let scale = window
+        .scale_factor()
+        .map_err(|_| "Không đọc được tỉ lệ màn hình")?;
+    let delta = LogicalPosition::new(dx, dy).to_physical::<i32>(scale);
+    let (x, y) = nudged_position(win, work, delta.x, delta.y);
+    if (x, y) == (win.x, win.y) {
+        return Ok(());
+    }
+    // The existing Moved handler saves the actual position, just like a drag.
+    window
+        .set_position(PhysicalPosition::new(x, y))
+        .map_err(|_| "Không di chuyển được cửa sổ")?;
+    let updated = {
+        let mut settings = shell.settings.lock().unwrap();
+        if settings
+            .prefs
+            .docked
+            .is_some_and(|side| !still_docked(Rect { x, y, ..win }, work, side))
+        {
+            settings.prefs.docked = None;
+            settings.changed();
+            Some(settings.prefs.clone())
+        } else {
+            None
+        }
+    };
+    if let Some(prefs) = updated {
+        let _ = window.app_handle().emit(PREFS_EVENT, prefs);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{apply_mode_result, focus_should_revert, nudge_ok};
+
+    #[test]
+    fn nudge_rejects_large_steps() {
+        assert!(nudge_ok(-40, 40));
+        assert!(!nudge_ok(41, 0));
+        assert!(!nudge_ok(0, -41));
+        assert!(!nudge_ok(i32::MIN, 0));
+    }
+
+    #[test]
+    fn shortcut_failure_keeps_mode_on_and_flags_tray() {
+        assert_eq!(
+            apply_mode_result(true, Err(())),
+            (true, "Chế độ bàn phím (phím tắt bị trùng)")
+        );
+        assert_eq!(apply_mode_result(true, Ok(())), (true, "Chế độ bàn phím"));
+        assert_eq!(
+            apply_mode_result(false, Err(())),
+            (false, "Chế độ bàn phím")
+        );
+    }
+
+    #[test]
+    fn focus_reverts_when_never_gained() {
+        assert!(!focus_should_revert(0, 999, false));
+        assert!(focus_should_revert(0, 1000, false));
+        assert!(!focus_should_revert(0, 5000, true));
+    }
+}
