@@ -54,6 +54,16 @@
         "text"
       ],
       "additionalProperties": false,
+      "if": {
+        "required": ["audio"]
+      },
+      "then": {
+        "properties": {
+          "text": {
+            "not": { "pattern": "\\{ten\\}" }
+          }
+        }
+      },
       "properties": {
         "text": {
           "type": "string",
@@ -63,6 +73,24 @@
         },
         "pose": {
           "type": "string"
+        },
+        "audio": {
+          "type": "object",
+          "required": [
+            "anh",
+            "chị"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "anh": {
+              "type": "string",
+              "pattern": "^voice/anh/[a-z0-9][a-z0-9_-]{0,63}\\.mp3(?![\\s\\S])"
+            },
+            "chị": {
+              "type": "string",
+              "pattern": "^voice/chi/[a-z0-9][a-z0-9_-]{0,63}\\.mp3(?![\\s\\S])"
+            }
+          }
         },
         "when": {
           "type": "object",

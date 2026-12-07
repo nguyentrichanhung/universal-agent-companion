@@ -720,6 +720,16 @@
         "text"
       ],
       "additionalProperties": false,
+      "if": {
+        "required": ["audio"]
+      },
+      "then": {
+        "properties": {
+          "text": {
+            "not": { "pattern": "\\{ten\\}" }
+          }
+        }
+      },
       "properties": {
         "text": {
           "type": "string",
@@ -729,6 +739,22 @@
         },
         "pose": {
           "type": "string"
+        },
+        "audio": {
+          "type": "object",
+          "required": [
+            "anh",
+            "chị"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "anh": {
+              "type": "string"
+            },
+            "chị": {
+              "type": "string"
+            }
+          }
         },
         "when": {
           "type": "object",

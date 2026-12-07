@@ -94,6 +94,18 @@ pub fn pack_view(p: &ValidPack, url_for: impl Fn(&Path) -> String) -> PackView {
             (id.clone(), resolved)
         })
         .collect();
+    let mut dialogue = p.dialogue.clone();
+    if let Some(dialogue) = &mut dialogue {
+        for audio in dialogue
+            .lines
+            .values_mut()
+            .flatten()
+            .filter_map(|line| line.audio.as_mut())
+        {
+            audio.anh = url_for(&p.dir.join(&audio.anh));
+            audio.chi = url_for(&p.dir.join(&audio.chi));
+        }
+    }
     PackView {
         schema_version: "1.0".into(),
         id: m.id.clone(),
@@ -112,6 +124,6 @@ pub fn pack_view(p: &ValidPack, url_for: impl Fn(&Path) -> String) -> PackView {
         poses,
         interactions: m.interactions.clone(),
         warnings: p.warnings.clone(),
-        dialogue: p.dialogue.clone(),
+        dialogue,
     }
 }

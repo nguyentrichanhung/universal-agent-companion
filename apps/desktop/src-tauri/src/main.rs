@@ -1024,8 +1024,7 @@ fn register_snapshot_view(
 ) -> Result<PackView, &'static str> {
     let version = PACK_VERSION.fetch_add(1, Ordering::Relaxed);
     let urls = pack
-        .files
-        .iter()
+        .asset_files()
         .map(|path| {
             window
                 .convert_file_src(path, None)
@@ -1034,7 +1033,7 @@ fn register_snapshot_view(
         .collect::<tauri::Result<HashMap<_, _>>>()
         .map_err(|_| ASSET_ERROR)?;
     let scope = window.app_handle().asset_protocol_scope();
-    for path in &pack.files {
+    for path in urls.keys() {
         scope.allow_file(path).map_err(|_| ASSET_ERROR)?;
     }
     // Do not revoke old grants: the outgoing view may still be decoding an image.

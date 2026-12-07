@@ -34,6 +34,18 @@ pub struct ValidPack {
     pub dialogue: Option<crate::dialogue::Dialogue>,
     pub warnings: Vec<String>,
 }
+impl ValidPack {
+    /// Only media is exposed to the WebView; dialogue JSON is copied, not served.
+    pub fn asset_files(&self) -> impl Iterator<Item = &PathBuf> {
+        self.files.iter().filter(|path| {
+            matches!(
+                path.extension().and_then(|s| s.to_str()),
+                Some("png" | "webp" | "mp3")
+            )
+        })
+    }
+}
+
 fn walk(dir: &Path, total: &mut u64, errors: &mut Vec<PackError>) {
     let entries = match fs::read_dir(dir) {
         Ok(x) => x,
@@ -191,31 +203,24 @@ pub fn validate_dir(dir: &Path) -> Result<ValidPack, Vec<PackError>> {
     let mut dialogue = None;
     let mut warnings = Vec::new();
     if let Some(reference) = &manifest.dialogue {
-        let file = &reference.file;
-        let result = (|| -> Result<_, String> {
+        let path = Path::new(&reference.file);
+        let result = (|| {
             let source = crate::install::Source::open(&dir).map_err(|_| "không mở được thư mục")?;
-            let input = source
-                .open_file(Path::new(file))
-                .map_err(|_| "không mở được thoại an toàn")?;
-            let mut bytes = Vec::new();
-            input
-                .take(512 * 1024 + 1)
-                .read_to_end(&mut bytes)
-                .map_err(|_| "không đọc được thoại")?;
-            if bytes.len() > 512 * 1024 {
-                return Err("thoại vượt quá 512 KiB".into());
-            }
-            let parsed: crate::dialogue::Dialogue =
-                serde_json::from_slice(&bytes).map_err(|_| "JSON thoại không hợp lệ")?;
+            let parsed = crate::dialogue::load(&source, path)?;
             let warnings = crate::dialogue::validate(&parsed, &manifest)?;
             Ok((parsed, warnings))
         })();
         match result {
             Ok((parsed, w)) => {
+                match crate::voice::voice_files(&dir, &parsed) {
+                    Ok(paths) => files.extend(paths.into_iter().map(|path| dir.join(path))),
+                    Err(e) => errors.extend(e),
+                }
+                files.insert(dir.join(path));
                 dialogue = Some(parsed);
                 warnings = w;
             }
-            Err(e) => errors.push(PackError::File(dir.join(file), e)),
+            Err(e) => errors.push(PackError::File(dir.join(path), e)),
         }
     }
     if errors.is_empty() {

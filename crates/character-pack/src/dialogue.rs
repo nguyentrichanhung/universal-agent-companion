@@ -1,6 +1,13 @@
-use crate::manifest::{present_option, PackManifest, WEATHER_KINDS};
+use crate::{
+    install::Source,
+    manifest::{present_option, PackManifest, WEATHER_KINDS},
+};
 use serde::{de::value::StrDeserializer, Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io::Read,
+    path::Path,
+};
 use u2ac_event_protocol::event::{label_char_ok, Keyword, ToolKind, Topic};
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -30,6 +37,19 @@ pub struct DialogueLine {
     pub pose: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub when: Option<DialogueWhen>,
+    #[serde(
+        default,
+        deserialize_with = "present_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub audio: Option<DialogueAudio>,
+}
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct DialogueAudio {
+    pub anh: String,
+    #[serde(rename = "chị")]
+    pub chi: String,
 }
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -55,6 +75,23 @@ pub enum MoodTier {
     Low,
     Mid,
     High,
+}
+
+pub(crate) const MAX_DIALOGUE_BYTES: u64 = 512 * 1024;
+
+pub(crate) fn load(source: &Source, file: &Path) -> Result<Dialogue, String> {
+    let input = source
+        .open_file(file)
+        .map_err(|_| "không mở được thoại an toàn")?;
+    let mut bytes = Vec::new();
+    input
+        .take(MAX_DIALOGUE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| "không đọc được thoại")?;
+    if bytes.len() as u64 > MAX_DIALOGUE_BYTES {
+        return Err("thoại vượt quá 512 KiB".into());
+    }
+    serde_json::from_slice(&bytes).map_err(|_| "JSON thoại không hợp lệ".into())
 }
 
 pub(crate) fn reference_ok(reference: &DialogueRef) -> bool {
