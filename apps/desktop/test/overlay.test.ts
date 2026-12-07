@@ -306,6 +306,8 @@ it('native_drag_ends_when_window_stops_moving', async () => {
     expect(shown()).toEqual(['d.png']);
     await vi.waitFor(() => expect(shown()).toEqual([view.states.idle.asset_url]), { timeout: 1500 });
     handlers.animationend({ target: visible(), animationName: 'hop-soft' });
+    // Finish the async native drop before tearing down the document stub.
+    await new Promise<void>(resolve => setTimeout(resolve, 0));
   } finally { vi.unstubAllGlobals(); }
 });
 
@@ -318,6 +320,8 @@ it('pointer_move_without_button_ends_drag', async () => {
     handlers.pointermove({ buttons: 0, clientX: 130, clientY: 130 });
     await vi.waitFor(() => expect(shown()).toEqual([view.states.idle.asset_url]));
     handlers.animationend({ target: visible(), animationName: 'hop-soft' });
+    // Finish the async native drop before tearing down the document stub.
+    await new Promise<void>(resolve => setTimeout(resolve, 0));
   } finally { vi.unstubAllGlobals(); }
 });
 

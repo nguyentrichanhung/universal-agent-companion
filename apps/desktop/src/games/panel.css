@@ -1,0 +1,19 @@
+.game-panel { color: #302323; }
+.game-panel .game-choices { display: flex; flex-wrap: wrap; gap: .5rem; }
+.game-panel button { background: #fff; color: #302323; border: 1px solid #74534c; border-radius: .35rem; font: inherit; padding: .45rem .65rem; cursor: pointer; }
+.game-panel button[aria-disabled='true'] { color: #514a47; background: #e4ddd9; cursor: default; }
+.game-panel :focus-visible { outline: 3px solid #075b91; outline-offset: 2px; z-index: 1; }
+.game-panel .game-status { min-height: 1.5em; margin: .35rem 0; }
+.game-panel .game-hud { position: relative; margin: .25rem 0 .55rem; font-variant-numeric: tabular-nums; }
+.game-panel .game-score { display: inline-block; min-width: 7rem; font-weight: 650; }
+.game-panel .game-tiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .35rem; width: min(100%, 15rem); }
+.game-panel .game-tiles button { display: grid; place-items: center; aspect-ratio: 1; min-width: 0; padding: .2rem; }
+.game-panel .game-tiles img, .game-panel .game-tiles svg { display: block; width: 100%; height: 100%; object-fit: contain; }
+.game-panel .game-arena { display: block; width: min(100%, 24rem); height: 14rem; border: 1px solid #74534c; border-radius: .35rem; background: #fff7ec; touch-action: none; }
+.game-panel .game-arena svg { width: 10px; height: 10px; }
+.game-panel .game-help { margin: .45rem 0; }
+.game-panel .game-portrait { width: 2.75rem; height: 2.75rem; object-fit: contain; }
+.game-panel .game-spark { pointer-events: none; position: absolute; top: 50%; left: 5.25rem; color: #a62d51; background: currentColor; width: 4px; height: 4px; border-radius: 50%; box-shadow: 8px -3px currentColor, -4px 5px currentColor; animation: game-panel-spark .28s ease-out both; }
+.game-panel .game-hud[data-paused='true'] .game-spark { animation-play-state: paused; }
+@keyframes game-panel-spark { from { opacity: 1; transform: scale(.65); } to { opacity: 0; transform: scale(1.6); } }
+@media (prefers-reduced-motion: reduce) { .game-panel .game-spark { display: none; } }

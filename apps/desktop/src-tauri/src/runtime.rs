@@ -80,9 +80,19 @@ impl Runtime {
         });
     }
 
-    pub fn tick(&mut self, mut now_ms: u64) -> Option<UiSnapshot> {
+    pub fn tick(&mut self, now_ms: u64) -> Option<UiSnapshot> {
+        self.tick_with_accepted(now_ms, |_, _| {})
+    }
+
+    pub fn tick_with_accepted(
+        &mut self,
+        mut now_ms: u64,
+        mut on_accepted: impl FnMut(&AgentEvent, u64),
+    ) -> Option<UiSnapshot> {
         for ReceivedEvent { event, received_ms } in self.queue.drain() {
-            self.core.apply(&event, received_ms);
+            if self.core.apply(&event, received_ms) {
+                on_accepted(&event, received_ms);
+            }
             // A peer may have enqueued an event since the caller sampled tick time.
             now_ms = now_ms.max(received_ms);
         }
@@ -172,6 +182,97 @@ mod tests {
         let (inbox, clock) = EventInbox::test_clock(0);
         runtime.queue = inbox;
         (runtime, clock)
+    }
+
+    #[test]
+    fn live_drain_only_taps_reducer_accepted_events_at_receipt() {
+        use crate::growth::service::{local_time, GrowthService};
+        let (mut runtime, clock) = runtime_with_clock();
+        let script = demo_script();
+        let prompt = script[1].1.clone();
+        let tool = script[2].1.clone();
+        let success = script.last().unwrap().1.clone();
+        let mut rejected = success.clone();
+        rejected.event_id = uuid::Uuid::from_u128(200).to_string();
+        rejected.turn_id = Some("0000000000000002".into());
+        let mut failure = success.clone();
+        failure.event = EventKind::TurnFailed;
+        failure.event_id = uuid::Uuid::from_u128(201).to_string();
+        failure.turn_id = None;
+        let mut interrupted = failure.clone();
+        interrupted.event = EventKind::TurnInterrupted;
+        interrupted.event_id = uuid::Uuid::from_u128(202).to_string();
+        let mut growth = GrowthService::open(None, local_time(), 0);
+        runtime.start_demo(0);
+        for (i, event) in [
+            prompt.clone(),
+            prompt,
+            tool.clone(),
+            tool,
+            rejected,
+            success.clone(),
+            success,
+            failure.clone(),
+            failure,
+            interrupted,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            clock.store(i as u64 + 11, Relaxed);
+            runtime.on_event(event);
+        }
+        let mut received = vec![];
+        runtime.tick_with_accepted(100, |event, ms| {
+            received.push(ms);
+            growth.on_accepted(event, local_time());
+        });
+        runtime.tick_with_accepted(6_000, |_, _| panic!("demo must not enter the live tap"));
+        assert_eq!(received, [11, 13, 16, 18, 20]);
+        let d = growth.data();
+        assert_eq!(
+            (
+                d.prompts,
+                d.tools_by_category.shell
+                    + d.tools_by_category.read
+                    + d.tools_by_category.code_edit
+                    + d.tools_by_category.search
+                    + d.tools_by_category.test
+                    + d.tools_by_category.mcp
+                    + d.tools_by_category.subagent
+                    + d.tools_by_category.other,
+                d.successes,
+                d.failures
+            ),
+            (1, 1, 1, 1)
+        );
+    }
+
+    #[test]
+    fn growth_keeps_dedup_after_core_ring_eviction() {
+        use crate::growth::service::{local_time, GrowthService};
+        let (mut runtime, clock) = runtime_with_clock();
+        let script = demo_script();
+        let event = &script[1].1;
+        let now = local_time();
+        let mut growth = GrowthService::open(None, now, 0);
+        runtime.on_event(event.clone());
+        runtime.tick_with_accepted(0, |event, _| growth.on_accepted(event, now));
+        for i in 0..u2ac_companion_core::DEDUP_WINDOW {
+            clock.store(i as u64 + 1, Relaxed);
+            let mut filler = script[0].1.clone();
+            filler.event_id = uuid::Uuid::from_u128(10_000 + i as u128).to_string();
+            runtime.on_event(filler);
+            runtime.tick_with_accepted(i as u64 + 1, |event, _| growth.on_accepted(event, now));
+        }
+        runtime.on_event(event.clone());
+        let mut reducer_accepted = false;
+        runtime.tick_with_accepted(2_000, |event, _| {
+            reducer_accepted = true;
+            growth.on_accepted(event, now);
+        });
+        assert!(reducer_accepted);
+        assert_eq!(growth.data().prompts, 1);
     }
 
     #[test]

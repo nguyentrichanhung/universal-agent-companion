@@ -1,4 +1,4 @@
-// Public pack, dock, and reaction contracts.
+// Public pack, dock, reaction, and growth contracts.
 export * from './types';
 export * from './resolve';
 export * from './gate';

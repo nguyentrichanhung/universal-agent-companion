@@ -1,5 +1,8 @@
 mod bubble;
+#[path = "growth/commands.rs"]
+mod growth_commands;
 mod keyboard;
+mod notebook;
 #[cfg(target_os = "linux")]
 mod x11_drag;
 
@@ -28,15 +31,19 @@ use u2ac_character_pack::{
 use u2ac_companion_core::{NoticeList, Source, UiSnapshot};
 use u2ac_desktop::{
     body::{dock_target_on_monitors, on_drag_start, resized_position, DockSide, Rect},
+    growth::service::{local_time, receipt_time, GrowthService, GrowthSummary},
     ingress::{self, ControlMsg, EventInbox},
     notice::{self, NOTICE_WINDOW},
     packs::{self, PackSnapshots, ASSET_ERROR},
     prefs::{self, Prefs},
     runtime::Runtime,
+    user_idle::platform_idle_ms,
 };
 use u2ac_event_protocol::presentation::PresentationState;
 
 const NOTICES_EVENT: &str = "u2ac://notices";
+const GROWTH_EVENT: &str = "u2ac://growth";
+const GROWTH_SAVE_WARNING: &str = "Không lưu được dữ liệu trưởng thành; sẽ thử lại";
 const SNAPSHOT_EVENT: &str = "u2ac://snapshot";
 const AVATAR_VISIBLE_EVENT: &str = "u2ac://avatar-visible";
 const PREFS_EVENT: &str = "u2ac://prefs";
@@ -46,6 +53,7 @@ const PACK_ITEM_PREFIX: &str = "pack:";
 const PACK_DIR_ERROR: &str = "Không mở được thư mục gói nhân vật";
 static PACK_VERSION: AtomicU64 = AtomicU64::new(1);
 const TICK_MS: u64 = 250;
+const GROWTH_IDLE_SAMPLE_MS: u64 = 5_000;
 const SAVE_DELAY: Duration = Duration::from_millis(500);
 
 struct Shell {
@@ -85,6 +93,13 @@ enum PackOutput {
 }
 
 impl PackOutput {
+    fn view(&self) -> Option<&PackView> {
+        match self {
+            Self::Loaded { view, .. } => Some(view),
+            Self::Missing { .. } => None,
+        }
+    }
+
     fn dialogue(&self) -> Option<&Dialogue> {
         match self {
             Self::Loaded { view, .. } => view.dialogue.as_ref(),
@@ -315,7 +330,19 @@ fn set_avatar_visibility(
 
 fn sync_avatar_visibility(app: &AppHandle, visible: bool) {
     let shell = app.state::<Shell>();
-    if shell.avatar_visible.swap(visible, Ordering::Relaxed) != visible {
+    let visibility_changed = {
+        let state = app.state::<Mutex<GrowthService>>();
+        let mut growth = state.lock().unwrap();
+        let changed = shell.avatar_visible.swap(visible, Ordering::Relaxed) != visible;
+        if changed {
+            growth.advance(local_time(), shell.now(), visible);
+            if !visible {
+                growth.invalidate_dock();
+            }
+        }
+        changed
+    };
+    if visibility_changed {
         let _ = app.emit_to("main", AVATAR_VISIBLE_EVENT, visible);
     }
     sync_notices(app);
@@ -747,12 +774,22 @@ fn dock_on_drop(
         x11_drag::rebase(&window, target);
     }
     let side = target.map(|(side, _, _)| side);
-    let updated = {
+    let (updated, new_snap) = {
         let mut settings = shell.settings.lock().unwrap();
+        let new_snap = side.is_some() && side != settings.prefs.docked;
         settings.prefs.docked = side;
         settings.changed();
-        settings.prefs.clone()
+        (settings.prefs.clone(), new_snap)
     };
+    let growth = window.state::<Mutex<GrowthService>>();
+    {
+        let mut growth = growth.lock().unwrap();
+        if new_snap {
+            growth.arm_dock(shell.now());
+        } else if side.is_none() {
+            growth.invalidate_dock();
+        }
+    }
     sync_notices(window.app_handle());
     let _ = window.app_handle().emit(PREFS_EVENT, updated);
     Ok(target.map(|(_, x, y)| (x, y)))
@@ -762,6 +799,11 @@ fn dock_on_drop(
 fn resume_drag(window: WebviewWindow) -> Result<(), &'static str> {
     require_window(&window, "main")?;
     let shell = window.state::<Shell>();
+    window
+        .state::<Mutex<GrowthService>>()
+        .lock()
+        .unwrap()
+        .invalidate_dock();
     let updated = {
         let mut settings = shell.settings.lock().unwrap();
         if on_drag_start(&mut settings.prefs) {
@@ -842,9 +884,6 @@ fn show_pose_menu(
         PackOutput::Loaded { view, .. } => view.interactions.menu.clone(),
         PackOutput::Missing { .. } => vec![],
     };
-    if items.is_empty() {
-        return Ok(());
-    }
     let fail = |_| "Không mở được menu nhân vật";
     let menu = Menu::new(window.app_handle()).map_err(fail)?;
     for item in items {
@@ -858,12 +897,29 @@ fn show_pose_menu(
         .map_err(fail)?;
         menu.append(&entry).map_err(fail)?;
     }
+    let notebook = MenuItem::with_id(
+        window.app_handle(),
+        notebook::MENU_ID,
+        "Sổ tay",
+        true,
+        None::<&str>,
+    )
+    .map_err(fail)?;
+    menu.append(&notebook).map_err(fail)?;
     let result = window.popup_menu(&menu);
     eprintln!(
         "POSE_MENU result={}",
         if result.is_ok() { "ok" } else { "err" }
     );
     result.map_err(fail)
+}
+
+fn dispatch_menu_event(id: &str, open_notebook: impl FnOnce(), other: impl FnOnce(&str)) {
+    if id == notebook::MENU_ID {
+        open_notebook();
+    } else {
+        other(id);
+    }
 }
 
 fn pose_menu_event(app: &AppHandle, id: &str) -> bool {
@@ -1229,14 +1285,20 @@ fn finish_pack_action(
                 None
             }
         };
-        *shell.pack.lock().unwrap() = output.clone();
+        {
+            let growth = app.state::<Mutex<GrowthService>>();
+            let mut growth = growth.lock().unwrap();
+            *shell.pack.lock().unwrap() = output.clone();
+            growth.pack_changed();
+        }
         if let Some(main) = app.get_webview_window("main") {
             update_speech(&main);
         }
+        // Flush the renderer's old-pack intents before a prefs update can pump speech.
+        let _ = app.emit(PACK_EVENT, output);
         if let Some(prefs) = updated {
             let _ = app.emit(PREFS_EVENT, prefs);
         }
-        let _ = app.emit(PACK_EVENT, output);
     });
     *tray.notice.lock().unwrap() = Some(notice);
     let selected = shell.selected_pack();
@@ -1272,7 +1334,12 @@ fn tray_label(text: &str) -> String {
 
 fn refresh_status(app: &AppHandle) {
     let shell = app.state::<Shell>();
-    let text = {
+    let save_warning = app
+        .state::<Mutex<GrowthService>>()
+        .lock()
+        .unwrap()
+        .save_warning;
+    let mut text = {
         let presentation = shell.presentation.lock().unwrap();
         let pack = shell.pack.lock().unwrap();
         let notice = shell.character_tray.notice.lock().unwrap();
@@ -1282,6 +1349,10 @@ fn refresh_status(app: &AppHandle) {
             notice.as_deref(),
         )
     };
+    if save_warning {
+        text.push_str(" · ");
+        text.push_str(GROWTH_SAVE_WARNING);
+    }
     let _ = shell.status.set_text(tray_label(&text));
 }
 
@@ -1395,6 +1466,12 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
     let initial = runtime.tick(0).expect("first snapshot");
     log_snapshot(&initial);
     let inbox = runtime.event_inbox();
+    app.manage(Mutex::new(GrowthService::open_app_data(
+        data_dir.as_deref(),
+        local_time(),
+        inbox.now_ms(),
+    )));
+    let notebook = MenuItem::with_id(app, notebook::MENU_ID, "Sổ tay", true, None::<&str>)?;
     let click = MenuItem::with_id(app, "click", "Bật/tắt click-through", true, None::<&str>)?;
     let visibility = MenuItem::with_id(app, "visibility", "Ẩn/hiện", true, None::<&str>)?;
     let preview = MenuItem::with_id(app, "preview", "Xem trước nhân vật", true, None::<&str>)?;
@@ -1451,6 +1528,7 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
             &click,
             &visibility,
             &preview,
+            &notebook,
             &motion,
             &keyboard.mode,
             &keyboard.focus,
@@ -1480,6 +1558,7 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
         resize_position: Mutex::new(None),
     });
     update_speech(&main);
+    refresh_status(app.handle());
     app.state::<Shell>()
         .keyboard
         .apply(app.handle(), keyboard_on);
@@ -1539,6 +1618,7 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
     let (control_tx, controls) = mpsc::channel();
     ingress::spawn_with_control(ingress::socket_path(), inbox, status_tx, Some(control_tx));
     let handle = app.handle().clone();
+    let mut next_idle_sample_ms = 0;
     thread::spawn(move || loop {
         let shell = handle.state::<Shell>();
         shell
@@ -1555,38 +1635,74 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
         }
         let ingress_status = statuses.try_iter().last();
         let status_changed = ingress_status.is_some();
-        let (snapshot, presentation_changed, notices) = {
-            let mut presentation = shell.presentation.lock().unwrap();
-            if let Some(incoming) = ingress_status {
-                presentation.0.on_status(incoming);
+        let (snapshot, presentation_changed, notices, update, warning_changed) = {
+            let state = handle.state::<Mutex<GrowthService>>();
+            let mut growth = state.lock().unwrap();
+            if growth.exiting {
+                break;
             }
-            let snapshot = presentation.0.tick(shell.now());
-            let presentation_changed = snapshot.as_ref().is_some_and(|snapshot| {
-                (presentation.1.state, presentation.1.source) != (snapshot.state, snapshot.source)
-            });
-            if let Some(snapshot) = &snapshot {
-                presentation.1 = snapshot.clone();
-            }
+            let monotonic_ms = shell.now();
+            let wall = local_time();
+            let (snapshot, changed, notices) = {
+                let mut presentation = shell.presentation.lock().unwrap();
+                if let Some(incoming) = ingress_status {
+                    presentation.0.on_status(incoming);
+                }
+                let snapshot =
+                    presentation
+                        .0
+                        .tick_with_accepted(monotonic_ms, |event, received_ms| {
+                            growth
+                                .on_accepted(event, receipt_time(wall, monotonic_ms, received_ms));
+                        });
+                let changed = snapshot.as_ref().is_some_and(|snapshot| {
+                    (presentation.1.state, presentation.1.source)
+                        != (snapshot.state, snapshot.source)
+                });
+                if let Some(snapshot) = &snapshot {
+                    presentation.1 = snapshot.clone();
+                }
+                (snapshot, changed, presentation.0.notices(shell.now()))
+            };
+            growth.advance(
+                wall,
+                monotonic_ms,
+                shell.avatar_visible.load(Ordering::Relaxed),
+            );
+            let warning_before = growth.save_warning;
+            growth.flush(monotonic_ms, false);
             (
                 snapshot,
-                presentation_changed,
-                presentation.0.notices(shell.now()),
+                changed,
+                notices,
+                growth.take_update(),
+                warning_before != growth.save_warning,
             )
         };
-        if status_changed {
+        if status_changed || warning_changed {
             let app = handle.clone();
             let _ = handle.run_on_main_thread(move || refresh_status(&app));
         }
-        if let Some(snapshot) = snapshot {
-            if presentation_changed {
-                log_snapshot(&snapshot);
+        if snapshot.is_some() || update.is_some() {
+            if let Some(snapshot) = snapshot.as_ref().filter(|_| presentation_changed) {
+                log_snapshot(snapshot);
             }
             let app = handle.clone();
             let _ = handle.run_on_main_thread(move || {
-                if bubble::attention(&snapshot) {
-                    let _ = app.state::<Shell>().bubble.hard_hide();
+                if let Some(snapshot) = snapshot {
+                    if bubble::attention(&snapshot) {
+                        let _ = app.state::<Shell>().bubble.hard_hide();
+                    }
+                    let _ = app.emit_to("main", SNAPSHOT_EVENT, snapshot);
                 }
-                let _ = app.emit_to("main", SNAPSHOT_EVENT, snapshot);
+                if let Some(update) = update {
+                    // A reset/import or pack replacement may have run while this was queued.
+                    let state = app.state::<Mutex<GrowthService>>();
+                    if !state.lock().unwrap().is_current_publication(&update) {
+                        return;
+                    }
+                    publish_growth(&app, &update);
+                }
             });
         }
         if let Some((target, name, payload)) = notice_change_event(notices) {
@@ -1594,9 +1710,49 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
             let app = handle.clone();
             let _ = handle.run_on_main_thread(move || sync_notices(&app));
         }
+        let monotonic_ms = shell.now();
+        if monotonic_ms >= next_idle_sample_ms {
+            next_idle_sample_ms = monotonic_ms.saturating_add(GROWTH_IDLE_SAMPLE_MS);
+            let app = handle.clone();
+            let _ = handle.run_on_main_thread(move || observe_growth_idle(&app));
+        }
         shell.settings.lock().unwrap().save_if_due(false);
     });
     Ok(())
+}
+
+fn observe_growth_idle(app: &AppHandle) {
+    // Native platform observation is independent of speech, pack, and attention.
+    let observed = app
+        .get_webview_window("main")
+        .as_ref()
+        .and_then(platform_idle_ms);
+    let shell = app.state::<Shell>();
+    let state = app.state::<Mutex<GrowthService>>();
+    let mut growth = state.lock().unwrap();
+    if !growth.exiting {
+        growth.observe_idle(observed, shell.now(), local_time());
+    }
+}
+
+fn publish_growth(app: &AppHandle, update: &GrowthSummary) {
+    for label in ["main", notebook::LABEL] {
+        if let Some(window) = app.get_webview_window(label) {
+            let _ = dispatch_document_event(&window, GROWTH_EVENT, update);
+        }
+    }
+}
+
+fn dispatch_document_event(
+    window: &WebviewWindow,
+    event: &'static str,
+    payload: &impl serde::Serialize,
+) -> tauri::Result<()> {
+    // Tauri's event bus also matches Any listeners in unrelated windows.
+    let payload = serde_json::to_string(payload)?;
+    window.eval(format!(
+        "document.dispatchEvent(new CustomEvent('{event}', {{detail: {payload}}}));"
+    ))
 }
 
 /// WebKitGTK settings that cut ~10 MiB PSS for the character window (see PERFORMANCE.md);
@@ -1610,6 +1766,21 @@ fn webkit_memory_env(is_set: impl Fn(&str) -> bool) -> Vec<(&'static str, &'stat
     .into_iter()
     .filter(|(name, _)| !is_set(name))
     .collect()
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum ClosePolicy {
+    HideAvatar,
+    DestroyNotebook,
+    DestroyChild,
+}
+
+fn close_policy(label: &str) -> ClosePolicy {
+    match label {
+        "main" => ClosePolicy::HideAvatar,
+        notebook::LABEL => ClosePolicy::DestroyNotebook,
+        _ => ClosePolicy::DestroyChild,
+    }
 }
 
 fn main() -> tauri::Result<()> {
@@ -1645,13 +1816,48 @@ fn main() -> tauri::Result<()> {
             bubble::get_user_idle_ms,
             bubble::get_avatar_visible,
             bubble::set_bubble_system_motion,
-            bubble::try_dialogue
+            bubble::try_dialogue,
+            growth_commands::get_growth_summary,
+            growth_commands::growth_event,
+            growth_commands::get_growth_notebook,
+            growth_commands::signin,
+            growth_commands::claim_quest,
+            growth_commands::set_growth_nickname,
+            growth_commands::game_start,
+            growth_commands::game_result,
+            growth_commands::export_growth,
+            growth_commands::preview_growth_import,
+            growth_commands::import_growth,
+            growth_commands::reset,
         ])
         .on_menu_event(|app, event| {
-            pose_menu_event(app, event.id().as_ref());
+            dispatch_menu_event(
+                event.id().as_ref(),
+                || {
+                    if notebook::open_notebook(app).is_err() {
+                        eprintln!("Không mở được Sổ tay");
+                    }
+                },
+                |id| {
+                    pose_menu_event(app, id);
+                },
+            );
         })
         .on_window_event(|window, event| {
-            if window.label() == "main" {
+            let policy = close_policy(window.label());
+            if policy == ClosePolicy::DestroyNotebook
+                && matches!(
+                    event,
+                    WindowEvent::CloseRequested { .. } | WindowEvent::Destroyed
+                )
+            {
+                window
+                    .state::<Mutex<GrowthService>>()
+                    .lock()
+                    .unwrap()
+                    .close_notebook();
+            }
+            if policy == ClosePolicy::HideAvatar {
                 match event {
                     WindowEvent::Focused(focused) => keyboard::on_focus(window, *focused),
                     WindowEvent::Moved(position) => {
@@ -1698,7 +1904,15 @@ fn main() -> tauri::Result<()> {
         .build(tauri::generate_context!())?
         .run(|app, event| {
             if let tauri::RunEvent::Exit = event {
-                if let Some(snapshots) = &app.state::<Shell>().pack_snapshots {
+                let shell = app.state::<Shell>();
+                {
+                    let state = app.state::<Mutex<GrowthService>>();
+                    let mut growth = state.lock().unwrap();
+                    growth.exiting = true;
+                    growth.advance(local_time(), shell.now(), false);
+                    growth.flush(shell.now(), true);
+                }
+                if let Some(snapshots) = &shell.pack_snapshots {
                     snapshots.cleanup();
                 }
             }
@@ -1714,6 +1928,162 @@ mod common;
 mod tests {
     use super::{common::TestDir, Settings};
     use std::fs;
+
+    #[test]
+    fn notebook_menu_selection_dispatches_open_and_other_ids_do_not() {
+        use std::cell::RefCell;
+        let calls = RefCell::new(Vec::new());
+        for id in ["open-notebook", "pose-menu:feed", "other"] {
+            super::dispatch_menu_event(
+                id,
+                || calls.borrow_mut().push("open".to_string()),
+                |id| calls.borrow_mut().push(format!("pose:{id}")),
+            );
+        }
+        assert_eq!(
+            calls.into_inner(),
+            ["open", "pose:pose-menu:feed", "pose:other"]
+        );
+    }
+
+    #[test]
+    fn child_close_does_not_stop_the_runtime() {
+        use super::{close_policy, ClosePolicy};
+        assert_eq!(close_policy("preview"), ClosePolicy::DestroyChild);
+        assert_eq!(close_policy("notebook"), ClosePolicy::DestroyNotebook);
+        assert_eq!(close_policy("main"), ClosePolicy::HideAvatar);
+    }
+
+    #[test]
+    fn growth_command_guards_reject_other_windows() {
+        use super::growth_commands::authorize;
+        assert!(authorize("main", "export").is_err());
+        assert!(authorize("notebook", "growth_event").is_err());
+        assert!(authorize("bubble", "get_growth_notebook").is_err());
+        assert!(authorize("main", "get_growth_summary").is_ok());
+        assert!(authorize("notebook", "export").is_ok());
+        assert!(authorize("notebook", "unknown").is_err());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "requires a disposable Xvfb display; run with xvfb-run -a"]
+    fn private_delivery_excludes_preview_even_with_any_listeners() {
+        use super::*;
+        assert!(env::var("DISPLAY")
+            .ok()
+            .and_then(|s| s.strip_prefix(':')?.split('.').next()?.parse::<u32>().ok())
+            .is_some_and(|display| display > 0));
+
+        let profile = TestDir::new();
+        let dir = profile.path().to_owned();
+        let (tx, rx) = mpsc::channel();
+        let mut context = tauri::generate_context!();
+        context.config_mut().app.windows.clear();
+        let app = tauri::Builder::default()
+            .any_thread()
+            .setup(move |app| {
+                for label in ["main", notebook::LABEL, "preview", "bubble"] {
+                    let titles = tx.clone();
+                    WebviewWindowBuilder::new(app, label, WebviewUrl::App("bubble.html".into()))
+                        .visible(false)
+                        .data_directory(dir.join(label))
+                        .on_document_title_changed(move |_, title| {
+                            let _ = titles.send((label, title));
+                        })
+                        .on_page_load(move |window, page| {
+                            if page.event() != tauri::webview::PageLoadEvent::Finished {
+                                return;
+                            }
+                            window.eval(match label {
+                                "preview" => r#"
+                                    window.privateCounts = {growth: 0, bubble: 0};
+                                    Promise.all(['growth', 'bubble'].map(kind => {
+                                        const event = 'u2ac://' + kind;
+                                        document.addEventListener(event, () => ++window.privateCounts[kind]);
+                                        return window.__TAURI_INTERNALS__.invoke('plugin:event|listen', {
+                                            event, target: {kind: 'Any'},
+                                            handler: window.__TAURI_INTERNALS__.transformCallback(() => {
+                                                document.title = 'any-' + kind + '-' + ++window.privateCounts[kind];
+                                            })
+                                        });
+                                    })).then(() => document.title = 'ready', error => document.title = 'ipc-error: ' + String(error));
+                                "#,
+                                "bubble" => r#"
+                                    document.addEventListener('u2ac://bubble', ({detail}) => {
+                                        document.title = detail.text === 'Chào Mây: " and \' & <' ? 'received' : 'invalid';
+                                    });
+                                    document.title = 'ready';
+                                "#,
+                                _ => r#"
+                                    document.addEventListener('u2ac://growth', ({detail}) => {
+                                        document.title = detail.nickname === 'quote: " and \' & <' ? 'received' : 'invalid';
+                                    });
+                                    document.title = 'ready';
+                                "#,
+                            }).unwrap();
+                        })
+                        .build()?;
+                }
+                Ok(())
+            })
+            .build(context)
+            .unwrap();
+        let handle = app.handle().clone();
+        struct ExitOnDrop(AppHandle);
+        impl Drop for ExitOnDrop {
+            fn drop(&mut self) {
+                self.0.exit(0);
+            }
+        }
+        let check = thread::spawn(move || {
+            let _exit = ExitOnDrop(handle.clone());
+            let timeout = Duration::from_secs(20);
+            let wait_for = |expected: &[(&str, &str)]| {
+                let deadline = Instant::now() + timeout;
+                let mut missing = expected.to_vec();
+                while !missing.is_empty() {
+                    let (label, title) = rx
+                        .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                        .unwrap_or_else(|_| panic!("missing webview results: {missing:?}"));
+                    assert!(!title.starts_with("ipc-error:"), "{label}: {title}");
+                    missing.retain(|&(l, t)| l != label || t != title);
+                }
+            };
+            wait_for(&[
+                ("main", "ready"),
+                ("notebook", "ready"),
+                ("preview", "ready"),
+                ("bubble", "ready"),
+            ]);
+            // Positive control: the preview really does receive Tauri Any events.
+            handle.emit(GROWTH_EVENT, ()).unwrap();
+            wait_for(&[("preview", "any-growth-1")]);
+            handle.emit("u2ac://bubble", ()).unwrap();
+            wait_for(&[("preview", "any-bubble-1")]);
+            let app = handle.clone();
+            handle
+                .run_on_main_thread(move || {
+                    let mut summary = GrowthService::open(None, local_time(), 0).summary();
+                    summary.nickname = "quote: \" and ' & <".into();
+                    publish_growth(&app, &summary);
+                    bubble::dispatch_test_line(&app);
+                    app.get_webview_window("preview")
+                        .unwrap()
+                        .eval("document.title = 'count-' + window.privateCounts.growth + '-' + window.privateCounts.bubble;")
+                        .unwrap();
+                })
+                .unwrap();
+            wait_for(&[
+                ("main", "received"),
+                ("notebook", "received"),
+                ("bubble", "received"),
+                ("preview", "count-1-1"),
+            ]);
+        });
+        app.run_return(|_, _| {});
+        check.join().unwrap();
+    }
 
     #[test]
     fn startup_revalidates_saved_dock_and_recovers_visible_geometry() {

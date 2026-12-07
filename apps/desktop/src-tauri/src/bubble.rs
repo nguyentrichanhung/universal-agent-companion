@@ -305,9 +305,22 @@ fn build_window(main: &WebviewWindow, ready: Arc<AtomicBool>) -> tauri::Result<W
 }
 
 fn dispatch(window: &WebviewWindow, payload: &Payload) -> Result<(), &'static str> {
-    window
-        .emit_to(WINDOW, EVENT, payload)
-        .map_err(|_| NATIVE_ERROR)
+    crate::dispatch_document_event(window, EVENT, payload).map_err(|_| NATIVE_ERROR)
+}
+
+#[cfg(all(test, target_os = "linux"))]
+pub(super) fn dispatch_test_line(app: &AppHandle) {
+    dispatch(
+        &app.get_webview_window(WINDOW).unwrap(),
+        &Payload {
+            text: "Chào Mây: \" and ' & <".into(),
+            tail: Tail::Down,
+            mini: false,
+            reduced_motion: true,
+            visible: true,
+        },
+    )
+    .unwrap();
 }
 
 fn set_rect(

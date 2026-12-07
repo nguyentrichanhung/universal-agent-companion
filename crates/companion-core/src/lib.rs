@@ -1,4 +1,5 @@
 mod demo;
+pub mod growth;
 mod notices;
 mod present;
 mod queue;

@@ -28,6 +28,7 @@ export interface PackView {
   schema_version: '1.0';
   id: string;
   name: string;
+  display_name?: string;
   version: string;
   canvas: { width: number; height: number };
   anchor: { x: number; y: number };
@@ -42,22 +43,39 @@ export interface Dialogue {
   address: { default: string; choices: string[] };
   lines: Record<string, DialogueLine[]>;
 }
-export interface DialogueLine { text: string; pose?: string; when?: { night: boolean } }
+export interface GrowthContext {
+  mood: 'low' | 'mid' | 'high';
+  level: number;
+  satiety: number;
+  nickname?: string;
+}
+export type GrowthSpeechKey =
+  | 'growth.levelup' | 'growth.achievement' | 'growth.signin' | 'growth.quest' | 'growth.hungry' | 'growth.egg'
+  | 'game.win' | 'game.draw' | 'game.lose' | 'game.start';
+export interface DialogueLine {
+  text: string;
+  pose?: string;
+  when?: { night?: boolean; mood?: GrowthContext['mood']; bond_min?: number; satiety_below?: number };
+}
 export interface ResolvedPose { asset_url: string; animation: Animation }
 export interface Zone { id: string; x0: number; y0: number; x1: number; y1: number; poses: string[] }
 export type DockSide = 'left' | 'right' | 'bottom';
 export interface DockPose { pose: string; inset: number }
 export type Dock = Partial<Record<DockSide, DockPose>>;
+export type MenuGrowth = 'feed' | 'poke' | 'praise';
 export type Effect = 'hearts' | 'anger' | 'sparkle';
 export type ReactionKind = 'zone' | 'busy' | 'burst' | 'menu';
 export interface Reaction { kind: ReactionKind; effect: Effect | null }
 export interface Interactions {
+  bond?: { '3'?: { idle: string[] }; '5'?: { title: string }; '7'?: { egg: string } };
+  growth_poses?: Partial<Record<'levelup' | 'achievement' | 'hungry' | 'game_win' | 'game_lose', string>>;
+  games?: { memory_faces?: string[] };
   dock: Dock;
   zones: Zone[];
   busy_click: string[];
   burst: string[];
   drag: string | null;
-  menu: { id: string; label: string; poses: string[]; effect?: Effect | null }[];
+  menu: { id: string; label: string; poses: string[]; effect?: Effect | null; growth?: MenuGrowth }[];
   idle: { pose: string; months: number[] }[];
   night: string[];
   calendar: { date: string; poses: string[] }[];
