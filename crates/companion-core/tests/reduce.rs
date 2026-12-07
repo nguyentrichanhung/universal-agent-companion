@@ -733,3 +733,89 @@ fn presentation_unchanged_by_notices() {
         }
     }
 }
+
+#[test]
+fn winning_tool_context_is_scoped() {
+    use u2ac_event_protocol::event::ToolKind;
+    let mut core = Core::new(0);
+    let a = event(E::ToolStarted, "a", Some(T::Shell), "a").with_hints(
+        None,
+        vec![],
+        Some(ToolKind::Review),
+    );
+    let b = event(E::ToolStarted, "b", Some(T::Shell), "b").with_hints(
+        None,
+        vec![],
+        Some(ToolKind::Deploy),
+    );
+    core.apply(&a, 1);
+    core.apply(&b, 2);
+    assert_eq!(
+        core.observe(2).context.unwrap().tool_kind,
+        Some(ToolKind::Deploy)
+    );
+    apply(&mut core, E::ToolCompleted, "a", None, "a", 3);
+    assert_eq!(
+        core.observe(3).context.unwrap().tool_kind,
+        Some(ToolKind::Deploy)
+    );
+    apply(&mut core, E::ToolCompleted, "b", None, "b", 4);
+    assert!(core.observe(4).context.is_none());
+}
+
+#[test]
+fn only_live_fresh_context() {
+    use u2ac_event_protocol::event::{Keyword, Topic};
+    let mut core = Core::new(0);
+    let prompt = event(E::TurnStarted, "", None, "s").with_hints(
+        Some(Topic::Code),
+        vec![Keyword::Thanks],
+        None,
+    );
+    assert!(core.apply(&prompt, 1));
+    let first = core.observe(1);
+    assert_eq!(
+        first
+            .context
+            .as_ref()
+            .unwrap()
+            .keyword_cue
+            .as_ref()
+            .unwrap()
+            .event_id,
+        prompt.event_id
+    );
+    core.discard_keyword_cues();
+    assert!(!core.apply(&prompt, 2));
+    assert!(core.observe(2).context.unwrap().keyword_cue.is_none());
+    let second = event(E::TurnStarted, "", None, "s").with_hints(
+        Some(Topic::Code),
+        vec![Keyword::Thanks],
+        None,
+    );
+    core.apply(&second, 3);
+    assert_ne!(first.seq, core.observe(3).seq);
+    let live = core.observe(3);
+    for source in [Source::Preview, Source::Demo] {
+        assert!(present(
+            &live,
+            Some(&Override {
+                state: P::Coding,
+                source,
+                until_ms: 10
+            }),
+            3
+        )
+        .0
+        .context
+        .is_none());
+    }
+    core.clear_hints(false, false);
+    core.clear_hints(true, true);
+    assert!(core.observe(4).context.is_none());
+    core.apply(&second, 5);
+    core.set_connection(Connection::Disconnected);
+    assert!(core.observe(5).context.is_none());
+    core.set_connection(Connection::Listening);
+    assert!(core.observe(STALE_MS + 5).context.is_none());
+}
