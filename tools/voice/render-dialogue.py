@@ -1,0 +1,169 @@
+#!/usr/bin/env python3
+"""Build content-addressed, offline Rose voice clips."""
+import argparse
+from dataclasses import dataclass
+import hashlib
+import importlib.metadata
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+
+FFMPEG_ARGS = '-f f32le -ar 24000 -ac 1 -i pipe:0 -map_metadata -1 -c:a libmp3lame -b:a 48k -ar 24000 -ac 1 -threads 1 -write_xing 0 -id3v2_version 0 -write_id3v1 0 -f mp3'.split()
+MAX_CLIP = 256 * 1024
+MAX_TOTAL = 28 * 1024 * 1024
+
+@dataclass(frozen=True)
+class VoiceProfile:
+    model: str
+    revision: str
+    instruct: str
+    seed: int
+    runtime: tuple[str, str, str, str]
+
+def clip_identity(text, address, profile):
+    parts = ['rose-voice-v1', text, address, profile.model, profile.revision, profile.instruct, profile.seed, list(profile.runtime), 'Vietnamese', FFMPEG_ARGS]
+    digest = hashlib.sha256(json.dumps(parts, ensure_ascii=False, separators=(',', ':')).encode('utf-8')).digest()
+    return digest.hex(), int.from_bytes(digest[:8], 'big') & ((1 << 63) - 1)
+
+def probe(path):
+    if not path.is_file() or path.is_symlink() or not 0 < path.stat().st_size <= MAX_CLIP:
+        raise ValueError(f'invalid clip size or file: {path}')
+    result = subprocess.run(['ffprobe', '-v', 'error', '-show_entries', 'stream=codec_name,sample_rate,channels,bit_rate', '-of', 'json', str(path)], check=True, capture_output=True, text=True)
+    streams = json.loads(result.stdout)['streams']
+    if len(streams) != 1 or any(str(streams[0].get(k)) != v for k, v in {'codec_name':'mp3', 'sample_rate':'24000', 'channels':'1', 'bit_rate':'48000'}.items()):
+        raise ValueError(f'invalid MP3: {path}')
+    return path.stat().st_size
+
+def lines(data):
+    for key, entries in data['lines'].items():
+        for entry in entries:
+            yield key, entry
+
+def expected(text, address, profile):
+    rendered = text.replace('{goi}', address).replace('{Goi}', address.capitalize())
+    identity, seed = clip_identity(rendered, address, profile)
+    return rendered, seed, f"voice/{'anh' if address == 'anh' else 'chi'}/{identity}.mp3"
+
+def atomic_write(path, content):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, name = tempfile.mkstemp(dir=path.parent, prefix='.rose-', suffix='.tmp')
+    try:
+        with os.fdopen(fd, 'wb') as f:
+            f.write(content)
+        os.replace(name, path)
+    finally:
+        Path(name).unlink(missing_ok=True)
+
+def check(dialogue_path, out_dir, profile):
+    data = json.loads(dialogue_path.read_text(encoding='utf-8'))
+    seen = set()
+    for _, entry in lines(data):
+        text = entry['text']
+        if '{ten}' in text:
+            if 'audio' in entry: raise ValueError('named line has audio')
+            continue
+        refs = {a: expected(text, a, profile)[2] for a in ('anh', 'chị')}
+        if entry.get('audio') != refs: raise ValueError('audio references do not match profile')
+        seen.update(refs.values())
+    if sum(probe(out_dir / ref) for ref in seen) > MAX_TOTAL: raise ValueError('audio exceeds total limit')
+
+def render(dialogue_path, out_dir, profile, encode, *, samples=None):
+    dialogue_path, out_dir = Path(dialogue_path), Path(out_dir)
+    if samples is None and out_dir.resolve() != dialogue_path.parent.resolve():
+        raise ValueError('bulk output must be dialogue parent')
+    data = json.loads(dialogue_path.read_text(encoding='utf-8'))
+    entries = [(key, entry) for key, entry in lines(data) if '{ten}' not in entry['text']]
+    if samples is not None:
+        if samples <= 0: raise ValueError('samples must be positive')
+        # Round-robin keys so an audition spans the dialogue corpus.
+        groups = {}
+        for key, entry in entries: groups.setdefault(key, []).append(entry)
+        entries = []
+        while groups and len(entries) < samples:
+            for key in list(groups):
+                entries.append((key, groups[key].pop(0)))
+                if not groups[key]: del groups[key]
+                if len(entries) == samples: break
+        if len(entries) < samples: raise ValueError('not enough sample lines')
+    else:
+        for _, entry in lines(data):
+            if '{ten}' in entry['text']: entry.pop('audio', None)
+    seen = set()
+    index = []
+    for key, entry in entries:
+        refs = {}
+        for address in ('anh', 'chị'):
+            text, seed, ref = expected(entry['text'], address, profile)
+            path = out_dir / ref
+            refs[address] = ref
+            if ref not in seen:
+                try: probe(path)
+                except (ValueError, OSError, subprocess.SubprocessError, KeyError, json.JSONDecodeError):
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    fd, name = tempfile.mkstemp(dir=path.parent, prefix='.rose-', suffix='.mp3'); os.close(fd)
+                    try:
+                        encode(text, profile, seed, Path(name))
+                        probe(Path(name))
+                        os.replace(name, path)
+                    finally: Path(name).unlink(missing_ok=True)
+                seen.add(ref)
+            if samples is not None: index.append({'key': key, 'text': text, 'address': address, 'path': ref})
+        entry['audio'] = refs
+    if sum(probe(out_dir / ref) for ref in seen) > MAX_TOTAL: raise ValueError('audio exceeds total limit')
+    if samples is not None:
+        atomic_write(out_dir / 'index.json', (json.dumps(index, ensure_ascii=False, indent=2) + '\n').encode())
+    else:
+        atomic_write(dialogue_path, (json.dumps(data, ensure_ascii=False, indent=2) + '\n').encode())
+        for directory in ('anh', 'chi'):
+            for path in (out_dir / 'voice' / directory).glob('*.mp3'):
+                if re.fullmatch(r'[0-9a-f]{64}\.mp3', path.name) and path.relative_to(out_dir).as_posix() not in seen:
+                    path.unlink()
+
+def make_encoder(profile):
+    if not re.fullmatch(r'[0-9a-f]{40}', profile.revision): raise ValueError('revision must be a complete model commit')
+    if profile.runtime[0] != '0.2.1': raise ValueError('v1 recipe requires OmniVoice 0.2.1')
+    os.environ['CUBLAS_WORKSPACE_CONFIG'] = ':4096:8'
+    os.environ['HF_HUB_OFFLINE'] = '1'
+    os.environ['TRANSFORMERS_OFFLINE'] = '1'
+    import torch
+    import numpy as np
+    from huggingface_hub import snapshot_download
+    from omnivoice import OmniVoice
+    torch.use_deterministic_algorithms(True)
+    torch.backends.cudnn.deterministic = True
+    torch.backends.cudnn.benchmark = False
+    snapshot = snapshot_download(profile.model, revision=profile.revision, local_files_only=True)
+    model = OmniVoice.from_pretrained(snapshot, revision=profile.revision, local_files_only=True, device_map='cuda', torch_dtype=torch.float16)
+    if model.sampling_rate != 24000: raise ValueError('unexpected model sample rate')
+    def encode(text, profile, seed, path):
+        torch.manual_seed(seed)
+        audio = model.generate(text=text, language='Vietnamese', instruct=profile.instruct, speed=1.0, normalize_text=True)[0]
+        pcm = np.asarray(audio, dtype='<f4')
+        if pcm.ndim != 1 or not np.isfinite(pcm).all(): raise ValueError('invalid model waveform')
+        subprocess.run(['ffmpeg', '-v', 'error', '-y', *FFMPEG_ARGS, str(path)], input=np.ascontiguousarray(pcm).tobytes(), check=True)
+    return encode
+
+def main():
+    parser = argparse.ArgumentParser()
+    for flag in ('dialogue', 'out', 'model', 'revision', 'instruct', 'seed'): parser.add_argument('--' + flag, required=True, type=int if flag == 'seed' else str)
+    parser.add_argument('--samples', type=int)
+    parser.add_argument('--check', action='store_true')
+    args = parser.parse_args()
+    runtime = tuple(importlib.metadata.version(n) for n in ('omnivoice', 'torch', 'transformers')) + (subprocess.check_output(['ffmpeg', '-version'], text=True).splitlines()[0],)
+    profile = VoiceProfile(args.model, args.revision, args.instruct, args.seed, runtime)
+    dialogue, out = Path(args.dialogue), Path(args.out)
+    if args.check:
+        if args.samples is not None or out.resolve() != dialogue.parent.resolve(): parser.error('--check requires bulk output')
+        check(dialogue, out, profile)
+    else:
+        encoder = None
+        def lazy(text, p, seed, path):
+            nonlocal encoder
+            if encoder is None: encoder = make_encoder(p)
+            encoder(text, p, seed, path)
+        render(dialogue, out, profile, lazy, samples=args.samples)
+
+if __name__ == '__main__': main()
