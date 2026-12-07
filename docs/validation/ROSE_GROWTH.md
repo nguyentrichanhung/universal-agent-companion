@@ -14,12 +14,12 @@ Release acceptance: **pending owner**. The Task 6f visual and avatar-menu fixes 
 | `assert export_then_confirm_reset_then_confirm_import_restores_summary AND backup_exists` | untested | Copy a `U2AC1-` code from a disposable profile. Confirm reset, review import preview, confirm import and verify level, achievement count and first-seen date restored. Check the private `growth.before-import-<timestamp>.json` backup; never overwrite a real save. |
 | Clean stop — graceful tray quit flushes pending changes | untested | Make a change, use Quit before the next scheduled write, then reopen and check it was flushed. Record this independently of a process kill. |
 | `assert after_kill_last_durable_save_reloads AND malformed_save_quarantined_without_startup_failure` | untested | Wait for a durable write, record the known-good fields, make another change, and kill during the next interval. Reopen and check the last durable state; record any expected unsaved interval under 10 s. Stop the private instance, corrupt only its `growth.json`, relaunch and verify a fresh state, quarantine file and notebook notice. |
-| Khôi phục dữ liệu sau mất điện thật | **bỏ qua theo quyết định chủ dự án** | Không chạy phép thử mất điện. Kết quả `SIGKILL` và khôi phục tệp hỏng bên dưới là các phép thử riêng, không mô phỏng mất điện. |
+| Khôi phục dữ liệu sau mất điện thật | **Chưa kiểm** | Chủ dự án quyết định không chạy phép thử ([`DECISIONS.md`](/home/workspace/u2ac-evidence/release-checks/owner/DECISIONS.md)). Kết quả `SIGKILL` và khôi phục tệp hỏng bên dưới là các phép thử riêng, không mô phỏng mất điện. |
 | `assert pss_closed - pss_baseline <= 5_000_000 bytes` | untested | Compare raw-byte means for G3 closed/cold vs. G1+G2 baseline. |
 | `assert pss_open - pss_closed <= 80_000_000 bytes` | untested | Compare G3 open vs. closed; also report open vs. baseline. |
 | `assert pss_after_30s - pss_closed <= 10_000_000 bytes` | untested | After each close, sample at 30 s and note whether notebook resource/process disappeared. |
 | Notebook meters render with no gradients | untested | After Task 6 fixes the meters, open Tổng quan in the installed build on X11 with each meter partly filled (use a disposable profile). Check that the tracks and fills of Tâm trạng, Độ thân and Độ no are flat and their labels and numeric values are still available. Installed-build verification: pending owner. |
-| Kiểm tra nhanh trên macOS (tuỳ chọn) | **Còn chờ** | Không kết nối được SSH tới máy Mac `192.168.0.23`; kết quả Linux không thay thế kiểm tra này. |
+| Kiểm tra nhanh trên macOS (tuỳ chọn) | **Còn chờ** | SSH tới máy Mac báo `No route to host` (mã `255`; [`mac-ssh.log`](/home/workspace/u2ac-evidence/release-checks/owner/mac-ssh.log)); kết quả Linux không thay thế kiểm tra này. |
 
 ## Original build and automated checks
 

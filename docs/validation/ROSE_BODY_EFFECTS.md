@@ -27,11 +27,15 @@
 | Bấm chuột không lấy focus | **Đạt trong lượt kiểm** | ID active giữ nguyên qua `r3/zones-final.log` khi tắt keyboard mode. Khi bật nhưng chưa chọn Rose, kiểm ở vòng 1. |
 | Giảm chuyển động; ẩn/hiện; bóng ảnh | **Đạt các mẫu đã quan sát** | Bản cuối ghi giảm chuyển động bật, Enter phản ứng (`r3/keys-final.log`), `IsUnMapped`/`IsViewable` và hai ảnh đứng yên trước/sau ẩn giống từng điểm ảnh (`r3/passive-final.log`). Kiểm thử tự động và `r1/r1e-reduced.png` xác nhận phản ứng không hạt. Không thấy bóng trong các mẫu phản ứng, chưa kiểm toàn bộ chuỗi đổi ảnh. |
 
-[Hiệu năng](PERFORMANCE.md): vòng 4 ghi PSS tăng **1,50 MB** và CPU tăng quan sát **0,04 điểm phần trăm**. Đây là số lịch sử; kiểm tra phát hành ngày 08/12/2026 (UTC+09:00) có **0 cặp đo hợp lệ**, nên chưa xác nhận trần +15 MB hoặc CPU lúc rảnh không tăng vượt nhiễu.
+[Hiệu năng](PERFORMANCE.md): vòng 4 ghi PSS tăng **1,50 MB** và CPU tăng quan sát **0,04 điểm phần trăm**. Đây là số lịch sử, không dùng để nghiệm thu.
+
+Kiểm tra phát hành ngày 08/12/2026 (UTC+09:00) trên bản `bfe17bda433d0dd15d12d3cd6b8e81e12f23e065` **chưa kết luận: 0/3 cặp hợp lệ, không có lượt CPU ≥600 giây**. Chưa đánh giá được trần PSS lúc rảnh +15 MB hay mức tăng CPU so với nhiễu baseline. Thăm dò ứng viên ghi PSS **+5,03 MB** khi hiện bong bóng (ảnh và `xwininfo` xác nhận), chưa đủ để xác nhận trần +40 MB. Theo quy định độc quyền của chủ dự án ([`DECISIONS.md`](/home/workspace/u2ac-evidence/release-checks/owner/DECISIONS.md)), chỉ ánh xạ đúng tệp WebKitGTK/JSC 4.1 từ PID ngoài phép đo có `maps` đọc được mới chặn; 4.0 không chặn, 462–542 tệp `maps` không đọc được là giới hạn quan sát. Hai lượt bị loại do điều kiện cửa sổ thay đổi; lần thử thứ ba và quét cuối thấy ba PID ngoài phép đo cùng ánh xạ hai tệp 4.1, không dừng PID nào. `pgrep` xác nhận không còn tiến trình đo. Xem [`PERF.md`](/home/workspace/u2ac-evidence/release-checks/perf/PERF.md) và [phương pháp đối chiếu](PERFORMANCE.md#kiểm-tra-phát-hành--08122026-utc0900).
 
 **Cài gói trong Ubuntu sạch: đạt** ngày 07/12/2026 (UTC). Cùng bản `bfe17bda433d0dd15d12d3cd6b8e81e12f23e065` được cài bằng `apt-get install -y --no-install-recommends /tmp/u2ac_0.2.0_amd64.deb` vào Ubuntu 22.04.5 trong Docker, dùng cơ sở dữ liệu gói của container; không cài đè máy thật. Giọng Rose phát ở **25/25** lượt đủ điều kiện. Xem [`AUDIO.md`](/home/workspace/u2ac-evidence/release-checks/audio/AUDIO.md).
 
-**Còn chờ:** nghiệm thu của chủ dự án trên máy thật, đổi bố trí màn hình và kiểm tra trực tiếp trên macOS (không kết nối được SSH tới `192.168.0.23`). Trên macOS, hành vi dự kiến là Esc chỉ bỏ focus trong Rose, không chuyển về cửa sổ trước đó.
+**Còn chờ:** nghiệm thu của chủ dự án trên máy thật, đổi bố trí màn hình và kiểm tra trực tiếp trên macOS (SSH tới máy Mac báo `No route to host` (mã `255`; [`mac-ssh.log`](/home/workspace/u2ac-evidence/release-checks/owner/mac-ssh.log))). Trên macOS, hành vi dự kiến là Esc chỉ bỏ focus trong Rose, không chuyển về cửa sổ trước đó.
+
+**Chưa kiểm khả năng phục hồi sau mất điện thật:** chủ dự án quyết định không chạy phép thử ([`DECISIONS.md`](/home/workspace/u2ac-evidence/release-checks/owner/DECISIONS.md)).
 
 ## Vòng sửa 4: gói Linux và mép trái dành riêng
 
