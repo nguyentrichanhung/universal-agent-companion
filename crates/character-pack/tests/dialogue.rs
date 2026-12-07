@@ -260,3 +260,62 @@ fn copy_snapshot_keeps_dialogue_off_asset_scope() {
         .all(|p| matches!(p.extension().and_then(|e| e.to_str()), Some("png" | "webp"))));
     fs::remove_dir_all(dest).unwrap();
 }
+
+#[test]
+fn growth_conditions_are_validated_and_serialized() {
+    let f = Fixture::new();
+    let load_line_with_when = |when: &str| {
+        let mut d = data();
+        d["lines"]["click.head"][0]["when"] = serde_json::from_str(when).unwrap();
+        set(&f, &d);
+        validate_dir(&f.0)
+    };
+    let condition = r#"{"mood":"low","bond_min":7,"satiety_below":30}"#;
+    assert!(load_line_with_when(condition).is_ok());
+    for valid in [
+        condition,
+        r#"{"mood":"mid","bond_min":1,"satiety_below":0}"#,
+        r#"{"night":false,"mood":"high","bond_min":21,"satiety_below":100}"#,
+    ] {
+        let pack = load_line_with_when(valid).unwrap();
+        let view = serde_json::to_value(pack_view(&pack, |_| String::new())).unwrap();
+        assert_eq!(
+            view["dialogue"]["lines"]["click.head"][0]["when"],
+            serde_json::from_str::<Value>(valid).unwrap()
+        );
+    }
+    for invalid in [
+        r#"{"mood":"sad","bond_min":22,"satiety_below":101}"#,
+        r#"{"mood":"sad"}"#,
+        r#"{"bond_min":22}"#,
+        r#"{"bond_min":0}"#,
+        r#"{"satiety_below":101}"#,
+        r#"{"satiety_below":-1}"#,
+        r#"{}"#,
+    ] {
+        assert!(load_line_with_when(invalid).is_err(), "{invalid}");
+    }
+}
+
+#[test]
+fn all_growth_and_game_speech_keys_are_recognized() {
+    let f = Fixture::new();
+    let mut d = data();
+    d["lines"] = json!({});
+    for key in [
+        "growth.levelup",
+        "growth.achievement",
+        "growth.signin",
+        "growth.quest",
+        "growth.hungry",
+        "growth.egg",
+        "game.win",
+        "game.draw",
+        "game.lose",
+        "game.start",
+    ] {
+        d["lines"][key] = json!([{"text":"Em đây!"}]);
+    }
+    set(&f, &d);
+    assert_eq!(validate_dir(&f.0).unwrap().warnings, Vec::<String>::new());
+}

@@ -656,13 +656,24 @@
         },
         "when": {
           "type": "object",
-          "required": [
-            "night"
-          ],
+          "minProperties": 1,
           "additionalProperties": false,
           "properties": {
             "night": {
               "type": "boolean"
+            },
+            "mood": {
+              "enum": ["low", "mid", "high"]
+            },
+            "bond_min": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 21
+            },
+            "satiety_below": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 100
             }
           }
         }
