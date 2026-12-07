@@ -22,7 +22,7 @@ trap 'exit 1' HUP INT TERM
 tmp=$(mktemp -d "$data/.rose-chibi.XXXXXX")
 cp "$root/schemas/examples/rose-chibi.manifest.v1.json" "$tmp/manifest.json"
 python3 - "$src" "$tmp" "$root/characters/rose-chibi" <<'PY'
-import json, shutil, sys
+import json, re, shutil, sys
 from pathlib import Path
 
 src, dest, dialogue_src = map(Path, sys.argv[1:])
@@ -37,6 +37,8 @@ except OSError:
     sys.exit('Không chuẩn bị được bản chép gói Rose.')
 if 'dialogue' in data:
     try:
+        if dialogue_src.is_symlink():
+            sys.exit('Thư mục thoại Rose không được dùng liên kết tượng trưng.')
         name = data['dialogue']['file']
         parts = name.split('/')
         if any(not p or p.startswith('.') or '..' in p or ':' in p or '\\' in p for p in parts):
@@ -49,7 +51,24 @@ if 'dialogue' in data:
         target = dest.joinpath(*parts)
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(source, target)
-    except (OSError, KeyError, TypeError):
+        with source.open(encoding='utf-8') as f:
+            dialogue = json.load(f)
+        for line in (line for pool in dialogue['lines'].values() for line in pool):
+            if 'audio' not in line:
+                continue
+            for address, folder in [('anh', 'anh'), ('chị', 'chi')]:
+                clip = line['audio'][address]
+                if not isinstance(clip, str) or not re.fullmatch(r'voice/' + folder + r'/[a-z0-9][a-z0-9_-]{0,63}\.mp3', clip):
+                    sys.exit('Đường dẫn âm thanh Rose không hợp lệ.')
+                source_clip = dialogue_src
+                for part in clip.split('/'):
+                    source_clip /= part
+                    if source_clip.is_symlink():
+                        sys.exit('Âm thanh Rose không được dùng liên kết tượng trưng.')
+                target_clip = dest / clip
+                target_clip.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(source_clip, target_clip)
+    except (OSError, KeyError, TypeError, ValueError):
         sys.exit('Không đọc được tệp thoại của Rose.')
 for asset in sorted(assets):
     try:
@@ -90,7 +109,11 @@ m['dialogue'] = {'file': 'probe-dialogue.json', 'lang': 'vi'}
 os.makedirs(probe, exist_ok=True)
 with open(os.path.join(probe, 'probe-dialogue.json'), 'w', encoding='utf-8') as f:
     json.dump({'schema_version': '1.0', 'address': {'default': 'anh', 'choices': ['anh']},
-               'lines': {'idle.chat': [{'text': 'probe dialogue', 'pose': 'probe'}]}}, f)
+               'lines': {'idle.chat': [{'text': 'probe dialogue', 'pose': 'probe', 'audio': {'anh': 'voice/anh/probe.mp3', 'chị': 'voice/chi/probe.mp3'}}]}}, f)
+for address in ('anh', 'chi'):
+    os.makedirs(os.path.join(probe, 'voice', address), exist_ok=True)
+    with open(os.path.join(probe, 'voice', address, 'probe.mp3'), 'wb') as f:
+        f.write(b'ID3probe')
 
 os.makedirs(os.path.dirname(os.path.join(probe, idle['asset'])))
 shutil.copyfile(os.path.join(src, idle['asset']), os.path.join(probe, idle['asset']))
@@ -102,7 +125,8 @@ import json, sys
 try:
     view = json.load(sys.stdin)
     line = view["dialogue"]["lines"]["idle.chat"][0]
-    assert "probe" in view["poses"] and line == {"text": "probe dialogue", "pose": "probe"}
+    assert "probe" in view["poses"] and line["text"] == "probe dialogue" and line["pose"] == "probe"
+    assert line["audio"] == {"anh": "voice/anh/probe.mp3", "chị": "voice/chi/probe.mp3"}
 except (ValueError, KeyError, IndexError, TypeError, AssertionError):
     sys.exit(1)
 '; then
