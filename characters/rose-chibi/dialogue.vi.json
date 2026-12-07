@@ -57,28 +57,28 @@
       {"text": "Bí mật bé xíu này cuối cùng cũng được gặp {goi}!"}
     ],
     "game.win": [
-      {"text": "Em thắng ván này rồi, {goi} bắt tay em một cái nhé!"},
-      {"text": "Ván này em gặp may nè, suýt nữa em chọn nhầm rồi."},
-      {"text": "Có một chiến thắng nhỏ! Em cất nó vào góc vui trên bàn."},
-      {"text": "{Goi} chơi hay quá, ván này em vừa kịp về đích thôi."},
-      {"text": "Em được điểm cuối rồi! Cây bút bên cạnh cũng suýt nhảy theo."},
-      {"text": "Thắng rồi nè, em xin cúi chào khán giả là cái cốc nước."}
+      {"text": "{Goi} thắng rồi nè! Em xin vỗ tay một cái thật giòn."},
+      {"text": "Ván này {goi} chơi giỏi quá, em suýt quên cả chớp mắt."},
+      {"text": "Có một chiến thắng nhỏ! Em cất niềm vui vào góc bàn nhé."},
+      {"text": "{Goi} đạt kết quả thắng rồi, em đánh dấu vào trang vui nha."},
+      {"text": "Điểm của {goi} đẹp quá! Cây bút bên cạnh cũng suýt nhảy theo."},
+      {"text": "Thắng rồi nè, em giơ chiếc cốc lên mừng {goi} nhé."}
     ],
     "game.draw": [
-      {"text": "Ván này hòa rồi, {goi} với em ngang nhau nha."},
-      {"text": "Hai bên bằng điểm! Em vẽ hai dấu chấm cạnh nhau nhé."},
-      {"text": "Hòa nè, em tưởng em đếm nhầm nên xem lại hai lượt."},
-      {"text": "Em và {goi} cùng tới đích một lúc, vui ghê."},
-      {"text": "Không ai hơn ai ván này, em kê lại bàn cho ngay ngắn đã."},
-      {"text": "Một ván hòa đẹp như hai mép giấy em vừa xếp."}
+      {"text": "Ván này được mức hòa rồi, {goi} nghỉ tay một chút nha."},
+      {"text": "Kết quả hòa nè, em đặt dấu chấm nhỏ lên trang sổ nhé."},
+      {"text": "{Goi} vừa xong một ván hòa, em kê lại cái ghế cho dễ ngồi."},
+      {"text": "Mức hòa rồi nè, {goi} muốn chơi tiếp lúc nào cũng được."},
+      {"text": "Ván này dừng ở mức hòa, em cất bút sang bên cho rộng bàn."},
+      {"text": "Em ghi kết quả hòa vào sổ nhé, nét chữ lần này ngay ngắn ghê."}
     ],
     "game.lose": [
-      {"text": "Ván này em chưa thắng, lần sau em nhìn kỹ hơn nhé."},
-      {"text": "{Goi} thắng rồi! Em xin học lại nước vừa rồi nha."},
-      {"text": "Em thua một ván, nhưng cái ghế vẫn còn nguyên để ngồi chơi."},
-      {"text": "Lần này em lỡ nhịp mất rồi, chúc mừng {goi} nha."},
-      {"text": "Em ghi nhớ ván này bằng một nét bút thật nhỏ."},
-      {"text": "Chưa tới lượt em thắng rồi, em nghỉ tay chút cũng vui."}
+      {"text": "Ván này {goi} chưa thắng, nghỉ một chút rồi chơi tiếp cũng được nha."},
+      {"text": "Chưa đạt lần này thôi, em vẫn ngồi đây cùng {goi} nè."},
+      {"text": "Kết quả chưa như ý rồi, em rót cho {goi} một cốc nước nhé."},
+      {"text": "Lần này chưa thắng, {goi} cứ thong thả nha. Em dọn bàn một chút."},
+      {"text": "Em ghi nhớ ván này bằng một nét bút nhỏ, lần sau lại thử nhé."},
+      {"text": "Chưa được ván này cũng không sao, em chừa chỗ cho {goi} nghỉ tay."}
     ],
     "game.start": [
       {"text": "Em sẵn sàng chơi rồi, {goi} chọn lúc bắt đầu nha."},
