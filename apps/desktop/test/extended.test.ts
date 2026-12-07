@@ -220,6 +220,7 @@ async function voiceOverlay(show: () => boolean | Promise<boolean> = () => true)
     if (cmd === 'get_snapshot') return snapshot;
     if (cmd === 'get_avatar_visible') return true;
     if (cmd === 'get_weather') return { kind: null, visible: true };
+    if (cmd === 'get_user_idle_ms') return 'unknown';
     if (cmd === 'show_bubble') return show();
   });
   await import('../src/overlay');

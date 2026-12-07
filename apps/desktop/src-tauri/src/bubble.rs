@@ -324,6 +324,7 @@ pub(super) fn dispatch_test_line(app: &AppHandle) {
             mini: false,
             reduced_motion: true,
             visible: true,
+            voice_id: None,
         },
     )
     .unwrap();
