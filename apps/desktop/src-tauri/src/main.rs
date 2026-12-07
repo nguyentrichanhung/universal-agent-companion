@@ -319,6 +319,35 @@ fn size_index(scale: f64) -> usize {
         .unwrap_or(2)
 }
 
+fn size_fits_work_area(width: u32, height: u32, work_width: u32, work_height: u32) -> bool {
+    width <= work_width && height <= work_height
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum ResizeOutcome {
+    Unchanged,
+    Resized,
+    Positioned,
+}
+
+fn resize_with_rollback<E>(
+    resize: impl FnOnce() -> Result<(), E>,
+    position: impl FnOnce() -> Result<(), E>,
+    rollback: impl FnOnce() -> Result<(), E>,
+) -> ResizeOutcome {
+    if resize().is_err() {
+        return ResizeOutcome::Unchanged;
+    }
+    if position().is_ok() {
+        return ResizeOutcome::Positioned;
+    }
+    if rollback().is_ok() {
+        ResizeOutcome::Unchanged
+    } else {
+        ResizeOutcome::Resized
+    }
+}
+
 fn apply_scale(app: &AppHandle, scale: f64) {
     let shell = app.state::<Shell>();
     let scale = scale.clamp(0.5, 2.0);
@@ -328,12 +357,22 @@ fn apply_scale(app: &AppHandle, scale: f64) {
             .ok_or_else(|| tauri::Error::WindowNotFound)?;
         let old_pos = window.outer_position()?;
         let old_size = window.outer_size()?;
+        let old_inner_size = window.inner_size()?;
         let monitor = window
             .current_monitor()?
             .ok_or_else(|| tauri::Error::WindowNotFound)?;
         let area = monitor.work_area();
         let logical = LogicalSize::new(320.0 * scale, 320.0 * scale);
         let physical = logical.to_physical::<u32>(monitor.scale_factor());
+        if !size_fits_work_area(
+            physical.width,
+            physical.height,
+            area.size.width,
+            area.size.height,
+        ) {
+            eprintln!("Kích cỡ không vừa vùng làm việc");
+            return Ok(());
+        }
         let docked = shell.settings.lock().unwrap().prefs.docked;
         let (x, y) = resized_position(
             Rect {
@@ -352,8 +391,18 @@ fn apply_scale(app: &AppHandle, scale: f64) {
             },
             docked,
         );
-        window.set_size(logical)?;
-        window.set_position(PhysicalPosition::new(x, y))?;
+        let outcome = resize_with_rollback(
+            || window.set_size(logical),
+            || window.set_position(PhysicalPosition::new(x, y)),
+            || window.set_size(old_inner_size),
+        );
+        if outcome != ResizeOutcome::Positioned {
+            eprintln!("Không đổi được vị trí hoặc kích cỡ cửa sổ");
+        }
+        if outcome == ResizeOutcome::Unchanged {
+            sync_notices(app);
+            return Ok(());
+        }
         let updated = {
             let mut settings = shell.settings.lock().unwrap();
             settings.prefs.scale = scale;
@@ -1149,6 +1198,41 @@ mod common;
 mod tests {
     use super::{common::TestDir, Settings};
     use std::fs;
+
+    #[test]
+    fn oversized_scale_is_rejected() {
+        assert!(!super::size_fits_work_area(480, 480, 1000, 400));
+        assert!(!super::size_fits_work_area(480, 480, 400, 1000));
+        assert!(super::size_fits_work_area(480, 480, 480, 480));
+    }
+
+    #[test]
+    fn failed_position_rolls_back_size() {
+        use std::cell::RefCell;
+        let operations = RefCell::new(Vec::new());
+        let result = super::resize_with_rollback(
+            || {
+                operations.borrow_mut().push("resize");
+                Ok::<_, ()>(())
+            },
+            || {
+                operations.borrow_mut().push("position");
+                Err(())
+            },
+            || {
+                operations.borrow_mut().push("rollback");
+                Ok(())
+            },
+        );
+        assert_eq!(result, super::ResizeOutcome::Unchanged);
+        assert_eq!(*operations.borrow(), ["resize", "position", "rollback"]);
+    }
+
+    #[test]
+    fn failed_rollback_keeps_new_scale() {
+        let result = super::resize_with_rollback(|| Ok::<_, ()>(()), || Err(()), || Err(()));
+        assert_eq!(result, super::ResizeOutcome::Resized);
+    }
 
     #[cfg(target_os = "linux")]
     #[test]
