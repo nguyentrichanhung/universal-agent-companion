@@ -61,6 +61,15 @@ fn read_private_file(path: &Path) -> Option<HookFeatures> {
 }
 
 pub fn write_features(socket: &Path, flags: HookFeatures) -> io::Result<()> {
+    write_features_checked(socket, flags, || Ok(()))
+}
+
+/// Recheck the listener's identity just before publishing the prepared file.
+pub fn write_features_checked(
+    socket: &Path,
+    flags: HookFeatures,
+    check_owner: impl FnOnce() -> io::Result<()>,
+) -> io::Result<()> {
     let dir = parent_dir(socket);
     if !private_dir_ok(dir) {
         return Err(io::ErrorKind::PermissionDenied.into());
@@ -83,6 +92,7 @@ pub fn write_features(socket: &Path, flags: HookFeatures) -> io::Result<()> {
             },
         )?;
         file.sync_all()?;
+        check_owner()?;
         fs::rename(&temp, dir.join(FILE_NAME))
     })();
     if result.is_err() {
