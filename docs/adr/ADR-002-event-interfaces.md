@@ -2,6 +2,8 @@
 
 **Trạng thái: ACCEPTED** — người dùng duyệt baseline tại G0, 2026-12-03. Các ý `proposed` trong thân ADR là phạm vi P1 trở đi.
 
+Ngoại lệ cho hai công tắc phân loại cục bộ đã được duyệt: [ADR-008](ADR-008-optional-extended-features.md). Chỉ thêm mã định kiểu; không thay đổi kênh sự kiện hay cho phép chuyển nội dung nguồn.
+
 ## Bối cảnh và quyết định đề xuất
 
 `proposed`: Hook chính thức là kênh duy nhất để quan sát các phiên provider hiện có. Bridge chuẩn hóa theo [agent-event v1](../../schemas/agent-event.v1.schema.json) và chỉ gửi metadata được phép: không prompt, tham số/kết quả tool, mã, token hay đường dẫn đầy đủ. Phân loại theo tên tool, không đọc nội dung lệnh. Trạng thái thiếu bằng chứng phải giảm cấp, không giả lập thành công hoặc kết quả duyệt.

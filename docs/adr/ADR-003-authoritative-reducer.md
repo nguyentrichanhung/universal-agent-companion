@@ -2,6 +2,8 @@
 
 **Trạng thái: ACCEPTED** — người dùng duyệt baseline tại G0, 2026-12-03. Các ý `proposed` trong thân ADR là phạm vi P1 trở đi.
 
+Xem [ADR-008](ADR-008-optional-extended-features.md) cho ngữ cảnh gợi ý tùy chọn và thời tiết. Rust vẫn có thẩm quyền; không thêm reducer vòng đời ở WebView.
+
 ## Bối cảnh và quyết định đề xuất
 
 `proposed`: Rust giữ vòng đời, dữ liệu tương quan, thời điểm quan sát và kết nối; TypeScript chỉ chọn pose, chạy animation và tương tác ngắn hạn, không cài reducer thứ hai. Không để hover/click che duyệt hoặc lỗi. Dùng fixture chung để kiểm hợp đồng IPC.
