@@ -1,8 +1,8 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import { LruCache, MAX_PARTICLES, particleBurst, PoseDirector, SnapshotGate, tiltFor } from '@u2ac/character-engine';
-import type { PackView, Reaction, Shape, UiSnapshot } from '@u2ac/character-engine';
-import { watchPack, watchPrefs } from './ipc';
+import { LruCache, MAX_PARTICLES, particleBurst, PoseDirector, SnapshotGate, SpeechDirector, speechBlocked, tiltFor, zoneAt } from '@u2ac/character-engine';
+import type { PackView, Reaction, Shape, SpeechEvent, SpeechOffer, SpeechPrefs, UiSnapshot } from '@u2ac/character-engine';
+import { watchPack, watchPrefs, watchValue } from './ipc';
 import { modeLabel, showBusyGlow, stateLabels } from './label';
 import { keyAction } from './keys';
 import { createSwapper } from './swap';
@@ -35,14 +35,20 @@ const systemMotion = globalThis.matchMedia?.('(prefers-reduced-motion: reduce)')
 let prefersReducedMotion = false;
 let reducedMotion = systemMotion?.matches ?? false;
 let scale = 1;
+let avatarVisible = false;
+let clickThrough = false;
 const director = new PoseDirector();
+const speech = createSpeechWiring();
 const swapper = createSwapper({ squashMs: 90, popMs: 180, safetyMs: 1600, reduced: () => reducedMotion || !!globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches });
 const HOP_FALLBACK_MS = 350;
 let dragTimer: ReturnType<typeof setTimeout> | undefined;
 let dragging = false;
+let dragId = 0;
 type Position = [number, number];
 interface NativeDrag {
   start: Promise<unknown>;
+  id: number;
+  revision: number;
   drop?: 'ready-to-hop' | 'hopping' | 'ready-to-dock';
   position?: Position;
   pause?: { origin?: Position; snapping?: boolean; target?: Position | null; moved?: Position };
@@ -77,7 +83,7 @@ function render() {
     current.className = currentAnimation;
     syncBodyEffect(current);
   }
-  if (document.hidden || !snapshot) return;
+  if (!visibleWindow() || !snapshot) return;
   const pose = pack ? director.pick(new Date(), reducedMotion) : undefined;
   const modeText = modeLabel(snapshot.source, snapshot.state, scale);
   glow.hidden = !showBusyGlow(snapshot.source, snapshot.state);
@@ -162,13 +168,16 @@ function showStatus(message: string) {
 
 function update(next: UiSnapshot) {
   if (!gate.accept(next)) return;
+  const previous = snapshot;
   if (next.source === 'live' && liveState !== next.state) {
     liveState = next.state;
     live.textContent = stateLabels[next.state];
   }
   snapshot = next;
   director.setSnapshot(next, Date.now());
-  render();
+  speech.update();
+  if (previous?.state !== next.state || previous.source !== next.source
+    || (previous.active_sessions >= 2) !== (next.active_sessions >= 2)) render();
 }
 
 async function init() {
@@ -188,43 +197,50 @@ async function init() {
     }
     prefersReducedMotion = prefs.reduced_motion;
     scale = prefs.scale;
+    clickThrough = prefs.click_through;
     director.setDock(prefs.docked);
+    speech.setPrefs({ mode: prefs.speech_mode, address: prefs.speech_address });
     updateMotion();
   });
   await watchPack((result) => {
     cache = new LruCache<Promise<HTMLImageElement> | undefined>(2);
     pack = 'states' in result ? result : undefined;
     director.setView(pack);
+    speech.setView();
     if (!pack) showStatus('Không có ảnh nhân vật');
     render();
+  });
+  await watchValue<boolean>('u2ac://avatar-visible', 'get_avatar_visible', (visible) => {
+    if (avatarVisible === visible) return;
+    avatarVisible = visible;
+    syncVisibility();
   });
   await listen<{ x: number; y: number }>('tauri://move', ({ payload }) => onWindowMove(payload.x, payload.y));
   await listen<string>('u2ac://pose-menu', ({ payload }) => {
     const [x, y] = menuOrigin;
     menuOrigin = [0.5, 0.5];
     showReaction(director.menu(payload, Date.now()), x, y);
+    speech.update({ type: 'menu', id: payload });
     render();
   });
   update(await invoke<UiSnapshot>('get_snapshot'));
-  tick(!document.hidden);
-  render();
 }
 
-// Idle activities and reaction timeouts advance on this tick; render() no-ops when the pose is unchanged.
+// The existing visible pose tick also advances speech and polls for user presence.
 let ticker: ReturnType<typeof setInterval> | undefined;
-function tick(on: boolean) {
+function visibleWindow() { return avatarVisible && !document.hidden; }
+function syncVisibility() {
+  const visible = visibleWindow();
+  document.documentElement.classList.toggle('hidden-window', !visible);
   clearInterval(ticker);
-  ticker = on ? setInterval(render, 1000) : undefined;
+  ticker = visible ? setInterval(() => { speech.tick(); render(); }, 1000) : undefined;
+  speech.update();
+  if (!visible) clearEffects();
+  render();
 }
 
-// Invalidate pending swaps and stop all CSS animations while the WebView is hidden.
-document.addEventListener('visibilitychange', () => {
-  document.documentElement.classList.toggle('hidden-window', document.hidden);
-  if (document.hidden) clearEffects();
-  tick(!document.hidden);
-  render();
-});
-document.documentElement.classList.toggle('hidden-window', document.hidden);
+document.addEventListener('visibilitychange', syncVisibility);
+document.documentElement.classList.toggle('hidden-window', !visibleWindow());
 systemMotion?.addEventListener('change', updateMotion);
 // WebKitGTK keeps stale pixels in transparent areas (docs/upstream/webkitgtk-transparent-ghost.md);
 // an opaque backdrop is repainted on every swap, so no ghost can show through it.
@@ -253,10 +269,12 @@ document.addEventListener('pointermove', (event) => {
     press = undefined;
     dragged = true;
     clearNativeDrag();
-    const drag = { start: invoke('start_drag') };
+    const drag = { start: invoke('start_drag'), id: ++dragId, revision: speech.revision() };
     nativeDrag = drag;
     setDragging(true);
-    void drag.start.catch(() => {
+    void drag.start.then(() => {
+      if (nativeDrag === drag && drag.revision === speech.revision()) speech.update({ type: 'drag.start' });
+    }, () => {
       if (nativeDrag !== drag) return;
       clearNativeDrag();
       setDragging(false);
@@ -270,12 +288,6 @@ document.addEventListener('pointerup', (event) => {
   setDragging(false);
 });
 document.addEventListener('pointercancel', cancelPress);
-function pat(x: number, y: number) {
-  void invoke('report_click').catch(() => {});
-  showReaction(director.click(x, y, Date.now()), x, y);
-  render();
-}
-
 document.addEventListener('click', (event) => {
   if (dragged) return;
   // The square canvas fills the square window (object-fit: contain), so window coords are canvas coords.
@@ -292,6 +304,10 @@ document.addEventListener('keydown', (event) => {
   const action = keyAction(event);
   // A GTK popup may leave focus on the webview, but no longer on its body.
   if (!action || (action.type !== 'release' && !document.body.matches(':focus'))) return;
+  if (action.type === 'pat' && (clickThrough || !visibleWindow() || event.repeat)) {
+    event.preventDefault();
+    return;
+  }
   event.preventDefault();
   switch (action.type) {
     case 'pat': pat(0.5, 0.5); break;
@@ -311,6 +327,15 @@ document.addEventListener('keydown', (event) => {
       break;
   }
 });
+
+function pat(x: number, y: number) {
+  void invoke('report_click').catch(() => {});
+  const reaction = director.click(x, y, Date.now());
+  showReaction(reaction, x, y);
+  const zone = pack && zoneAt(pack.interactions.zones, x, y);
+  speech.update({ type: 'click', zone: zone?.id, reaction });
+  render();
+}
 document.addEventListener('contextmenu', (event) => {
   event.preventDefault();
   if (Number.isFinite(event.clientX) && Number.isFinite(event.clientY)) {
@@ -399,22 +424,28 @@ function queueDrop(drag: NativeDrag) {
 function advanceDrop() {
   const drag = nativeDrag;
   if (!drag || press || drag.pause?.snapping) return; // A new press can still become a native drag.
-  if (drag.drop === 'ready-to-hop' && !reducedMotion && !document.hidden && !layers[active].hidden) {
+  if (drag.drop === 'ready-to-hop' && !reducedMotion && visibleWindow() && !layers[active].hidden) {
     playBodyEffect('hop-soft');
     drag.drop = 'hopping';
     dragTimer = setTimeout(() => finishHop(drag), HOP_FALLBACK_MS);
     return;
   }
   if (drag.drop === 'ready-to-hop' || drag.drop === 'ready-to-dock') {
+    const onDock = (target: Position | null) => {
+      if (drag.id === dragId && drag.revision === speech.revision()) {
+        speech.update({ type: target ? 'dock.enter' : 'drag.drop' });
+      }
+    };
     const pause = drag.pause;
     if (!pause) {
       clearNativeDrag(); // Consume before invoking: a snap can itself emit move events.
-      void invoke('dock_on_drop').catch(() => {});
+      void invoke<Position | null>('dock_on_drop').catch(() => null).then(onDock);
       return;
     }
     pause.snapping = true;
     void invoke<Position | null>('dock_on_drop').catch(() => null).then((target) => {
       if (nativeDrag !== drag || drag.pause !== pause) return;
+      onDock(target);
       drag.drop = undefined;
       pause.snapping = false;
       pause.target = target;
@@ -449,7 +480,7 @@ function onWindowMove(x: number, y: number) {
   if (!dragging || !drag) return;
   drag.position = [x, y];
   checkReleaseAfterQuiet();
-  if (reducedMotion || document.hidden) return;
+  if (reducedMotion || !visibleWindow()) return;
   const time = performance.now();
   if (lastMove && time > lastMove.time) setTilt(tiltFor((x - lastMove.x) * 1000 / (time - lastMove.time)));
   lastMove = { x, time };
@@ -473,7 +504,7 @@ const particleArt: Record<Shape, [color: string, path: string]> = {
 };
 
 function showReaction(reaction: Reaction | undefined, x: number, y: number) {
-  if (!reaction || reducedMotion || document.hidden) return;
+  if (!reaction || reducedMotion || !visibleWindow()) return;
   if (reaction.kind === 'burst') playBodyEffect('spin-soft');
   for (const particle of particleBurst(reaction, Math.random)) {
     const node = document.createElementNS(svgNs, 'svg');
@@ -505,7 +536,7 @@ function clearBodyEffect() {
 }
 
 function playBodyEffect(name: BodyAnimation) {
-  if (reducedMotion || document.hidden) return;
+  if (reducedMotion || !visibleWindow()) return;
   const layer = layers[active];
   const restart = layer.classList.contains(`anim-${name}`);
   clearBodyEffect();
@@ -548,6 +579,123 @@ function updateMotion() {
   document.documentElement.classList.toggle('reduced-motion', reducedMotion);
   if (reducedMotion) clearEffects();
   render();
+}
+
+function createSpeechWiring() {
+  const selector = new SpeechDirector(Math.random);
+  let prefs: SpeechPrefs = { mode: 'chatty', address: null };
+  let revision = 0;
+  let active = false;
+  let showInFlight = false;
+  let queued: SpeechEvent | undefined;
+  let probing = false;
+  let nextProbeAt = 0;
+  let motionReady = false;
+  let desiredMotion: boolean | undefined;
+  let motionInFlight = false;
+
+  function invalidate() {
+    ++revision;
+    queued = undefined;
+    selector.pause();
+    director.clearSpeechReaction();
+    if (active) void invoke('hide_bubble').catch(() => {});
+    active = false;
+  }
+
+  function watchMotion() {
+    if (desiredMotion !== undefined) return;
+    const media = systemMotion;
+    const apply = (on: boolean) => {
+      desiredMotion = on;
+      motionReady = false;
+      syncMotion();
+    };
+    apply(media?.matches ?? false);
+    media?.addEventListener('change', ({ matches }) => apply(matches));
+  }
+
+  function syncMotion() {
+    if (desiredMotion === undefined || motionReady || motionInFlight || !pack?.dialogue) return;
+    const on = desiredMotion;
+    motionInFlight = true;
+    void invoke<void>('set_bubble_system_motion', { on }).then(() => true, () => false).then((synced) => {
+      motionInFlight = false;
+      if (desiredMotion !== on) {
+        syncMotion();
+      } else if (synced) {
+        motionReady = true;
+        update();
+      }
+      // Retry a failed sync on the existing visible tick, not in an IPC loop.
+    });
+  }
+
+  function probe(nowMs: number) {
+    if (probing || nowMs < nextProbeAt) return;
+    probing = true;
+    nextProbeAt = nowMs + 10_000;
+    const requested = revision;
+    void invoke<'throttled' | 'unknown' | { millis: number }>('get_user_idle_ms').catch(() => 'unknown' as const).then((sample) => {
+      probing = false;
+      if (requested === revision && sample !== 'throttled') {
+        update(undefined, sample === 'unknown' ? null : sample.millis);
+      }
+    });
+  }
+
+  async function show(offer: SpeechOffer) {
+    const requested = revision;
+    showInFlight = true;
+    const displayed = await invoke<boolean>('show_bubble', { text: offer.text, duration_ms: offer.durationMs }).catch(() => false);
+    showInFlight = false;
+    if (requested === revision && selector.settle(offer.offerId, displayed === true ? performance.now() : null) && offer.pose) {
+      director.reactToSpeech(offer.pose, Date.now());
+      render();
+    }
+    // An ordinary rejection retries on the next observation, not in an IPC loop.
+    if (queued || requested !== revision) update();
+  }
+
+  function update(event?: SpeechEvent, idleSampleMs?: number | null) {
+    if (!snapshot || !pack?.dialogue || !visibleWindow() || clickThrough || snapshot.source !== 'live' || speechBlocked(snapshot)) {
+      if (active) invalidate();
+      return;
+    }
+    active = true;
+    const nowMs = performance.now();
+    if (idleSampleMs === undefined) probe(nowMs);
+    if (event) queued = event;
+    const blocked = showInFlight || !motionReady;
+    const offer = selector.pick({ snapshot, prefs, nowMs, localTime: new Date(), idleSampleMs, event: blocked ? undefined : queued });
+    if (blocked) {
+      // Observe the new context but don't reserve an offer while an old IPC owns the slot.
+      if (offer) selector.settle(offer.offerId, null);
+      return;
+    }
+    queued = undefined;
+    if (offer) void show(offer);
+  }
+
+  return {
+    update,
+    tick() {
+      syncMotion();
+      update();
+    },
+    revision: () => revision,
+    setView() {
+      invalidate();
+      selector.setView(pack);
+      if (pack?.dialogue) watchMotion();
+      update();
+    },
+    setPrefs(next: SpeechPrefs) {
+      if (next.mode !== prefs.mode || next.address !== prefs.address) invalidate();
+      prefs = next;
+      update();
+    },
+  };
 }
 
 void init().catch(() => showStatus('Không tải được nhân vật'));

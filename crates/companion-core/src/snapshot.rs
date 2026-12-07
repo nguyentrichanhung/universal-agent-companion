@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use u2ac_event_protocol::presentation::PresentationState;
+use u2ac_event_protocol::{event::ToolCategory, presentation::PresentationState};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -29,4 +29,8 @@ pub struct UiSnapshot {
     #[serde(deserialize_with = "Option::deserialize")]
     pub transient_until_ms: Option<u64>,
     pub seq: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_category: Option<ToolCategory>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub activity_seq: Option<u64>,
 }

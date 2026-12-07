@@ -1,0 +1,76 @@
+# Rose dialogue validation — 7 December 2026
+
+**Release sign-off withheld.** The post-render-fix Group 2 build draws Rose and shows live dialogue on Linux X11. This supersedes the failed-render run on `aa36168` (see Git history). Read the performance limitations below before using these results for release.
+
+## Environment and provenance
+
+- **G2 tested SHA:** `6cb909a418244c1dd24ec3b675c82432a464be46`. Built the frontend with Node 22.23.3, then `cargo build --release --locked -p u2ac-desktop -p u2ac-character-pack --features u2ac-desktop/custom-protocol`; copied the resulting executables into the private run directory. **G1 baseline:** optimized executable from the G1 Task 9 `.deb` built from `2e92e6d14a0d2ad75f70864f7ba73c467ab9946d`; G2's merged G1 parent `897d324` differs from that revision only in documentation. Neither executable is the owner's installed app. Binary hashes: `binaries.sha256`.
+- Ubuntu 22.04.5, GNOME Xorg `:0`, WebKitGTK 4.1 runtime 2.50.4, Xeon Gold 6230 (40 logical CPUs), 125 GiB RAM. Shared, mains-powered host. One 1920×1080 DP-0 output at 59.96 Hz; 320 logical px measured 320 physical px. Work area `(70,27)` to `(1920,1080)`; the dock, profile and display settings were left alone.
+- Only one test app at a time. Each build had private `HOME` and XDG config/data/cache/state/runtime dirs under `/tmp/u2ac-live-g2/` and used `/tmp/u2ac-live-g2/ingress.sock` on `:0`. Installed Rose with the matching repo installer and pack CLI with the test app stopped. The 92 WebPs (512×512) have identical per-file SHA-256 lists for both installs. No owner app, config, installed pack or real agent was changed. Raw evidence (private, outside Git): `/home/workspace/u2ac-evidence/live-g2/20261207-164704/`. File references below are relative to that directory.
+- **First X11 check:** `rose-first-startup.png` shows the rendered character, not the error panel. Only then ran live interactions. Foreground XID `65011722` remained unchanged at the logged checks. The test apps were stopped after use.
+
+## Automated verification
+
+Full gate exited 0 (`gate.log`, `gate.exit`): desktop build, `cargo fmt --check`, workspace/all-targets Clippy with `-D warnings`, Rust workspace tests (**385 passed**, 2 ignored), `npm test` (**183 passed**), explicit notice Vitest (**1 passed**), and typecheck. The optimized build also exited 0 (`build-retry.exit`); an initial shared-target link failed after its output directory disappeared, so it was rebuilt without changing the source. No live result uses the failed build.
+
+```sh
+python3 tools/check-rose-dialogue.py \
+  schemas/examples/rose-chibi.manifest.v1.json \
+  characters/rose-chibi/dialogue.vi.json \
+  --pack-cli /tmp/u2ac-live-g2/g2-t12b/bin/u2ac-pack
+```
+
+Exit 0 (silent); both input hashes in `corpus.sha256`, and the checker's Python suite passed 4/4 (`corpus-unit.log`). Wave-specific tests cover expiry generation, negative-origin placement and notice priority, unknown idle continuity, unsafe pack replacement, same-state activity, and unsupported idle probing.
+
+## Smoke and acceptance
+
+| Check | Observation |
+|---|---|
+| No-dialogue pack and Task 9 variant, X11 | Installed a private copy of each. Legacy had no bubble XID after startup/click. Variant: head then belly replaced the visible line on the same XID; it was still mapped after the old deadline and was gone after its own deadline. A subsequent active bubble disappeared on approval and a click while waiting did not remap it. `fixture.log`, `fixture-{first,replaced,past-first-expiry,approval-notice}.png`. |
+| Rose click zones and burst | Head, belly and skirt/legs each showed a zone line and a distinct pose. A repeat with three presses at 220 ms spacing showed a `click.burst` line (`extra-burst.png`). The first faster burst attempt did not capture the burst-specific line. |
+| Menu, drag/drop, dock | The private native menu opened from right-click without a foreground change. Selected **Cho ăn** (`POSE_MENU pick=feed`), producing a visible line. Real pointer drag/drop moved `(850,380)` → `(926,390)`; a second drag settled at `(70,390)` with `docked=left` and a bubble inward at `(398,502)`. The captured docked bubble was a `drag.start` line; no distinct drop or dock-enter line was confirmed in this short sequence. `extra.log`, `extra.app.log`, `extra-{menu-popup,menu-line,docked,dock-line}.png`. |
+| Attention and disconnect | A visible bubble unmapped on synthetic approval; the notice mapped at `(1178,380)` at 360×44, and the bubble stayed hidden on click. A separate `processing → error` trial hid an already-visible work-start line. `processing → interrupted → idle` was observed with a work-start line still present; no distinct `work.failure` line was confirmed. Replacing **only the private ingress path** caused `STATE disconnected` and unmapped a previously visible bubble. `live-smoke.log`, `rose-smoke.app.log`, `rose-restart.app.log`, `extra.log`. |
+| Focus, passthrough and visibility | The bubble advertised `Input=False` and had an empty X11 input shape. A real `ButtonPress` delivered to a private input-only X11 probe stacked below the visible bubble, without changing foreground. Tray click-through and hide each unmapped an active bubble; show remapped Rose. `live-smoke.log`, `click-through.c`. |
+| Modes, address and restart | Selected all three modes through the private tray and checked **anh** and **chị**. Im lặng still replied to a direct click, as specified; mode cadence was not timed. A dedicated retry waited for the private prefs to save: `speech_mode: quiet` and `speech_address: chị` persisted across restart, confirmed in the tray and on disk. `live-smoke.log`, `rose-smoke-setting-*.png`, `prefs-retest.log`. |
+| Edges, size and visual checks | At avatar `(850,27)` the bubble flipped left to `(582,139)` with a side tail. At `(70,365)` and `(1600,385)` it was above the avatar anchor. Mini was **160×160**, Vừa **320×320**; a visible bubble was checked at both sizes. Bubble mapped at **260×200** despite the 260×96 placement size: e.g. `(880,276)` extends down to y=476, overlapping the top 96 px of the avatar at y=380. So the nominal geometry does not establish visual clearance on GTK. No persistent old-pose pixels were visible in the sampled window captures, but this did not measure per-frame ghosting or exact reduced-motion show/hide latency. The approval notice and bubble were not simultaneously mapped in the tested transition; badge overlap on a multi-agent run was not checked. `rose-restart-edge-*.png`, `rose-restart-size-*.png`, `live-smoke.log`. |
+| Preview (supplementary Xvfb) | To avoid moving the owner's focus, opened private preview on disposable `:82` for both the variant and Rose. **Thử câu** mapped a line; an adjacent key replaced it; approval unmapped it and showed the notice. Foreground on `:0` did not change. This is preview evidence only. `preview.log`, `preview-*-{try,second,attention}.png`. |
+| Polling-triggered comeback, X11 | After the G2 resting runs, XScreenSaver confirmed ≥190 s without input (threshold only; no idle samples logged). A one-pixel pointer move, no click, produced a visible `greet.comeback` line within the 12.5 s check window. `g2-perf.log`, `g2-idle-idle-return.png`. |
+| Real agent, macOS and system-wide checks | **Pending owner:** real Claude turn with tool use, approval and completion; owner-run acceptance; live macOS; system-wide install. No real prompts or agent logs collected. Pure Wayland was **not run** (no compositor/session available); the unsupported result passed its automated check. Multi-monitor/DPI changes were **not run** (single fixed-scale output). |
+
+## Performance
+
+Followed [PERFORMANCE.md](PERFORMANCE.md) on real `:0`, not Xvfb. Same art, scale 1, reduced motion on, one avatar at `(850,380)` and no notice. Fresh process per workload, 30 s warm-up, then three 60 s runs per workload and build. PSS sums all descendant `/proc/PID/smaps_rollup` `Pss:` values, including WebKit web and network workers, every 5 s (12 samples/run). Resting CPU uses `python3 tools/perf/perf.py tree PID --workload idle --duration 60 --interval 1`; no synthetic input during those runs, and G2's normal idle probe was left enabled. The click workload alternated real head and belly presses every 2 s (30/run), with nominal samples 0.65 or 1.65 s after a scheduled press. Actual input and sample timestamps, PIDs, PSS and mapped XIDs are in the `g{1,2}-*.jsonl` files.
+
+### Resting CPU
+
+| Build / run | PSS MB, mean (min–max) | CPU % of one core [counter range] |
+|---|---:|---:|
+| G1 1 | 148.27 (146.03–151.29) | 0.38 [0.28–0.48] |
+| G1 2 | 151.24 (150.88–151.49) | 0.38 [0.28–0.48] |
+| G1 3 | 153.66 (151.33–154.27) | 0.52 [0.42–0.62] |
+| G2 1 | 153.58 (151.89–155.11) | 0.88 [0.78–0.98] |
+| G2 2 | 155.52 (154.96–156.74) | 0.60 [0.50–0.70] |
+| G2 3 | 156.68 (155.80–156.85) | 0.50 [0.40–0.60] |
+
+No bubble mapped during resting samples; no app clicks/drags or sampled child exits. Resting PSS means were 151.06 → 155.26 MB (not the visible-workload budget). CPU means were **0.43% → 0.66%**, an observed **+0.23 percentage points**; run means spanned 0.38–0.52% and 0.50–0.88%. Counter-only mean ranges were 0.33–0.53% and 0.56–0.76%; they do not include shared-host variance (one-minute load at resting run boundaries 34–82). **The idle CPU budget was not met in this run.** The tool's absolute idle threshold of 1% is a separate metric and does not change that verdict.
+
+### Visible-bubble PSS — exploratory, not a release pass
+
+| Build / run | Full-tree PSS MB, mean (min–max) | Bubble mapped at sample |
+|---|---:|---:|
+| G1 1 | 156.53 (153.06–157.20) | No bubble (baseline) |
+| G1 2 | 157.20 (157.16–157.22) | No bubble (baseline) |
+| G1 3 | 157.17 (156.56–157.38) | No bubble (baseline) |
+| G2 1 | 159.46 (155.65–160.12) | 12/12 |
+| G2 2 | 160.32 (159.73–160.80) | 12/12 |
+| G2 3 | 160.39 (160.16–160.57) | 12/12 |
+
+Both app logs show 90 clicks with no drags during the click workload; geometry stayed fixed. Actual sample offsets from the last recorded input command completion were 0.61–1.91 s (G1) and 0.62–1.76 s (G2). Verified G2's mapped XID at every sample and captured a visible line in each run (`g2-click-*-bubble.png`). Observed means: 156.97 → 160.05 MB (decimal); run means spanned 156.53–157.20 and 159.46–160.39 MB. The unrounded delta, **+3,088,128 bytes**, is numerically below **+40,000,000 bytes**.
+
+This comparison is **not exclusive**. The owner app was left alone, not stopped to satisfy the PSS procedure. Before and after each 60 s run, checked readable `/proc/*/maps` outside the test tree for WebKitGTK 4.1 and JavaScriptCoreGTK 4.1. The G1 click run 2 end scan found a foreign `rust-lld` JSC mapping; other endpoint scans found no readable matching foreign mapping. Each scan also had 462–542 unreadable process maps; transient mappings between scans are unknown. No owner mapping was identified in the readable snapshots, but that does not prove the owner's mappings were absent throughout or that no PSS was apportioned outside the test trees. See `g1-perf.log` and `g2-perf.log`; no speculative adjustment was applied to PSS. **The release PSS ceiling remains unverified.** Repeat both budget checks in an owner-authorized exclusive, quiet session.
+
+## Final-review geometry retest
+
+On the integrated fix, an optimized custom-protocol build with the installed Rose pack ran on a disposable single-monitor Xvfb X11 display (1440×920, scale factor 1). `xwininfo` reproduced the old **260×200** GTK bubble against the pre-fix build. With the fix, the mapped size was **260×96** both at Vừa (avatar **320×320**) and Mini (**160×160**). At both sizes the bubble cleared Rose above the initial position, moved to a non-overlapping side slot when Rose moved to `y=5`, and was unmapped when a synthetic approval mapped the **360×44** notice. A dialogue fixture with fallback attention art also showed its badge with the bubble unmapped. These are sampled geometry checks, not compositor frame-timing or multi-monitor tests.
+
+The earlier CPU and PSS results above are historical, not acceptance evidence for this build. Keep release sign-off withheld until both budgets are rerun against the integrated build and the matching G1 baseline in an owner-authorized, quiet, exclusive X11 session. Investigate any confirmed regression; the shared-host measurements do not establish a cause.

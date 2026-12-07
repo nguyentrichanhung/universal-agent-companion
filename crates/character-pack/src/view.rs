@@ -35,6 +35,8 @@ pub struct PackView {
     pub poses: BTreeMap<String, ResolvedPose>,
     pub interactions: Interactions,
     pub warnings: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dialogue: Option<crate::dialogue::Dialogue>,
 }
 #[derive(Debug, Clone, Serialize)]
 pub struct ResolvedPose {
@@ -106,6 +108,7 @@ pub fn pack_view(p: &ValidPack, url_for: impl Fn(&Path) -> String) -> PackView {
         states,
         poses,
         interactions: m.interactions.clone(),
-        warnings: vec![],
+        warnings: p.warnings.clone(),
+        dialogue: p.dialogue.clone(),
     }
 }

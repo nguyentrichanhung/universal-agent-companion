@@ -8,6 +8,15 @@ use std::{
 use u2ac_event_protocol::socket::parent_dir;
 use uuid::Uuid;
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SpeechMode {
+    #[default]
+    Chatty,
+    Quiet,
+    Silent,
+}
+
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Prefs {
@@ -19,6 +28,8 @@ pub struct Prefs {
     pub active_pack: Option<String>,
     pub docked: Option<DockSide>,
     pub keyboard_mode: bool,
+    pub speech_mode: SpeechMode,
+    pub speech_address: Option<String>,
 }
 
 impl Default for Prefs {
@@ -32,6 +43,8 @@ impl Default for Prefs {
             active_pack: None,
             docked: None,
             keyboard_mode: false,
+            speech_mode: SpeechMode::default(),
+            speech_address: None,
         }
     }
 }
@@ -126,6 +139,20 @@ fn update(path: &Path, change: impl FnOnce(Prefs) -> Prefs) -> io::Result<()> {
 mod tests {
     use super::*;
     use crate::test_dir::TestDir;
+
+    #[test]
+    fn old_speech_prefs_defaults_and_round_trip() {
+        let mut prefs: Prefs =
+            serde_json::from_str(r#"{"scale":1.5,"docked":"left","reduced_motion":true}"#).unwrap();
+        assert_eq!(prefs.speech_mode, SpeechMode::Chatty);
+        assert_eq!(prefs.speech_address, None);
+        prefs.speech_mode = SpeechMode::Quiet;
+        prefs.speech_address = Some("chị".into());
+        let dir = TestDir::new();
+        let path = dir.path().join("prefs.json");
+        save(&path, &prefs).unwrap();
+        assert_eq!(load(&path).unwrap(), prefs);
+    }
 
     #[test]
     fn old_prefs_without_new_fields_load() {

@@ -31,6 +31,8 @@ pub struct ValidPack {
     pub dir: PathBuf,
     pub manifest: PackManifest,
     pub files: Vec<PathBuf>,
+    pub dialogue: Option<crate::dialogue::Dialogue>,
+    pub warnings: Vec<String>,
 }
 fn walk(dir: &Path, total: &mut u64, errors: &mut Vec<PackError>) {
     let entries = match fs::read_dir(dir) {
@@ -186,11 +188,43 @@ pub fn validate_dir(dir: &Path) -> Result<ValidPack, Vec<PackError>> {
             _ => errors.push(PackError::File(p, "đường dẫn không an toàn".into())),
         }
     }
+    let mut dialogue = None;
+    let mut warnings = Vec::new();
+    if let Some(reference) = &manifest.dialogue {
+        let file = &reference.file;
+        let result = (|| -> Result<_, String> {
+            let source = crate::install::Source::open(&dir).map_err(|_| "không mở được thư mục")?;
+            let input = source
+                .open_file(Path::new(file))
+                .map_err(|_| "không mở được thoại an toàn")?;
+            let mut bytes = Vec::new();
+            input
+                .take(512 * 1024 + 1)
+                .read_to_end(&mut bytes)
+                .map_err(|_| "không đọc được thoại")?;
+            if bytes.len() > 512 * 1024 {
+                return Err("thoại vượt quá 512 KiB".into());
+            }
+            let parsed: crate::dialogue::Dialogue =
+                serde_json::from_slice(&bytes).map_err(|_| "JSON thoại không hợp lệ")?;
+            let warnings = crate::dialogue::validate(&parsed, &manifest)?;
+            Ok((parsed, warnings))
+        })();
+        match result {
+            Ok((parsed, w)) => {
+                dialogue = Some(parsed);
+                warnings = w;
+            }
+            Err(e) => errors.push(PackError::File(dir.join(file), e)),
+        }
+    }
     if errors.is_empty() {
         Ok(ValidPack {
             dir,
             manifest,
             files: files.into_iter().collect(),
+            dialogue,
+            warnings,
         })
     } else {
         Err(errors)

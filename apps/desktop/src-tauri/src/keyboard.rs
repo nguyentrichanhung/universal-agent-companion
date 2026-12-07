@@ -11,7 +11,8 @@ use tauri_plugin_global_shortcut::{Error as ShortcutError, GlobalShortcutExt, Sh
 use u2ac_desktop::body::{nudged_position, still_docked, Rect};
 
 use crate::{
-    notice, require_window, size_fits_work_area, window_rect, work_rect, Shell, PREFS_EVENT,
+    require_window, size_fits_work_area, sync_avatar_visibility, window_rect, work_rect, Shell,
+    PREFS_EVENT,
 };
 
 const SHORTCUT: &str = "CommandOrControl+Alt+R";
@@ -114,14 +115,14 @@ pub fn focus_avatar(app: &AppHandle) {
             return;
         }
         if let Some(window) = handle.get_webview_window("main") {
-            if let Err(error) = request_focus(&window, &shell) {
+            if let Err(error) = request_focus(&window) {
                 eprintln!("Không chọn được Rose: {error}");
             }
         }
     });
 }
 
-fn request_focus(window: &WebviewWindow, shell: &Shell) -> tauri::Result<()> {
+fn request_focus(window: &WebviewWindow) -> tauri::Result<()> {
     if window.is_focused()? {
         // On macOS, Esc can blur the DOM without releasing native focus.
         return window.emit_to("main", "u2ac://keyboard-focus", ());
@@ -143,7 +144,7 @@ fn request_focus(window: &WebviewWindow, shell: &Shell) -> tauri::Result<()> {
         gtk::prelude::WidgetExt::show_all(&gtk_window);
         #[cfg(not(target_os = "linux"))]
         window.show()?;
-        notice::sync_visibility(window, &shell.current_notices(), true);
+        sync_avatar_visibility(window.app_handle(), true);
     }
     accept_focus(window, true)?;
     let started = Instant::now();

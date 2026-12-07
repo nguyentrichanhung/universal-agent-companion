@@ -10,6 +10,10 @@ const title = document.querySelector<HTMLElement>('#pack')!;
 const warnings = document.querySelector<HTMLUListElement>('#warnings')!;
 const motion = document.querySelector<HTMLInputElement>('#motion')!;
 const status = document.querySelector<HTMLElement>('#preview-status')!;
+const dialoguePreview = document.querySelector<HTMLElement>('#dialogue-preview')!;
+const dialogueKey = document.querySelector<HTMLSelectElement>('#dialogue-key')!;
+const tryDialogue = document.querySelector<HTMLButtonElement>('#try-dialogue')!;
+let currentPack: PackOutput | undefined;
 
 function showStatus(message: string) {
   status.textContent = message;
@@ -24,7 +28,30 @@ function command(name: string, args?: Record<string, unknown>) {
 document.querySelector('#demo')!.addEventListener('click', () => command('play_demo'));
 motion.addEventListener('change', () => command('set_reduced_motion', { on: motion.checked }));
 
+tryDialogue.addEventListener('click', () => {
+  const pack = currentPack;
+  const key = dialogueKey.value;
+  if (!pack || !('states' in pack) || !Object.hasOwn(pack.dialogue?.lines ?? {}, key) || !pack.dialogue?.lines[key]?.length) return;
+  status.hidden = true;
+  void invoke<boolean>('try_dialogue', { key, roll: Math.random() }).then((shown) => {
+    if (!shown && currentPack === pack) showStatus('Không hiển thị được câu thoại');
+  }).catch(() => {
+    if (currentPack === pack) showStatus('Không thực hiện được thao tác');
+  });
+});
+
 function renderPack(pack: PackOutput) {
+  currentPack = pack;
+  const lines = 'states' in pack ? pack.dialogue?.lines : undefined;
+  const keys = Object.keys(lines ?? {}).filter((key) => lines?.[key].length).sort();
+  const selected = dialogueKey.value;
+  dialogueKey.replaceChildren(...keys.map((key) => {
+    const option = document.createElement('option');
+    option.value = option.textContent = key;
+    return option;
+  }));
+  dialogueKey.value = keys.includes(selected) ? selected : keys[0] ?? '';
+  dialoguePreview.hidden = dialogueKey.disabled = tryDialogue.disabled = keys.length === 0;
   warnings.replaceChildren();
   grid.replaceChildren();
   title.textContent = 'states' in pack ? `${pack.name} · Phiên bản ${pack.version}` : 'Không có gói nhân vật hợp lệ';
