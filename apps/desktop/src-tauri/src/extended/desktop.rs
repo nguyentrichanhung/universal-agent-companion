@@ -429,14 +429,30 @@ fn publish_weather(app: &AppHandle) {
     }
     weather.published = view;
     drop(weather);
-    // Unlike the Tauri bus, even an Any listener in another webview cannot receive this.
-    if let (Some(window), Ok(payload)) =
-        (app.get_webview_window("main"), serde_json::to_string(&view))
-    {
-        let _ = window.eval(format!(
-            "document.dispatchEvent(new CustomEvent('{WEATHER_EVENT}', {{detail: {payload}}}));"
-        ));
-    }
+    emit_weather_view(app, view);
+}
+
+fn emit_weather_view(app: &AppHandle, view: WeatherView) {
+    let (Some(main), Ok(payload)) = (app.get_webview_window("main"), serde_json::to_string(&view))
+    else {
+        return;
+    };
+    // Tauri's emit_to still delivers to Any listeners in *other* webviews. Run
+    // the same Tauri 2.13 event dispatcher in main only, so ordinary API listen()
+    // subscribers work without broadcasting. The Xvfb test guards this bridge.
+    let _ = main.eval(format!(
+        r#"(() => {{
+            const event = '{WEATHER_EVENT}';
+            const listeners = window.__internal_unstable_listeners_object_id__?.[event];
+            if (!listeners) return;
+            const ids = Object.getOwnPropertyNames(listeners).filter(id => {{
+                const {{target, handlerId}} = listeners[id];
+                return (target.kind === 'Any' || target.label === 'main') &&
+                    window.__TAURI_INTERNALS__.callbacks.has(handlerId);
+            }}).map(Number);
+            window.__internal_unstable_listeners_function_id__({{event, payload: {payload}}}, ids);
+        }})();"#
+    ));
 }
 
 // Check permission in the same critical section as each transport poll, including the
@@ -648,5 +664,120 @@ mod tests {
                 visible: false
             }
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "requires a disposable Xvfb display; run with xvfb-run -a"]
+    fn weather_updates_reach_only_main_tauri_listeners() {
+        use std::{env, thread, time::Duration};
+        use tauri::{WebviewUrl, WebviewWindowBuilder};
+
+        assert!(env::var("DISPLAY")
+            .ok()
+            .and_then(|s| s.strip_prefix(':')?.split('.').next()?.parse::<u32>().ok())
+            .is_some_and(|display| display > 0));
+
+        let profile = crate::common::TestDir::new();
+        let dir = profile.path().to_owned();
+        let (tx, rx) = mpsc::channel();
+        let mut context = tauri::generate_context!();
+        context.config_mut().app.windows.clear();
+        let app = tauri::Builder::default()
+            .any_thread()
+            .setup(move |app| {
+                for label in ["main", "preview"] {
+                    let tx = tx.clone();
+                    WebviewWindowBuilder::new(app, label, WebviewUrl::App("bubble.html".into()))
+                        .visible(false)
+                        .data_directory(dir.join(label))
+                        .on_document_title_changed(move |_, title| {
+                            let _ = tx.send((label, title));
+                        })
+                        .on_page_load(move |window, page| {
+                            if page.event() == tauri::webview::PageLoadEvent::Finished {
+                                window.eval(r#"
+                                    window.weatherEvents = [];
+                                    window.__TAURI_INTERNALS__.invoke('plugin:event|listen', {
+                                        event: 'u2ac://weather', target: {kind: 'Any'},
+                                        handler: window.__TAURI_INTERNALS__.transformCallback(({event, payload}) => {
+                                            if (event === 'u2ac://weather') window.weatherEvents.push(payload);
+                                        })
+                                    }).then(() => document.title = 'ready', error => document.title = 'ipc-error: ' + String(error));
+                                "#).unwrap();
+                            }
+                        })
+                        .build()?;
+                }
+                Ok(())
+            })
+            .build(context)
+            .unwrap();
+        let handle = app.handle().clone();
+        struct ExitOnDrop(AppHandle);
+        impl Drop for ExitOnDrop {
+            fn drop(&mut self) {
+                self.0.exit(0);
+            }
+        }
+        let check = thread::spawn(move || {
+            let _exit = ExitOnDrop(handle.clone());
+            let mut ready = std::collections::BTreeSet::new();
+            while ready.len() < 2 {
+                let (label, title) = rx.recv_timeout(Duration::from_secs(15)).unwrap();
+                assert!(!title.starts_with("ipc-error:"), "{label}: {title}");
+                if title != "ready" {
+                    continue;
+                }
+                ready.insert(label);
+            }
+            let app = handle.clone();
+            handle
+                .run_on_main_thread(move || {
+                    // A new subscriber observes both visibility and later forecasts.
+                    for view in [
+                        WeatherView {
+                            kind: None,
+                            visible: true,
+                        },
+                        WeatherView {
+                            kind: Some(WeatherKind::Rain),
+                            visible: true,
+                        },
+                        WeatherView {
+                            kind: Some(WeatherKind::Rain),
+                            visible: false,
+                        },
+                    ] {
+                        emit_weather_view(&app, view);
+                    }
+                    for label in ["main", "preview"] {
+                        app.get_webview_window(label)
+                            .unwrap()
+                            .eval("document.title = JSON.stringify(window.weatherEvents);")
+                            .unwrap();
+                    }
+                })
+                .unwrap();
+            let mut events = std::collections::BTreeMap::new();
+            for _ in 0..2 {
+                let (label, title) = rx.recv_timeout(Duration::from_secs(15)).unwrap();
+                events.insert(
+                    label,
+                    serde_json::from_str::<serde_json::Value>(&title).unwrap(),
+                );
+            }
+            assert_eq!(
+                events["main"],
+                serde_json::json!([
+                    {"kind": null, "visible": true},
+                    {"kind": "rain", "visible": true},
+                    {"kind": "rain", "visible": false},
+                ])
+            );
+            assert_eq!(events["preview"], serde_json::json!([]));
+        });
+        app.run_return(|_, _| {});
+        check.join().unwrap();
     }
 }
