@@ -3,6 +3,7 @@
   "id": "rose-chibi",
   "name": "U2AC Rose Chibi",
   "version": "0.1.0",
+  "dialogue": { "file": "dialogue.vi.json", "lang": "vi" },
   "canvas": {
     "width": 512,
     "height": 512
