@@ -835,6 +835,14 @@ fn show_pose_menu(
     result.map_err(fail)
 }
 
+fn dispatch_menu_event(id: &str, open_notebook: impl FnOnce(), other: impl FnOnce(&str)) {
+    if id == notebook::MENU_ID {
+        open_notebook();
+    } else {
+        other(id);
+    }
+}
+
 fn pose_menu_event(app: &AppHandle, id: &str) -> bool {
     let Some(item) = id.strip_prefix(POSE_MENU_PREFIX) else {
         return false;
@@ -1724,13 +1732,17 @@ fn main() -> tauri::Result<()> {
             growth_commands::reset,
         ])
         .on_menu_event(|app, event| {
-            if event.id().as_ref() == notebook::MENU_ID {
-                if notebook::open_notebook(app).is_err() {
-                    eprintln!("Không mở được Sổ tay");
-                }
-            } else {
-                pose_menu_event(app, event.id().as_ref());
-            }
+            dispatch_menu_event(
+                event.id().as_ref(),
+                || {
+                    if notebook::open_notebook(app).is_err() {
+                        eprintln!("Không mở được Sổ tay");
+                    }
+                },
+                |id| {
+                    pose_menu_event(app, id);
+                },
+            );
         })
         .on_window_event(|window, event| {
             let policy = close_policy(window.label());
@@ -1817,6 +1829,23 @@ mod common;
 mod tests {
     use super::{common::TestDir, Settings};
     use std::fs;
+
+    #[test]
+    fn notebook_menu_selection_dispatches_open_and_other_ids_do_not() {
+        use std::cell::RefCell;
+        let calls = RefCell::new(Vec::new());
+        for id in ["open-notebook", "pose-menu:feed", "other"] {
+            super::dispatch_menu_event(
+                id,
+                || calls.borrow_mut().push("open".to_string()),
+                |id| calls.borrow_mut().push(format!("pose:{id}")),
+            );
+        }
+        assert_eq!(
+            calls.into_inner(),
+            ["open", "pose:pose-menu:feed", "pose:other"]
+        );
+    }
 
     #[test]
     fn child_close_does_not_stop_the_runtime() {
