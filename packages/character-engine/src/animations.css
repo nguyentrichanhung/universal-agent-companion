@@ -16,3 +16,9 @@
 @media (prefers-reduced-motion: reduce) {
   .anim-breathe-soft, .anim-sway-soft, .anim-hop-soft, .anim-react-soft { animation: none !important; }
 }
+
+.anim-squash { animation: squash 90ms ease-in forwards; }
+.anim-pop { animation: pop 180ms ease-out; }
+@keyframes squash { to { transform: scale(1.08, 0.88); } }
+@keyframes pop { 0% { transform: scale(1.08, 0.88); } 65% { transform: scale(0.96, 1.06); } 100% { transform: scale(1); } }
+@media (prefers-reduced-motion: reduce) { .anim-squash, .anim-pop { animation: none !important; } }
