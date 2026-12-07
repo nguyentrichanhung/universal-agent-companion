@@ -1,5 +1,5 @@
 use crate::{
-    notice, require_label, tray_label, window_rect, work_rect, DockSide, Prefs, Rect, Shell,
+    notice, packs, require_label, tray_label, window_rect, work_rect, DockSide, Prefs, Rect, Shell,
     PREFS_EVENT,
 };
 use serde::Serialize;
@@ -22,7 +22,7 @@ use u2ac_character_pack::dialogue::{
 };
 use u2ac_companion_core::{NoticeList, Source, UiSnapshot};
 use u2ac_desktop::{
-    prefs::SpeechMode,
+    prefs::{Feature, SpeechMode},
     user_idle::{platform_idle_ms, IdleProbe, IdleSample},
 };
 use u2ac_event_protocol::presentation::PresentationState;
@@ -599,7 +599,7 @@ fn show_line(
     shell: &Shell,
     line: (String, u64),
     audition: bool,
-    voice_id: Option<u64>,
+    voice: Option<(u64, String)>,
 ) -> Result<bool, &'static str> {
     if !shell.avatar_visible.load(Ordering::Relaxed)
         || shell.pack.lock().unwrap().dialogue().is_none()
@@ -617,6 +617,25 @@ fn show_line(
         }
         presentation.0.current_notices()
     };
+    let voice_id = if let Some((id, url)) = voice {
+        if !prefs.feature_enabled(Feature::Voice) {
+            return Ok(false);
+        }
+        let path = shell
+            .pack
+            .lock()
+            .unwrap()
+            .dialogue()
+            .and_then(|dialogue| packs::voice_clip_path(dialogue, &url))
+            .ok_or(packs::ASSET_ERROR)?;
+        main.app_handle()
+            .asset_protocol_scope()
+            .allow_file(path)
+            .map_err(|_| packs::ASSET_ERROR)?;
+        Some(id)
+    } else {
+        None
+    };
     shell
         .bubble
         .show(main, &prefs, &notices, line.0, line.1, voice_id)
@@ -629,9 +648,19 @@ pub(super) fn show_bubble(
     text: String,
     duration_ms: u64,
     voice_id: Option<u64>,
+    audio_url: Option<String>,
 ) -> Result<bool, &'static str> {
     check_show(window.label(), &text, duration_ms)?;
-    show_line(&window, &shell, (text, duration_ms), false, voice_id)
+    if voice_id.is_some() != audio_url.is_some() {
+        return Err(packs::ASSET_ERROR);
+    }
+    show_line(
+        &window,
+        &shell,
+        (text, duration_ms),
+        false,
+        voice_id.zip(audio_url),
+    )
 }
 
 #[tauri::command]

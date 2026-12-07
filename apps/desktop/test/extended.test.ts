@@ -244,7 +244,9 @@ it('starts only on acknowledgement; the native lifetime stops the matching audio
   overlay.show();
   expect(overlay.audio.play).not.toHaveBeenCalled();
   const firstId = overlay.lastShow()?.voiceId;
-  expect(overlay.lastShow()).toMatchObject({ text: 'Cảm ơn!', durationMs: expect.any(Number), voiceId: expect.any(Number) });
+  expect(overlay.lastShow()).toMatchObject({
+    text: 'Cảm ơn!', durationMs: expect.any(Number), voiceId: expect.any(Number), audioUrl: 'asset://voice-a.mp3',
+  });
   // A native timeout/hide can get to main before the original command acknowledgement.
   overlay.emit('u2ac://bubble-hidden', firstId);
   first.resolve(true);

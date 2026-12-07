@@ -869,7 +869,7 @@ function createSpeechWiring() {
     const voiceId = offer.audioUrl && voiceAllowed() ? ++nextVoiceId : undefined;
     pendingVoiceId = voiceId;
     const displayed = await invoke<boolean>('show_bubble', {
-      text: offer.text, durationMs: offer.durationMs, ...(voiceId === undefined ? {} : { voiceId }),
+      text: offer.text, durationMs: offer.durationMs, ...(voiceId === undefined ? {} : { voiceId, audioUrl: offer.audioUrl }),
     }).catch(() => false);
     showInFlight = false;
     inFlightKey = undefined;

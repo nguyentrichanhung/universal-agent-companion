@@ -1131,7 +1131,11 @@ fn register_snapshot_view(
         .collect::<tauri::Result<HashMap<_, _>>>()
         .map_err(|_| ASSET_ERROR)?;
     let scope = window.app_handle().asset_protocol_scope();
-    for path in urls.keys() {
+    // Voice grants are added individually when a line is actually spoken.
+    for path in urls
+        .keys()
+        .filter(|path| path.extension().is_none_or(|ext| ext != "mp3"))
+    {
         scope.allow_file(path).map_err(|_| ASSET_ERROR)?;
     }
     // Do not revoke old grants: the outgoing view may still be decoding an image.

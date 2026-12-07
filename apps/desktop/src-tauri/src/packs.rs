@@ -4,6 +4,7 @@ use std::{
 };
 use tauri_plugin_dialog::FilePath;
 use u2ac_character_pack::{
+    dialogue::Dialogue,
     install::{copy_pack_snapshot, install_pack_then},
     installed_pack_dir, list_packs, validate_dir, PackEntry, PackError, PackView, ValidPack,
 };
@@ -188,6 +189,26 @@ pub fn asset_url(path: &Path, url: String, version: u64) -> String {
     }
 }
 
+/// Reverse only an exact audio URL we issued for the current validated pack.
+pub fn voice_clip_path(dialogue: &Dialogue, url: &str) -> Option<PathBuf> {
+    if !dialogue
+        .lines
+        .values()
+        .flatten()
+        .filter_map(|line| line.audio.as_ref())
+        .any(|audio| audio.anh == url || audio.chi == url)
+    {
+        return None;
+    }
+    // Tauri convert_file_src puts the escaped path after a single slash, on all platforms.
+    let uri = url.parse::<tauri::http::Uri>().ok()?;
+    let encoded = uri.path().strip_prefix('/')?;
+    let path = percent_encoding::percent_decode_str(encoded)
+        .decode_utf8()
+        .ok()?;
+    Some(PathBuf::from(path.into_owned()))
+}
+
 pub fn revalidate(path: &Path) -> Result<ValidPack, Vec<String>> {
     validate_dir(path).map_err(|errors| user_reasons(&errors, 3))
 }
@@ -313,6 +334,27 @@ mod tests {
     fn voice_asset_url_preserves_the_encoded_snapshot_path_without_a_query() {
         let url = "asset://localhost/%2Fsnapshot%2Fvoice%2Fanh%2Fclip%20%231.mp3";
         assert_eq!(asset_url(Path::new("clip #1.mp3"), url.into(), 1), url);
+    }
+
+    #[test]
+    fn voice_grant_accepts_only_exact_current_audio_urls() {
+        let linux = "asset://localhost/%2Fsnapshot%2Fvoice%2Fanh%2Fclip%20%231.mp3";
+        let windows = "http://asset.localhost/C%3A%5Csnapshot%5Cvoice%5Cchi%5Cclip.mp3";
+        let dialogue: Dialogue = serde_json::from_value(serde_json::json!({
+            "schema_version": "1.0",
+            "address": {"default": "anh", "choices": ["anh", "chị"]},
+            "lines": {"work.start": [{"text": "Chào anh!", "audio": {"anh": linux, "chị": windows}}]},
+        })).unwrap();
+        assert_eq!(
+            voice_clip_path(&dialogue, linux).unwrap(),
+            Path::new("/snapshot/voice/anh/clip #1.mp3")
+        );
+        assert_eq!(
+            voice_clip_path(&dialogue, windows).unwrap(),
+            Path::new(r"C:\snapshot\voice\chi\clip.mp3")
+        );
+        assert!(voice_clip_path(&dialogue, &format!("{linux}?other")).is_none());
+        assert!(voice_clip_path(&dialogue, "asset://localhost/%2Fother%2Fclip.mp3").is_none());
     }
 
     #[test]
