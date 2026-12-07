@@ -103,3 +103,21 @@ describe('delayed frames and fractional clocks', () => {
     expect(bubblePop(s, 0, 1700).score).toBe(0);
   });
 });
+
+describe('catch delayed collision ordering', () => {
+  it('uses the crossing time for combos when a tick ends at the deadline', () => {
+    const s = { ...catchNew(0), lastAt: 28900, remainingMs: 1100, nextSpawnAt: 30000, combo: 1, comboAt: 28000, comboMax: 1, score: 12 };
+    const speed = 0.16 + (1 - s.remainingMs / 30000) * (0.42 - 0.16);
+    const result = catchTick({ ...s, items: [{ x: 0.5, y: 0.87 - speed * 0.1, kind: 'cake', resolved: false }] }, 30000, rng);
+    expect(result).toMatchObject({ score: 26, combo: 2, comboMax: 2, caught: 1, comboAt: 29000 });
+  });
+  it('resolves earlier collisions first regardless of item array order', () => {
+    const s = { ...catchNew(0), nextSpawnAt: 10000 };
+    const result = catchTick({ ...s, items: [
+      { x: 0.5, y: 0.87 - 0.16 * 0.8, kind: 'cake', resolved: false },
+      { x: 0.5, y: 0.87 - 0.16 * 0.2, kind: 'bomb', resolved: false },
+    ] }, 1000, rng);
+    expect(result).toMatchObject({ score: 12, combo: 1, caught: 2 });
+    expect(result.comboAt).toBeCloseTo(800);
+  });
+});

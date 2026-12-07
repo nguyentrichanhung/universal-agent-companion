@@ -12,20 +12,21 @@ export function catchTick(s: CatchState, now: number, rng: Rng): CatchState {
   let nextSpawnAt = s.nextSpawnAt;
   let { score, combo, comboAt, comboMax, caught, missed } = s;
   const speed = CATCH.FALL_BASE + (1 - s.remainingMs / CATCH.DURATION_MS) * (CATCH.FALL_MAX - CATCH.FALL_BASE);
-  const nextItems: CatchItem[] = [];
-  for (const item of items) {
+  const crossings = items.flatMap(item => {
     const crossingMs = Math.max(0, (CATCH.BASKET_Y - CATCH.CATCH_BAND - item.y) / speed * 1000);
     item.y += speed * dt / 1000;
-    if (!item.resolved && crossingMs <= dt && (!atDeadline || crossingMs < dt)) {
-      item.resolved = true;
-      if (Math.abs(item.x - s.basketX) <= CATCH.BASKET_W / 2 + .03) {
-        caught++;
-        if (item.kind === 'bomb') { combo = 0; comboAt = 0; score = Math.max(0, score + CATCH.BOMB_SCORE); }
-        else { const collisionAt = s.lastAt + dt; combo = combo > 0 && collisionAt - comboAt <= CATCH.COMBO_WINDOW_MS ? combo + 1 : 1; comboAt = collisionAt; comboMax = Math.max(comboMax, combo); score += (item.kind === 'star' ? CATCH.STAR_SCORE : CATCH.CAKE_SCORE) + 2 * Math.min(combo, 10); }
-      } else { missed++; if (item.kind !== 'bomb') { combo = 0; comboAt = 0; } }
-    }
-    if (!item.resolved && item.y < 1.05) nextItems.push(item);
+    return !item.resolved && crossingMs <= dt && (!atDeadline || crossingMs < dt) ? [{ item, crossingMs }] : [];
+  });
+  crossings.sort((a, b) => a.crossingMs - b.crossingMs);
+  for (const { item, crossingMs } of crossings) {
+    item.resolved = true;
+    if (Math.abs(item.x - s.basketX) <= CATCH.BASKET_W / 2 + .03) {
+      caught++;
+      if (item.kind === 'bomb') { combo = 0; comboAt = 0; score = Math.max(0, score + CATCH.BOMB_SCORE); }
+      else { const collisionAt = s.lastAt + crossingMs; combo = combo > 0 && collisionAt - comboAt <= CATCH.COMBO_WINDOW_MS ? combo + 1 : 1; comboAt = collisionAt; comboMax = Math.max(comboMax, combo); score += (item.kind === 'star' ? CATCH.STAR_SCORE : CATCH.CAKE_SCORE) + 2 * Math.min(combo, 10); }
+    } else { missed++; if (item.kind !== 'bomb') { combo = 0; comboAt = 0; } }
   }
+  const nextItems = items.filter(item => !item.resolved && item.y < 1.05);
   if (!atDeadline && now >= nextSpawnAt) {
     const roll = rng();
     nextItems.push({ kind: roll < CATCH.BOMB_P ? 'bomb' : roll < CATCH.BOMB_P + CATCH.STAR_P ? 'star' : 'cake', x: .08 + .84 * rng(), y: -.06, resolved: false });
