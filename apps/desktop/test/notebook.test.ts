@@ -142,3 +142,28 @@ it('reuses a game mount, updates rewards and remounts only when its inputs chang
   descendants(root).find(x => x.tag === 'button' && x.textContent === 'Tổng quan')!.click();
   expect(cleanup).toHaveBeenCalledTimes(2); dispose();
 });
+
+it('invalidates a game immediately on a pack switch, even if its faces are unchanged', async () => {
+  const pending = deferred<NotebookView>();
+  const get = vi.fn().mockResolvedValueOnce(fixture).mockReturnValueOnce(pending.promise);
+  const events: Record<string, () => void> = {};
+  vi.mocked(listen).mockImplementation(async (event, handler) => {
+    events[event] = () => handler({ payload: undefined } as never);
+    return () => {};
+  });
+  const cleanup = vi.fn();
+  const mount = vi.fn(() => cleanup);
+  const root = new ElementStub('main');
+  const dispose = mountNotebook(root as unknown as HTMLElement, { ...notebookApi, get }, mount);
+  await vi.waitFor(() => expect(descendants(root).some(x => x.textContent === 'Điểm danh')).toBe(true));
+  const tab = (label: string) => descendants(root).find(x => x.tag === 'button' && x.textContent === label)!;
+  tab('Trò chơi').click();
+  events['u2ac://pack']();
+  expect(cleanup).toHaveBeenCalledOnce();
+  tab('Tổng quan').click();
+  tab('Trò chơi').click();
+  expect(mount).toHaveBeenCalledOnce();
+  pending.resolve(fixture);
+  await vi.waitFor(() => expect(mount).toHaveBeenCalledTimes(2));
+  dispose();
+});

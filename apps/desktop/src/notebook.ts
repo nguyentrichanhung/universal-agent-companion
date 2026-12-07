@@ -2,6 +2,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import type { GrowthSummary } from './growth-ipc';
 import type { Game, GameResult, Grade } from './games/rules';
+import { mountGamePanel } from './games/panel';
 import './notebook.css';
 
 export interface NotebookView {
@@ -34,7 +35,7 @@ export function mountNotebook(root: HTMLElement, api: typeof notebookApi, mountG
   root.replaceChildren(tabs, status, panel);
   const labels = ['Tổng quan', 'Nhiệm vụ', 'Thành tựu', 'Nhật ký', 'Trò chơi', 'Cài đặt'];
   let selected = 0, view: NotebookView | undefined, revision = 0, disposed = false;
-  let disposeGames: (() => void) | undefined, gamesKey = '';
+  let disposeGames: (() => void) | undefined, gamesKey = '', packPending = false;
   let achievementFocus = '';
   let rewardText: HTMLElement | undefined;
   const buttons = labels.map((label, i) => {
@@ -80,7 +81,7 @@ export function mountNotebook(root: HTMLElement, api: typeof notebookApi, mountG
         card.append(icon, el('strong', a.title), el('span', a.description), el('span', a.unlocked_at_ms === null ? 'Chưa mở khóa' : 'Đã mở khóa'));
         card.addEventListener('keydown', e => { const delta = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : e.key === 'ArrowDown' ? 3 : e.key === 'ArrowUp' ? -3 : 0; if (delta) { e.preventDefault(); const target = Math.max(0, Math.min(cards.length - 1, cards.indexOf(card) + delta)); cards.forEach((c, i) => c.tabIndex = i === target ? 0 : -1); cards[target].focus(); } }); if (cards.length % 3 === 0) { gridRow = el('div'); gridRow.setAttribute('role', 'row'); grid.append(gridRow); } cards.push(card); gridRow.append(card); } panel.append(grid);
     } else if (selected === 3) { if (v.recovered) panel.append(el('p', 'Dữ liệu đã được khôi phục sau sự cố.')); const list = el('ol'); [...v.journal].sort((a,b) => b.at_ms-a.at_ms).slice(0,12).forEach(entry => list.append(el('li', `${new Date(entry.at_ms).toLocaleString('vi-VN')} · ${entry.text}`))); panel.append(list);
-    } else if (selected === 4) { rewardText = el('p', `Lượt có thưởng còn lại: ${v.rewarded_rounds_left}`); panel.append(rewardText); const gameRoot = el('div'); panel.append(gameRoot); if (mountGames) { gamesKey = JSON.stringify([v.memory_faces, v.reduced_motion]); disposeGames = mountGames(gameRoot, v); } else gameRoot.textContent = 'Trò chơi chưa khả dụng.';
+    } else if (selected === 4) { rewardText = el('p', `Lượt có thưởng còn lại: ${v.rewarded_rounds_left}`); panel.append(rewardText); const gameRoot = el('div'); panel.append(gameRoot); if (packPending) gameRoot.textContent = 'Đang tải gói nhân vật…'; else if (mountGames) { gamesKey = JSON.stringify([v.memory_faces, v.reduced_motion]); disposeGames = mountGames(gameRoot, v); } else gameRoot.textContent = 'Trò chơi chưa khả dụng.';
     } else {
       const form = el('form'); const label = el('label', 'Tên riêng '); const input = el('input'); input.maxLength = 24; input.value = v.growth.nickname; label.append(input); const save = el('button', 'Lưu tên'); form.append(label, save); form.addEventListener('submit', e => { e.preventDefault(); void api.setNickname(input.value).then(() => { status.textContent = 'Đã lưu tên.'; }).catch(() => { status.textContent = 'Không thể lưu tên.'; }); }); panel.append(form);
       const code = el('textarea'); code.setAttribute('aria-label', 'Mã lưu'); panel.append(action('Xuất mã', async () => { code.value = await api.exportCode(); code.select(); }, false), code);
@@ -94,11 +95,37 @@ export function mountNotebook(root: HTMLElement, api: typeof notebookApi, mountG
       else buttons[selected].focus();
     }
   }
-  async function refresh() { const request = ++revision; try { const next = await api.get(); if (!disposed && request === revision) { view = next; if (selected !== 5 || !panel.contains(doc.activeElement)) render(); } } catch { if (!disposed && request === revision) status.textContent = 'Không tải được sổ tay.'; } }
+  async function refresh() { const request = ++revision; try { const next = await api.get(); if (!disposed && request === revision) { view = next; packPending = false; if (selected !== 5 || !panel.contains(doc.activeElement)) render(); } } catch { if (!disposed && request === revision) status.textContent = 'Không tải được sổ tay.'; } }
   select(0);
   const unlisteners: (() => void)[] = [];
-  void (async () => { try { for (const event of ['u2ac://growth', 'u2ac://pack', 'u2ac://prefs']) { const unlisten = await listen(event, () => { void refresh(); }); if (disposed) { unlisten(); return; } unlisteners.push(unlisten); } await refresh(); } catch { if (!disposed) status.textContent = 'Không tải được sổ tay.'; } })();
+  void (async () => {
+    try {
+      for (const event of ['u2ac://growth', 'u2ac://pack', 'u2ac://prefs']) {
+        const unlisten = await listen(event, () => {
+          if (disposed) return;
+          if (event === 'u2ac://pack') {
+            packPending = true;
+            disposeGames?.();
+            disposeGames = undefined;
+          }
+          void refresh();
+        });
+        if (disposed) { unlisten(); return; }
+        unlisteners.push(unlisten);
+      }
+      await refresh();
+    } catch { if (!disposed) status.textContent = 'Không tải được sổ tay.'; }
+  })();
   return () => { disposed = true; ++revision; unlisteners.forEach(unlisten => unlisten()); disposeGames?.(); };
 }
 const root = globalThis.document?.getElementById('notebook');
-if (root) mountNotebook(root, notebookApi);
+if (root) {
+  const dispose = mountNotebook(root, notebookApi, (gameRoot, view) => mountGamePanel(gameRoot, {
+    portraitUrl: view.portrait_url,
+    memoryFaces: view.memory_faces,
+    reducedMotion: view.reduced_motion,
+    begin: notebookApi.gameStart,
+    finish: notebookApi.gameResult,
+  }));
+  root.ownerDocument.defaultView?.addEventListener('pagehide', dispose, { once: true });
+}
