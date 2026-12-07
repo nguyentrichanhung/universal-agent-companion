@@ -1,17 +1,24 @@
 # Phương pháp đo hiệu năng P4
 
-Viết trước khi đo; bảng dưới không phải kết quả. Đo bản release đã gộp trên Ubuntu 22.04 Xorg và macOS Apple Silicon, mỗi máy ghi model CPU/RAM, OS và phiên bản, phiên bản app và cách build; ghi tải nền, nguồn điện, DPI, kích thước ảnh từng pose và số nhân vật hiển thị (một). Dùng pack thử hợp lệ, không ghi art hay dữ liệu thật vào repo. Dùng HOME, XDG và socket riêng tạm thời; không dùng cấu hình thật.
+Phương pháp P4 được viết trước khi đo. Đo bản release đã gộp trên Ubuntu 22.04 Xorg và macOS Apple Silicon, mỗi máy ghi model CPU/RAM, OS và phiên bản, phiên bản app và cách build; ghi tải nền, nguồn điện, DPI, kích thước ảnh từng pose và số nhân vật hiển thị (một). Dùng pack thử hợp lệ, không ghi art hay dữ liệu thật vào repo. Dùng HOME, XDG và socket riêng tạm thời; không dùng cấu hình thật.
 
 ## Kiểm tra phát hành — 08/12/2026 (UTC+09:00)
 
-**Chưa kết luận (INCONCLUSIVE): 0/3 cặp hợp lệ, không có lượt CPU ≥600 giây.** Chưa đánh giá được trần PSS toàn cây lúc rảnh (+15 MB) hay mức tăng CPU lúc rảnh so với nhiễu baseline. Thăm dò bong bóng không đủ để xác nhận trần +40 MB. Không dùng các số lịch sử bên dưới để nghiệm thu bản này.
+**Không đạt (FAIL): 3/3 cặp hợp lệ trên Xvfb riêng `:97`, cả 6 lượt đo CPU ≥600 giây.** Theo [quyết định của chủ dự án](/home/workspace/u2ac-evidence/release-checks/owner/DECISIONS.md) sau lần thử thứ hai, dùng USS toàn cây để chấm ngân sách bộ nhớ; PSS chỉ để tham khảo vì còn phụ thuộc vào các trang WebKitGTK/JSC dùng chung.
 
-- Bản ứng viên `bfe17bda433d0dd15d12d3cd6b8e81e12f23e065`, gói `u2ac_0.2.0_amd64.deb`, SHA-256 `bafac114b9c72e87f2f17bb92290e366cdd247edb56809d603c2640ca3413802`, chạy từ gói giải nén, không cài. Bản đối chiếu đã cài `/usr/bin/u2ac-companion` 0.2.0, SHA-256 `071e56f724731f7b4b692e6c32a2712b82ccf4318cef16e82a15a6c99a7d994d`; chưa xác định được commit Git của binary này. HEAD tài liệu lúc đo lại là `7296d39`.
-- Theo quyết định của chủ dự án ([`DECISIONS.md`](/home/workspace/u2ac-evidence/release-checks/owner/DECISIONS.md)), chỉ chặn khi một PID ngoài phép đo có `maps` đọc được và ánh xạ đúng các tệp WebKitGTK/JSC 4.1 mà hai binary dùng chung (so thiết bị và inode). Bảy ánh xạ 4.0 thấy trong lần thử đầu không chặn lần đo lại. **462–542** tệp `maps` không đọc được là giới hạn quan sát, không phải lý do loại lượt; không thể loại trừ ảnh hưởng của các ánh xạ không quan sát được lên PSS. Ghi USS song song với PSS và dùng các cặp đối chiếu cùng điều kiện.
-- Trên X11 `:0`, hai lượt baseline bị loại vì điều kiện cửa sổ thay đổi (mẫu cuối ở giây 299 và 59). Lần thử thứ ba dừng trước khi chạy app; quét lúc đó và lúc kết thúc đều thấy ba PID ngoài phép đo ánh xạ đúng hai tệp 4.1. Không dừng các PID này. `pgrep` xác nhận không còn tiến trình của phép đo; bản đã cài ngoài phép đo vẫn chạy.
-- Thăm dò ứng viên trong **2,00 giây**: trung vị PSS/USS từ **172,83 / 119,81 MB** lúc rảnh lên **177,86 / 124,84 MB** khi có thoại, chênh PSS **+5,03 MB**. Ảnh và `xwininfo` xác nhận bong bóng 260×96 đang hiện. Không dùng mức tăng này để nghiệm thu.
+- Bản ứng viên `bfe17bda433d0dd15d12d3cd6b8e81e12f23e065` chạy từ gói `u2ac_0.2.0_amd64.deb` giải nén, không cài. Bản đối chiếu (baseline) là `/usr/bin/u2ac-companion` 0.2.0, chạy trong phiên thử riêng; chưa xác định được commit Git của binary này. Xem mã băm trong [`PERF.md`](/home/workspace/u2ac-evidence/release-checks/perf/PERF.md).
+- Hai bản dùng cùng Rose, hình học và cấu hình tương đương, với HOME/XDG, D-Bus và socket riêng. Làm nóng 30 giây rồi lấy 21 mẫu bộ nhớ mỗi lượt. USS là tổng `Private_Clean + Private_Dirty` của cây app và các tiến trình WebKit; CPU tính từ `utime+stime` của cây, không tính Xvfb hay D-Bus.
+- Với trần +40 MB ([đặc tả thoại, mục 6](../superpowers/specs/2026-12-07-rose-dialogue-design.md#6-kiểm-chứng)), so **ứng viên đang hiện lời thoại với baseline chịu cùng tải** (`session.started → turn.started → tool.started`, cùng ở trạng thái `reading`), không so với ứng viên lúc rảnh. Kiểm bằng `xwininfo`: có bong bóng ở 9/9 mẫu ứng viên, không có ở 9/9 mẫu baseline tương ứng.
 
-[`PERF.md`](/home/workspace/u2ac-evidence/release-checks/perf/PERF.md) lưu nguyên lần thử đầu (16 lượt quét, chưa chạy app), kèm lệnh đo lại, mẫu PSS/USS từng PID, ảnh, `xwininfo`, quét ánh xạ và log `pgrep`. Đợi các PID ngoài phép đo chia sẻ đúng tệp 4.1 tự kết thúc rồi bố trí phiên X11 không làm thay đổi cửa sổ thử. Chạy đủ ba cặp với cùng Rose, hình học, cấu hình riêng và tải kích hoạt; làm nóng 30 giây, đo CPU ≥600 giây mỗi lượt và xác nhận bong bóng thực sự hiện khi lấy mẫu tương ứng.
+| Chỉ số | Trung vị chênh lệch ứng viên − baseline theo cặp [min đến max] | Ngân sách / kết luận |
+|---|---:|---|
+| USS lúc rảnh | +27,96 MB [+27,31 đến +30,20] | ≤ +15 MB — **FAIL** |
+| CPU lúc rảnh | +1,3617 điểm phần trăm [+0,9950 đến +1,8517] | ≤ 0,2900 điểm phần trăm (max − min của baseline) — **FAIL** |
+| USS khi hiện lời thoại so với baseline cùng tải | +28,48 MB [+27,99 đến +32,01] | ≤ +40 MB — **PASS** |
+
+**Giới hạn:** Xvfb kết xuất phần mềm, không có compositor của phiên thật; không suy rộng số CPU sang `:0`. Máy vẫn có tải chung. [`PERF.md`](/home/workspace/u2ac-evidence/release-checks/perf/PERF.md) lưu dữ liệu từng PID, PSS, ảnh, `xwininfo` và `cleanup.log` trong `perf/xvfb/`. [Log dọn dẹp](/home/workspace/u2ac-evidence/release-checks/perf/xvfb/cleanup.log) xác nhận không còn tiến trình đo hoặc Xvfb riêng; cây U2AC của chủ máy (PID `2732576`) vẫn chạy.
+
+**Thăm dò lịch sử, chỉ trên bản ứng viên:** PSS tăng **+5,03 MB** khi hiện bong bóng so với chính ứng viên lúc rảnh trong lượt 2,00 giây. Không có baseline cùng tải trong lượt này, nên không dùng để chấm trần +40 MB. Các lượt cũ không hợp lệ trên `:0` vẫn được lưu trong `PERF.md`.
 
 ## Cách đo
 
