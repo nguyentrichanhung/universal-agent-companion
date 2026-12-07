@@ -43,7 +43,7 @@ def check_content(manifest: dict, dialogue: dict, blocked: list[str]) -> list[st
             errors.append(f'{key}: requires {minimum} lines, found {len(lines.get(key, []))}')
     seen = {}
     patterns = [(word, re.compile(r'(?<!\w)' + re.escape(normalize(word)) + r'(?!\w)')) for word in blocked if word.strip()]
-    pronoun = re.compile(r'(?<!\w)(?:tôi|mình|tớ|tao|ta)(?!\w)')
+    pronoun = re.compile(r'(?<!\w)(?:tôi|mình|tớ|tao|(?<!người )(?<!chúng )ta)(?!\w)')
     for key, entries in lines.items():
         for index, line in enumerate(entries, 1):
             text = line['text']
@@ -74,9 +74,17 @@ def main():
         blocked = (ROOT / 'tools/rose-dialogue-blocklist.txt').read_text(encoding='utf-8').splitlines()
         with tempfile.TemporaryDirectory() as tmp:
             pack = Path(tmp)
-            manifest['dialogue'] = {'file': 'dialogue.vi.json', 'lang': 'vi'}
+            if 'dialogue' not in manifest:
+                manifest['dialogue'] = {'file': 'dialogue.vi.json', 'lang': 'vi'}
+            name = manifest['dialogue']['file']
+            parts = name.split('/')
+            if (name == 'manifest.json' or not name.endswith('.json') or
+                    any(not part or part.startswith('.') or '..' in part or ':' in part or '\\' in part for part in parts)):
+                raise ValueError(f'unsafe dialogue path: {name}')
             (pack / 'manifest.json').write_text(json.dumps(manifest, ensure_ascii=False), encoding='utf-8')
-            (pack / 'dialogue.vi.json').write_bytes(args.dialogue.read_bytes())
+            dialogue_path = pack.joinpath(*parts)
+            dialogue_path.parent.mkdir(parents=True, exist_ok=True)
+            dialogue_path.write_bytes(args.dialogue.read_bytes())
             assets = {v['asset'] for v in [*manifest['states'].values(), *manifest.get('poses', {}).values()]}
             png = (ROOT / 'characters/test-pack/poses/idle.png').read_bytes()
             for asset in assets:

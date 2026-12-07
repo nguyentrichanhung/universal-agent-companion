@@ -44,6 +44,19 @@ class CheckerTests(unittest.TestCase):
         d['lines']['greet.noon'][0]['text'] = 'Đuổi mây đi nào'
         self.assertEqual(checker.check_content(self.manifest, d, ['đuôi']), [])
 
+    def test_checked_in_blocklist_and_word_boundaries(self):
+        blocked = (ROOT / 'tools/rose-dialogue-blocklist.txt').read_text(encoding='utf-8').splitlines()
+        for text in ('Đồ địt', 'Bàn chuyện chính trị'):
+            d = self.corpus()
+            d['lines']['greet.noon'][0]['text'] = text
+            self.assertTrue(any('blocked' in e for e in checker.check_content(self.manifest, d, blocked)), text)
+        d = self.corpus()
+        d['lines']['greet.noon'][0]['text'] = 'Em đang đuổi mây, chúng ta cùng đếm nhé'
+        d['lines']['greet.noon'][1]['text'] = 'Người ta đang vui, em đụng vào bầu cửu long'
+        self.assertEqual(checker.check_content(self.manifest, d, blocked), [])
+        d['lines']['greet.noon'][2]['text'] = 'Ta đang làm việc'
+        self.assertTrue(any('pronoun' in e for e in checker.check_content(self.manifest, d, blocked)))
+
     def test_synthetic_corpus_end_to_end(self):
         cli = Path(os.environ.get('U2AC_PACK_CLI', ''))
         if not cli.is_absolute() or not cli.is_file() or not os.access(cli, os.X_OK):
@@ -58,6 +71,21 @@ class CheckerTests(unittest.TestCase):
             d['lines']['greet.noon'][0]['pose'] = 'not-a-pose'
             dialogue.write_text(json.dumps(d, ensure_ascii=False))
             self.assertNotEqual(subprocess.run(command, capture_output=True).returncode, 0)
+            d['lines']['greet.noon'][0].pop('pose')
+            dialogue.write_text(json.dumps(d, ensure_ascii=False))
+            manifest_path = Path(temp) / 'manifest.json'
+            command[-2] = str(manifest_path)
+            m = copy.deepcopy(self.manifest)
+            m['dialogue'] = {'file': 'nested/dialogue.json', 'lang': 'vi'}
+            manifest_path.write_text(json.dumps(m, ensure_ascii=False))
+            result = subprocess.run(command, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            for ref in ({'file': '../escape.json', 'lang': ''},
+                        {'file': 'nested/dialogue.json', 'lang': ''},
+                        {'file': 'manifest.json', 'lang': 'vi'}):
+                m['dialogue'] = ref
+                manifest_path.write_text(json.dumps(m, ensure_ascii=False))
+                self.assertNotEqual(subprocess.run(command, capture_output=True).returncode, 0, ref)
 
 if __name__ == '__main__':
     unittest.main()
