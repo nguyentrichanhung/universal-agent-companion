@@ -20,6 +20,7 @@ use tauri_plugin_dialog::{DialogExt, FilePath};
 use u2ac_character_pack::{recover, PackEntry, PackView, ValidPack, BUNDLED_ID};
 use u2ac_companion_core::{NoticeList, Source, UiSnapshot};
 use u2ac_desktop::{
+    body::{resized_position, Rect},
     ingress::{self, ControlMsg, EventInbox},
     notice::{self, NOTICE_WINDOW},
     packs::{self, PackSnapshots, ASSET_ERROR},
@@ -48,6 +49,7 @@ struct Shell {
     status: MenuItem<tauri::Wry>,
     settings: Mutex<Settings>,
     motion: CheckMenuItem<tauri::Wry>,
+    sizes: Vec<CheckMenuItem<tauri::Wry>>,
     clicks: AtomicU64,
 }
 
@@ -299,6 +301,168 @@ fn play_demo(window: WebviewWindow, shell: tauri::State<'_, Shell>) -> Result<()
     require_window(&window, "preview")?;
     shell.demo();
     Ok(())
+}
+
+const SIZES: [(f64, &str, &str); 4] = [
+    (0.5, "scale:0.5", "Mini"),
+    (0.75, "scale:0.75", "Nhỏ"),
+    (1.0, "scale:1", "Vừa"),
+    (1.5, "scale:1.5", "Lớn"),
+];
+
+fn size_index(scale: f64) -> usize {
+    SIZES
+        .iter()
+        .enumerate()
+        .min_by(|(_, a), (_, b)| (a.0 - scale).abs().total_cmp(&(b.0 - scale).abs()))
+        .map(|(index, _)| index)
+        .unwrap_or(2)
+}
+
+fn size_fits_work_area(width: u32, height: u32, work_width: u32, work_height: u32) -> bool {
+    width <= work_width && height <= work_height
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ResizeOutcome {
+    Unchanged,
+    RestoreFailed,
+    Resized,
+    Positioned,
+}
+
+fn safe_resize_position(old: Rect, target: (i32, i32), work: Rect) -> (i32, i32) {
+    resized_position(
+        Rect {
+            x: target.0,
+            y: target.1,
+            ..old
+        },
+        old.w,
+        old.h,
+        work,
+        None,
+    )
+}
+
+fn resize_safely<E>(
+    prepare: impl FnOnce() -> Result<(), E>,
+    resize: impl FnOnce() -> Result<(), E>,
+    finish: impl FnOnce() -> Result<(), E>,
+    restore: impl FnOnce() -> Result<(), E>,
+) -> ResizeOutcome {
+    if prepare().is_err() {
+        return ResizeOutcome::Unchanged;
+    }
+    if resize().is_err() {
+        return if restore().is_ok() {
+            ResizeOutcome::Unchanged
+        } else {
+            ResizeOutcome::RestoreFailed
+        };
+    }
+    if finish().is_ok() {
+        ResizeOutcome::Positioned
+    } else {
+        ResizeOutcome::Resized
+    }
+}
+
+fn update_resize_prefs(
+    prefs: &mut Prefs,
+    scale: f64,
+    outcome: ResizeOutcome,
+    moved: bool,
+    missed_target: bool,
+) -> bool {
+    let old = prefs.clone();
+    if matches!(outcome, ResizeOutcome::Resized | ResizeOutcome::Positioned) {
+        prefs.scale = scale;
+    }
+    if (outcome == ResizeOutcome::RestoreFailed && moved)
+        || (outcome == ResizeOutcome::Resized && missed_target)
+    {
+        prefs.docked = None;
+    }
+    *prefs != old
+}
+
+fn apply_scale(app: &AppHandle, scale: f64) {
+    let shell = app.state::<Shell>();
+    let scale = scale.clamp(0.5, 2.0);
+    let result = (|| -> tauri::Result<()> {
+        let window = app
+            .get_webview_window("main")
+            .ok_or_else(|| tauri::Error::WindowNotFound)?;
+        let old_pos = window.outer_position()?;
+        let old_size = window.outer_size()?;
+        let monitor = window
+            .current_monitor()?
+            .ok_or_else(|| tauri::Error::WindowNotFound)?;
+        let area = monitor.work_area();
+        let logical = LogicalSize::new(320.0 * scale, 320.0 * scale);
+        let physical = logical.to_physical::<u32>(monitor.scale_factor());
+        if !size_fits_work_area(
+            physical.width,
+            physical.height,
+            area.size.width,
+            area.size.height,
+        ) {
+            eprintln!("Kích cỡ không vừa vùng làm việc");
+            return Ok(());
+        }
+        let docked = shell.settings.lock().unwrap().prefs.docked;
+        let old = Rect {
+            x: old_pos.x,
+            y: old_pos.y,
+            w: old_size.width,
+            h: old_size.height,
+        };
+        let work = Rect {
+            x: area.position.x,
+            y: area.position.y,
+            w: area.size.width,
+            h: area.size.height,
+        };
+        let target = resized_position(old, physical.width, physical.height, work, docked);
+        let safe = safe_resize_position(old, target, work);
+        let outcome = resize_safely(
+            || window.set_position(PhysicalPosition::new(safe.0, safe.1)),
+            || window.set_size(logical),
+            || window.set_position(PhysicalPosition::new(target.0, target.1)),
+            || window.set_position(old_pos),
+        );
+        if outcome != ResizeOutcome::Positioned {
+            eprintln!("Không đổi được vị trí hoặc kích cỡ cửa sổ");
+        }
+        let updated = {
+            let mut settings = shell.settings.lock().unwrap();
+            if update_resize_prefs(
+                &mut settings.prefs,
+                scale,
+                outcome,
+                safe != (old.x, old.y),
+                safe != target,
+            ) {
+                settings.changed();
+                Some(settings.prefs.clone())
+            } else {
+                None
+            }
+        };
+        if let Some(updated) = updated {
+            let _ = app.emit(PREFS_EVENT, updated);
+        }
+        sync_notices(app);
+        Ok(())
+    })();
+    if result.is_err() {
+        eprintln!("Không đổi được kích cỡ cửa sổ");
+    }
+    let selected = size_index(shell.settings.lock().unwrap().prefs.scale);
+    for (index, item) in shell.sizes.iter().enumerate() {
+        let _ = item.set_checked(index == selected);
+    }
 }
 
 fn change_motion(app: &AppHandle, on: bool) {
@@ -826,6 +990,24 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
         prefs.reduced_motion,
         None::<&str>,
     )?;
+    let size_menu = Submenu::new(app, "Kích cỡ", true)?;
+    let sizes = SIZES
+        .iter()
+        .enumerate()
+        .map(|(index, (_, id, label))| {
+            CheckMenuItem::with_id(
+                app,
+                *id,
+                *label,
+                true,
+                index == size_index(prefs.scale),
+                None::<&str>,
+            )
+        })
+        .collect::<tauri::Result<Vec<_>>>()?;
+    for item in &sizes {
+        size_menu.append(item)?;
+    }
     let status = MenuItem::with_id(app, "status", "Đang mở cổng sự kiện", false, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Thoát", true, None::<&str>)?;
     let character_tray = CharacterTray {
@@ -851,6 +1033,7 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
             &visibility,
             &preview,
             &motion,
+            &size_menu,
             &character_tray.menu,
             &status,
             &quit,
@@ -865,6 +1048,7 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
         status,
         settings: Mutex::new(settings),
         motion,
+        sizes,
         clicks: AtomicU64::new(0),
     });
     let icon = app
@@ -897,6 +1081,11 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
                     .prefs
                     .reduced_motion;
                 change_motion(app, next);
+            }
+            id if SIZES.iter().any(|(_, row, _)| *row == id) => {
+                if let Some((scale, _, _)) = SIZES.iter().find(|(_, row, _)| *row == id) {
+                    apply_scale(app, *scale);
+                }
             }
             "quit" => {
                 app.state::<Shell>()
@@ -1052,6 +1241,146 @@ mod common;
 mod tests {
     use super::{common::TestDir, Settings};
     use std::fs;
+
+    #[test]
+    fn oversized_scale_is_rejected() {
+        assert!(!super::size_fits_work_area(480, 480, 1000, 400));
+        assert!(!super::size_fits_work_area(480, 480, 400, 1000));
+        assert!(super::size_fits_work_area(480, 480, 480, 480));
+    }
+
+    #[test]
+    fn resize_near_right_edge_stays_inside_when_moves_fail() {
+        use super::{Rect, ResizeOutcome};
+        use std::cell::{Cell, RefCell};
+        let old = Rect {
+            x: 840,
+            y: 100,
+            w: 160,
+            h: 160,
+        };
+        let work = Rect {
+            x: 0,
+            y: 0,
+            w: 1000,
+            h: 800,
+        };
+        let target = super::resized_position(old, 320, 320, work, None);
+        let safe = super::safe_resize_position(old, target, work);
+        assert_eq!(safe.0, 680);
+        let x = Cell::new(old.x);
+        let width = Cell::new(old.w);
+        let calls = RefCell::new(Vec::new());
+        let outcome = super::resize_safely(
+            || {
+                calls.borrow_mut().push("prepare");
+                x.set(safe.0);
+                Ok::<_, ()>(())
+            },
+            || {
+                calls.borrow_mut().push("resize");
+                width.set(320);
+                Ok(())
+            },
+            || {
+                calls.borrow_mut().push("finish");
+                Err(())
+            },
+            || panic!("must not restore"),
+        );
+        assert_eq!(outcome, ResizeOutcome::Resized);
+        assert_eq!(*calls.borrow(), ["prepare", "resize", "finish"]);
+        assert!(x.get() + width.get() as i32 <= 1000);
+
+        let outcome = super::resize_safely(
+            || Err::<(), ()>(()),
+            || panic!("must not resize"),
+            || panic!("must not finish"),
+            || panic!("must not restore"),
+        );
+        assert_eq!(outcome, ResizeOutcome::Unchanged);
+    }
+
+    #[test]
+    fn docked_resize_failure_restores_position_or_clears_dock() {
+        use super::{Rect, ResizeOutcome};
+        use std::cell::Cell;
+        use u2ac_desktop::{body::DockSide, prefs::Prefs};
+        let old = Rect {
+            x: 840,
+            y: 100,
+            w: 160,
+            h: 160,
+        };
+        let work = Rect {
+            x: 0,
+            y: 0,
+            w: 1000,
+            h: 800,
+        };
+        let target = super::resized_position(old, 320, 320, work, Some(DockSide::Right));
+        let safe = super::safe_resize_position(old, target, work);
+        for restore_ok in [true, false] {
+            let x = Cell::new(old.x);
+            let result = super::resize_safely(
+                || {
+                    x.set(safe.0);
+                    Ok::<_, ()>(())
+                },
+                || Err(()),
+                || panic!("must not finish"),
+                || {
+                    if restore_ok {
+                        x.set(old.x);
+                        Ok(())
+                    } else {
+                        Err(())
+                    }
+                },
+            );
+            let mut prefs = Prefs {
+                docked: Some(DockSide::Right),
+                ..Prefs::default()
+            };
+            super::update_resize_prefs(
+                &mut prefs,
+                1.5,
+                result,
+                safe != (old.x, old.y),
+                safe != target,
+            );
+            assert_eq!(prefs.scale, 1.0);
+            if restore_ok {
+                assert_eq!(result, ResizeOutcome::Unchanged);
+                assert_eq!(x.get(), 840);
+                assert_eq!(prefs.docked, Some(DockSide::Right));
+            } else {
+                assert_eq!(result, ResizeOutcome::RestoreFailed);
+                assert_eq!(x.get(), 680);
+                assert_eq!(prefs.docked, None);
+            }
+        }
+    }
+
+    #[test]
+    fn shrinking_uses_a_position_that_fits_old_and_new_sizes() {
+        use super::Rect;
+        let old = Rect {
+            x: 680,
+            y: 480,
+            w: 320,
+            h: 320,
+        };
+        let work = Rect {
+            x: 0,
+            y: 0,
+            w: 1000,
+            h: 800,
+        };
+        let target = super::resized_position(old, 160, 160, work, None);
+        assert_eq!(target, (760, 640));
+        assert_eq!(super::safe_resize_position(old, target, work), (680, 480));
+    }
 
     #[cfg(target_os = "linux")]
     #[test]

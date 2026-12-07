@@ -1,3 +1,4 @@
+use crate::body::DockSide;
 use serde::{Deserialize, Serialize};
 use std::{
     fs::{self, File, OpenOptions},
@@ -16,6 +17,8 @@ pub struct Prefs {
     pub reduced_motion: bool,
     pub scale: f64,
     pub active_pack: Option<String>,
+    pub docked: Option<DockSide>,
+    pub keyboard_mode: bool,
 }
 
 impl Default for Prefs {
@@ -27,6 +30,8 @@ impl Default for Prefs {
             reduced_motion: false,
             scale: 1.0,
             active_pack: None,
+            docked: None,
+            keyboard_mode: false,
         }
     }
 }
@@ -121,6 +126,13 @@ fn update(path: &Path, change: impl FnOnce(Prefs) -> Prefs) -> io::Result<()> {
 mod tests {
     use super::*;
     use crate::test_dir::TestDir;
+
+    #[test]
+    fn old_prefs_without_new_fields_load() {
+        let prefs: Prefs = serde_json::from_str(r#"{"scale":1.5}"#).unwrap();
+        assert_eq!(prefs.docked, None);
+        assert!(!prefs.keyboard_mode);
+    }
 
     #[test]
     fn save_active_pack_keeps_other_settings() {
