@@ -4,7 +4,7 @@ import { PoseDirector, resolvePose, zoneAt } from '../src';
 import type { Interactions, PackView, PresentationState, UiSnapshot } from '../src';
 
 const ids = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'];
-const none: Interactions = { zones: [], busy_click: [], burst: [], drag: null, menu: [], idle: [], night: [], calendar: [], variants: {} };
+const none: Interactions = { dock: {}, zones: [], busy_click: [], burst: [], drag: null, menu: [], idle: [], night: [], calendar: [], variants: {} };
 function view(interactions: Partial<Interactions> = {}): PackView {
   const base = golden as unknown as PackView;
   return {

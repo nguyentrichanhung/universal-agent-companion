@@ -123,6 +123,7 @@
   },
   "poses": {},
   "interactions": {
+    "dock": {},
     "zones": [],
     "busy_click": [],
     "burst": [],

@@ -34,12 +34,17 @@ export interface PackView {
 }
 export interface ResolvedPose { asset_url: string; animation: Animation }
 export interface Zone { id: string; x0: number; y0: number; x1: number; y1: number; poses: string[] }
+export type DockSide = 'left' | 'right' | 'bottom';
+export interface DockPose { pose: string; inset: number }
+export type Dock = Partial<Record<DockSide, DockPose>>;
+export type Effect = 'hearts' | 'anger' | 'sparkle';
 export interface Interactions {
+  dock: Dock;
   zones: Zone[];
   busy_click: string[];
   burst: string[];
   drag: string | null;
-  menu: { id: string; label: string; poses: string[] }[];
+  menu: { id: string; label: string; poses: string[]; effect?: Effect | null }[];
   idle: { pose: string; months: number[] }[];
   night: string[];
   calendar: { date: string; poses: string[] }[];
