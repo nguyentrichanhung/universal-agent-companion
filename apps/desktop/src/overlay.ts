@@ -1,18 +1,21 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import { LruCache, MAX_PARTICLES, particleBurst, inSpeechQuietHours, PoseDirector, SnapshotGate, SpeechDirector, speechBlocked, tiltFor, zoneAt } from '@u2ac/character-engine';
-import type { GrowthSpeechKey, PackView, Reaction, Shape, SpeechEvent, SpeechOffer, SpeechPrefs, UiSnapshot } from '@u2ac/character-engine';
-import { watchPack, watchPrefs, watchValue } from './ipc';
+import { ExtendedCues, weatherEffect, LruCache, MAX_PARTICLES, particleBurst, inSpeechQuietHours, PoseDirector, SnapshotGate, SpeechDirector, speechBlocked, tiltFor, zoneAt } from '@u2ac/character-engine';
+import type { ExtendedSpeechKey, GrowthSpeechKey, PackView, Reaction, Shape, SpeechEvent, SpeechOffer, SpeechPrefs, UiSnapshot } from '@u2ac/character-engine';
+import { watchPack, watchPrefs, watchValue, watchWeather, type Feature, type Prefs, type WeatherView } from './ipc';
 import { growthEvent, watchGrowth } from './growth-ipc';
 import type { GrowthCue, GrowthKind, GrowthSummary } from './growth-ipc';
 import { modeLabel, showBusyGlow, stateLabels } from './label';
 import { keyAction } from './keys';
 import { createSwapper } from './swap';
+import { canPlayVoice, createVoicePlayer } from './voice';
+import { renderWeather } from './weather-effects';
 import '@u2ac/character-engine/animations.css';
 import './style.css';
 
 const layers = [...document.querySelectorAll('img')];
 const badge = document.querySelector<HTMLElement>('#badge')!;
+const weatherLayer = document.querySelector<HTMLElement>('#weather-effects')!;
 const fx = document.querySelector<HTMLElement>('#fx')!;
 const mode = document.querySelector<HTMLElement>('#mode')!;
 const glow = document.querySelector<HTMLElement>('#glow')!;
@@ -40,7 +43,32 @@ let scale = 1;
 let avatarVisible = false;
 let clickThrough = false;
 const director = new PoseDirector();
+const extendedCues = new ExtendedCues(id => director.hasKeywordPose(id));
+let appPrefs: Prefs | undefined;
+let weather: WeatherView | undefined;
 const speech = createSpeechWiring();
+
+function enabled(feature: Feature) {
+  return !!(appPrefs?.features?.[feature] && appPrefs.feature_consents?.[feature]);
+}
+
+function speechSnapshot(snap: UiSnapshot): UiSnapshot {
+  const context = snap.context;
+  if (!context) return snap;
+  return { ...snap, context: {
+    ...context,
+    topic: enabled('prompt_topics') ? context.topic : undefined,
+    keyword_cue: undefined,
+    tool_kind: enabled('shell_kinds') ? context.tool_kind : undefined,
+  } };
+}
+
+function cueEnabled(key: string) {
+  if (key.startsWith('keyword.')) return enabled('prompt_topics');
+  if (key.startsWith('weather.')) return enabled('weather');
+  if (key.startsWith('work.kind.')) return enabled('shell_kinds');
+  return true;
+}
 const swapper = createSwapper({ squashMs: 90, popMs: 180, safetyMs: 1600, reduced: () => reducedMotion || !!globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches });
 const HOP_FALLBACK_MS = 350;
 let dragTimer: ReturnType<typeof setTimeout> | undefined;
@@ -78,6 +106,9 @@ function preload(asset: string): Promise<HTMLImageElement> {
 }
 
 function render() {
+  const kind = enabled('weather') && weather?.visible && snapshot?.source === 'live' ? weather.kind : null;
+  director.setWeather(kind !== null, kind);
+  renderWeather(weatherLayer, kind, weatherEffect(kind, snapshot?.state ?? 'idle', reducedMotion, visibleWindow()));
   const request = ++generation;
   swapper.cancel();
   clearTimeout(popTimer);
@@ -167,17 +198,25 @@ function update(next: UiSnapshot) {
     live.textContent = stateLabels[next.state];
   }
   snapshot = next;
-  director.setSnapshot(next, Date.now());
+  director.setSnapshot(speechSnapshot(next), Date.now());
+  const keyword = extendedCues.keyword(next.context?.keyword_cue,
+    enabled('prompt_topics') && !!pack && weather?.visible !== false && growthIsSafe(), performance.now());
+  const keywordPose = keyword && director.showKeyword(keyword, Date.now());
   if (previous?.source === 'live' && next.source !== 'live') discardGrowth();
-  speech.update();
-  if (previous?.state !== next.state || previous.source !== next.source
+  speech.update(undefined, undefined, false, keyword ? `keyword.${keyword}` : undefined);
+  if (keywordPose || previous?.state !== next.state || previous.source !== next.source
+    || (enabled('shell_kinds') && previous.context?.tool_kind !== next.context?.tool_kind)
     || (previous.active_sessions >= 2) !== (next.active_sessions >= 2)) render();
 }
 
 async function init() {
   await listen<UiSnapshot>('u2ac://snapshot', ({ payload }) => update(payload));
   await listen('u2ac://keyboard-focus', focusAvatar);
+  await listen<number>('u2ac://bubble-hidden', ({ payload }) => speech.stopVoice(payload));
   await watchPrefs((prefs) => {
+    appPrefs = prefs;
+    if (!enabled('prompt_topics')) director.clearKeyword();
+    if (snapshot) director.setSnapshot(speechSnapshot(snapshot), Date.now());
     const on = prefs.keyboard_mode === true;
     if (keyboardMode !== on) {
       keyboardMode = on;
@@ -205,6 +244,14 @@ async function init() {
     if (!pack) showStatus('Không có ảnh nhân vật');
     render();
   });
+  await watchWeather((next) => {
+    if (typeof next?.visible !== 'boolean') return;
+    weather = next;
+    const kind = extendedCues.weather(next.kind, next.visible && enabled('weather') && growthIsSafe() &&
+      appPrefs?.speech_mode !== 'silent', performance.now());
+    speech.update(undefined, undefined, false, kind ? `weather.${kind}` : undefined);
+    render();
+  }).catch(() => {});
   await watchValue<boolean>('u2ac://avatar-visible', 'get_avatar_visible', (visible) => {
     if (avatarVisible === visible) return;
     avatarVisible = visible;
@@ -233,11 +280,12 @@ function syncVisibility() {
   clearInterval(ticker);
   ticker = visible ? setInterval(() => { speech.tick(); render(); }, 1000) : undefined;
   speech.update();
-  if (!visible) clearEffects();
+  if (!visible) { director.clearKeyword(); clearEffects(); }
   render();
 }
 
 document.addEventListener('visibilitychange', syncVisibility);
+globalThis.addEventListener?.('pagehide', () => speech.stopVoice());
 document.documentElement.classList.toggle('hidden-window', !visibleWindow());
 systemMotion?.addEventListener('change', updateMotion);
 // WebKitGTK keeps stale pixels in transparent areas (docs/upstream/webkitgtk-transparent-ghost.md);
@@ -695,8 +743,27 @@ function createSpeechWiring() {
   let motionReady = false;
   let desiredMotion: boolean | undefined;
   let motionInFlight = false;
+  let voicePlayer: ReturnType<typeof createVoicePlayer> | undefined;
+  let nextVoiceId = 0;
+  let pendingVoiceId: number | undefined;
+  let playingVoiceId: number | undefined;
+  let inFlightKey: string | undefined;
+
+  function stopVoice(id?: number) {
+    if (id === undefined || pendingVoiceId === id) pendingVoiceId = undefined;
+    if (id === undefined || playingVoiceId === id) {
+      playingVoiceId = undefined;
+      voicePlayer?.stop();
+    }
+  }
+
+  function voiceAllowed() {
+    return snapshot && canPlayVoice({ voice: enabled('voice'), silent: prefs.mode === 'silent',
+      visible: visibleWindow() && weather?.visible === true, clickThrough, state: snapshot.state, source: snapshot.source });
+  }
 
   function invalidate() {
+    stopVoice();
     ++revision;
     queued = undefined;
     readyBursts.length = 0;
@@ -748,20 +815,34 @@ function createSpeechWiring() {
   }
 
   async function show(offer: SpeechOffer, growth?: GrowthIntent) {
-    if (!growthIsSafe()) {
+    if (!growthIsSafe() || !cueEnabled(offer.key)) {
       selector.settle(offer.offerId, null);
       return;
     }
     const requested = revision;
     showInFlight = true;
     growthDisplay = growth?.key;
-    const displayed = await invoke<boolean>('show_bubble', { text: offer.text, duration_ms: offer.durationMs }).catch(() => false);
+    inFlightKey = offer.key;
+    const voiceId = offer.audioUrl && voiceAllowed() ? ++nextVoiceId : undefined;
+    pendingVoiceId = voiceId;
+    const displayed = await invoke<boolean>('show_bubble', {
+      text: offer.text, durationMs: offer.durationMs, ...(voiceId === undefined ? {} : { voiceId }),
+    }).catch(() => false);
     showInFlight = false;
+    inFlightKey = undefined;
+    const voiceCurrent = voiceId !== undefined && pendingVoiceId === voiceId;
+    pendingVoiceId = undefined;
     if (requested === revision && growthIsSafe() && selector.settle(offer.offerId, displayed === true ? performance.now() : null)) {
+      stopVoice(); // A replacement needs to stop the previous line even if the new one has no clip.
+      if (voiceCurrent && offer.audioUrl && voiceAllowed()) {
+        voicePlayer ??= createVoicePlayer(new Audio(), () => console.error('Không phát được giọng đọc Rose'));
+        playingVoiceId = voiceId;
+        voicePlayer.start(offer.audioUrl, appPrefs?.voice_volume ?? 60);
+      }
       // Only a current, acknowledged display consumes a queued cue. Hunger isn't queued.
       if (growth && growthQueue[0] === growth) growthQueue.shift();
       if (growth) presentGrowthPose(growth, offer.pose);
-      else if (offer.pose) {
+      else if (offer.pose && !offer.key.startsWith('keyword.')) {
         director.reactToSpeech(offer.pose, Date.now());
         render();
       }
@@ -815,8 +896,10 @@ function createSpeechWiring() {
     return true;
   }
 
-  function update(event?: SpeechEvent, idleSampleMs?: number | null, hungryTick = false) {
-    const snap = snapshot;
+  function update(event?: SpeechEvent, idleSampleMs?: number | null, hungryTick = false, cue?: ExtendedSpeechKey) {
+    if (!voiceAllowed()) stopVoice();
+    if (inFlightKey && !cueEnabled(inFlightKey) && active) invalidate();
+    const snap = snapshot && speechSnapshot(snapshot);
     if (!snap || !canPresentGrowth(snap, visibleWindow(), clickThrough)) {
       director.clearGrowthReaction();
       if (active) invalidate();
@@ -833,7 +916,11 @@ function createSpeechWiring() {
     };
     if (!blocked || !pack?.dialogue) {
       if (input.event === queued || !pack?.dialogue) queued = undefined;
-      if (!input.event && (advanceGrowth(input) || (hungryTick && checkHunger(input)))) return;
+      if (!input.event) {
+        const offer = cue && selector.extended(cue, snap, nowMs);
+        if (offer) { void show(offer); return; }
+        if (advanceGrowth(input) || (hungryTick && checkHunger(input))) return;
+      }
     }
     if (!pack?.dialogue) return;
     const offer = selector.pick(input);
@@ -859,6 +946,7 @@ function createSpeechWiring() {
       if (growthDisplay) invalidate();
     },
     revision: () => revision,
+    stopVoice,
     setView() {
       invalidate();
       selector.setView(pack);
@@ -868,6 +956,7 @@ function createSpeechWiring() {
     setPrefs(next: SpeechPrefs) {
       if (next.mode !== prefs.mode || next.address !== prefs.address) invalidate();
       prefs = next;
+      voicePlayer?.setVolume(appPrefs?.voice_volume ?? 60);
       update();
     },
   };

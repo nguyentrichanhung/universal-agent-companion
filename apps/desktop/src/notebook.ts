@@ -1,5 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
+import type { CitySearch, Feature, Prefs } from './ipc';
 import { listenGrowth, type GrowthSummary } from './growth-ipc';
 import type { Game, GameResult, Grade } from './games/rules';
 import { mountGamePanel } from './games/panel';
@@ -23,6 +24,11 @@ export const notebookApi = {
   exportCode: () => invoke<string>('export'),
   previewImport: (code: string) => invoke<{ token: string; level: number; achievement_count: number; first_seen: number }>('preview_growth_import', { code }),
   importCode: (args: { token: string }) => invoke<void>('import', args),
+  prefs: () => invoke<Prefs>('get_prefs'),
+  setFeature: (feature: Feature, enabled: boolean) => invoke<Prefs>('set_extended_feature', { feature, enabled }),
+  searchCity: (name: string) => invoke<CitySearch>('search_weather_city', { name }),
+  selectCity: (searchId: number, index: number) => invoke<Prefs>('select_weather_city', { searchId, index }),
+  setVolume: (volume: number) => invoke<Prefs>('set_voice_volume', { volume }),
   reset: () => invoke<void>('reset'),
 };
 
@@ -36,6 +42,7 @@ export function mountNotebook(root: HTMLElement, api: typeof notebookApi, mountG
   const labels = ['Tổng quan', 'Nhiệm vụ', 'Thành tựu', 'Nhật ký', 'Trò chơi', 'Cài đặt'];
   let selected = 0, view: NotebookView | undefined, revision = 0, disposed = false;
   let disposeGames: (() => void) | undefined, gamesKey = '', packPending = false;
+  const extended = extendedSettings(el, api, () => disposed);
   let achievementFocus = '';
   let rewardText: HTMLElement | undefined;
   const buttons = labels.map((label, i) => {
@@ -44,7 +51,7 @@ export function mountNotebook(root: HTMLElement, api: typeof notebookApi, mountG
     b.addEventListener('keydown', event => { if (event.key === 'ArrowRight' || event.key === 'ArrowLeft') { event.preventDefault(); const next = (i + (event.key === 'ArrowRight' ? 1 : -1) + labels.length) % labels.length; select(next); buttons[next].focus(); } });
     tabs.append(b); return b;
   });
-  function select(i: number) { if (selected === 4 && i !== 4) { disposeGames?.(); disposeGames = undefined; } selected = i; buttons.forEach((b, n) => { b.setAttribute('aria-selected', String(n === i)); b.tabIndex = n === i ? 0 : -1; }); panel.setAttribute('aria-labelledby', `tab-${i}`); render(); }
+  function select(i: number) { if (selected === 5 && i !== 5) extended.clearSearch(); if (selected === 4 && i !== 4) { disposeGames?.(); disposeGames = undefined; } selected = i; buttons.forEach((b, n) => { b.setAttribute('aria-selected', String(n === i)); b.tabIndex = n === i ? 0 : -1; }); panel.setAttribute('aria-labelledby', `tab-${i}`); render(); }
   const action = (label: string, fn: () => Promise<unknown>, reload = true) => { const b = el('button', label); b.type = 'button'; b.addEventListener('click', () => { void fn().then(() => reload ? refresh() : undefined).catch(() => { status.textContent = 'Không thể hoàn tất thao tác.'; }); }); return b; };
   function render() {
     if (!view || disposed) return;
@@ -87,7 +94,7 @@ export function mountNotebook(root: HTMLElement, api: typeof notebookApi, mountG
       const code = el('textarea'); code.setAttribute('aria-label', 'Mã lưu'); panel.append(action('Xuất mã', async () => { code.value = await api.exportCode(); code.select(); }, false), code);
       const preview = el('div'); panel.append(action('Xem trước mã nhập', async () => { const p = await api.previewImport(code.value); preview.replaceChildren(el('p', `Cấp ${p.level} · ${p.achievement_count} thành tựu · ${new Date(p.first_seen).toLocaleDateString('vi-VN')}`), action('Xác nhận nhập', async () => { await api.importCode({ token: p.token }); preview.replaceChildren(); }), action('Hủy nhập', async () => { preview.replaceChildren(); }, false)); }, false), preview);
       const resetArea = el('div'); panel.append(action('Đặt lại dữ liệu', async () => { resetArea.replaceChildren(el('p', 'Bạn có muốn tiếp tục đặt lại?'), action('Tiếp tục', async () => { resetArea.replaceChildren(el('p', 'Xác nhận xóa dữ liệu lần cuối?'), action('Xác nhận đặt lại', async () => { await api.reset(); resetArea.replaceChildren(); }), action('Hủy', async () => { resetArea.replaceChildren(); }, false)); }, false), action('Hủy', async () => { resetArea.replaceChildren(); }, false)); }, false), resetArea);
-      for (const name of ['thời tiết', 'chủ đề prompt', 'phân loại lệnh shell', 'đọc thoại']) { const control = el('input'); control.type = 'checkbox'; control.disabled = true; const l = el('label', `${name} — Chưa khả dụng `); l.append(control); panel.append(l); }
+      panel.append(extended.root);
     }
     if (focusKey) {
       const replacement = Array.from(panel.querySelectorAll<HTMLElement>('[data-focus-key]')).find(node => node.getAttribute('data-focus-key') === focusKey);
@@ -101,23 +108,152 @@ export function mountNotebook(root: HTMLElement, api: typeof notebookApi, mountG
   void (async () => {
     try {
       for (const event of ['u2ac://pack', 'u2ac://prefs']) {
-        const unlisten = await listen(event, () => {
+        const unlisten = await listen<Prefs>(event, ({ payload }) => {
           if (disposed) return;
           if (event === 'u2ac://pack') {
             packPending = true;
             disposeGames?.();
             disposeGames = undefined;
-          }
+          } else if (payload) extended.onPrefs(payload);
           void refresh();
         });
         if (disposed) { unlisten(); return; }
         unlisteners.push(unlisten);
       }
+      void extended.readPrefs();
       await refresh();
     } catch { if (!disposed) status.textContent = 'Không tải được sổ tay.'; }
   })();
   return () => { disposed = true; ++revision; unlisteners.forEach(unlisten => unlisten()); disposeGames?.(); };
 }
+const featureLabels = {
+  prompt_topics: 'Chủ đề prompt', shell_kinds: 'Loại lệnh shell', weather: 'Thời tiết', voice: 'Đọc thoại thành tiếng',
+} satisfies Record<Feature, string>;
+
+function extendedSettings(
+  el: <K extends keyof HTMLElementTagNameMap>(tag: K, text?: string) => HTMLElementTagNameMap[K],
+  api: typeof notebookApi,
+  disposed: () => boolean,
+) {
+  const root = el('fieldset');
+  const status = el('p'); status.setAttribute('role', 'status');
+  const controls = new Map<Feature, HTMLInputElement>();
+  const pending = new Set<Feature>();
+  let prefs: Prefs | undefined;
+  let prefsRevision = 0, searchRevision = 0;
+  let selecting = false, savingVolume = false;
+  const on = (feature: Feature) => !!(prefs?.features[feature] && prefs.feature_consents[feature]);
+  root.append(el('legend', 'Tính năng mở rộng'));
+  for (const feature of Object.keys(featureLabels) as Feature[]) {
+    const control = el('input'); control.type = 'checkbox';
+    control.setAttribute('data-focus-key', feature);
+    controls.set(feature, control);
+    const label = el('label', `${featureLabels[feature]} `); label.append(control);
+    const row = el('div'); row.append(label); root.append(row);
+    control.addEventListener('change', () => {
+      if (!prefs || pending.has(feature)) return;
+      const enabled = control.checked;
+      pending.add(feature);
+      if (feature === 'weather' && !enabled) clearSearch();
+      sync(); // Until consent settles, display the authoritative value.
+      void write(() => api.setFeature(feature, enabled)).finally(() => { pending.delete(feature); sync(); });
+    });
+  }
+  const form = el('form');
+  const city = el('input'); city.required = true; city.maxLength = 100;
+  city.setAttribute('data-focus-key', 'weather-city');
+  const cityLabel = el('label', 'Thành phố '); cityLabel.append(city);
+  const submit = el('button', 'Tìm thành phố'); submit.type = 'submit';
+  submit.setAttribute('data-focus-key', 'weather-search');
+  const results = el('ul'); results.setAttribute('aria-label', 'Kết quả tìm thành phố');
+  form.append(cityLabel, submit, results);
+  const volume = el('input'); volume.type = 'range'; volume.min = '0'; volume.max = '100'; volume.step = '1';
+  volume.setAttribute('data-focus-key', 'voice-volume');
+  const volumeLabel = el('label', 'Âm lượng '); volumeLabel.append(volume);
+  const percent = el('span');
+  root.append(form, volumeLabel, percent, status);
+  sync();
+
+  function clearSearch() {
+    ++searchRevision;
+    results.replaceChildren();
+    status.textContent = '';
+  }
+  function sync() {
+    if (disposed()) return;
+    for (const [feature, control] of controls) {
+      control.checked = on(feature);
+      control.disabled = !prefs || pending.has(feature);
+    }
+    city.disabled = submit.disabled = !on('weather') || pending.has('weather') || selecting;
+    volume.disabled = !prefs || savingVolume;
+    volume.value = String(prefs?.voice_volume ?? 60);
+    showPercent();
+  }
+  function showPercent() {
+    percent.textContent = ` ${volume.value}%`;
+    volume.setAttribute('aria-valuetext', `${volume.value}%`);
+  }
+  function apply(next: Prefs) {
+    if (disposed() || !next) return;
+    const previous = prefs?.weather_city?.name;
+    prefs = next;
+    if (previous !== next.weather_city?.name) city.value = next.weather_city?.name ?? '';
+    if (!on('weather')) clearSearch();
+    sync();
+  }
+  async function readPrefs() {
+    const request = prefsRevision;
+    try { const next = await api.prefs(); if (request === prefsRevision) apply(next); }
+    catch { if (!disposed() && request === prefsRevision) status.textContent = 'Không tải được cài đặt.'; }
+  }
+  async function write(change: () => Promise<Prefs>) {
+    const request = prefsRevision;
+    try { const next = await change(); if (request === prefsRevision) apply(next); }
+    catch {
+      await readPrefs();
+      if (!disposed()) status.textContent = 'Không thể lưu cài đặt.';
+    }
+  }
+  volume.addEventListener('input', showPercent);
+  volume.addEventListener('change', () => {
+    if (volume.disabled) return;
+    const value = Number(volume.value);
+    savingVolume = true;
+    void write(() => api.setVolume(value)).finally(() => { savingVolume = false; sync(); });
+  });
+  form.addEventListener('submit', event => {
+    event.preventDefault();
+    const name = city.value.trim();
+    if (!name || city.disabled || disposed()) return;
+    clearSearch();
+    const request = searchRevision;
+    status.textContent = 'Đang tìm thành phố…';
+    const current = () => !disposed() && request === searchRevision && on('weather');
+    void api.searchCity(name).then(({ search_id, candidates }) => {
+      if (!current()) return;
+      status.textContent = candidates.length ? 'Chọn thành phố để lưu.' : 'Không tìm thấy thành phố.';
+      candidates.forEach(({ city: result, admin1, country }, index) => {
+        const row = el('li');
+        const select = el('button', [result.name, admin1, country].filter(Boolean).join(' · '));
+        select.type = 'button';
+        select.addEventListener('click', () => {
+          if (!current()) return;
+          clearSearch();
+          selecting = true;
+          sync();
+          void write(() => api.selectCity(search_id, index)).finally(() => {
+            selecting = false; sync();
+            if (!disposed() && city.ownerDocument.activeElement === city.ownerDocument.body && !city.disabled) city.focus();
+          });
+        });
+        row.append(select); results.append(row);
+      });
+    }).catch(() => { if (current()) status.textContent = 'Không tìm được thành phố.'; });
+  });
+  return { root, clearSearch, readPrefs, onPrefs(next: Prefs) { ++prefsRevision; apply(next); } };
+}
+
 const root = globalThis.document?.getElementById('notebook');
 if (root) {
   const dispose = mountNotebook(root, notebookApi, (gameRoot, view) => mountGamePanel(gameRoot, {

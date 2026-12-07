@@ -1,9 +1,15 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import type { NoticeList, PackView, SpeechMode } from '@u2ac/character-engine';
+import type { NoticeList, PackView, SpeechMode, WeatherKind } from '@u2ac/character-engine';
 
 export type PackOutput = PackView | { warnings: string[] };
 export type DockSide = 'left' | 'right' | 'bottom';
+export type Feature = 'prompt_topics' | 'shell_kinds' | 'weather' | 'voice';
+export type FeatureFlags = Record<Feature, boolean>;
+export interface WeatherCity { name: string; latitude: number; longitude: number }
+export interface CityCandidate { city: WeatherCity; admin1: string | null; country: string | null }
+export interface CitySearch { search_id: number; candidates: CityCandidate[] }
+export interface WeatherView { kind: WeatherKind | null; visible: boolean }
 export interface Prefs {
   reduced_motion: boolean;
   scale: number;
@@ -12,6 +18,10 @@ export interface Prefs {
   speech_mode: SpeechMode;
   speech_address: string | null;
   click_through: boolean;
+  features: FeatureFlags;
+  feature_consents: FeatureFlags;
+  weather_city: WeatherCity | null;
+  voice_volume: number;
 }
 
 export async function watchValue<T>(event: string, command: string, apply: (value: T) => void): Promise<void> {
@@ -43,4 +53,8 @@ export async function watchNotices(apply: (list: NoticeList) => void): Promise<v
     void refresh().catch(() => console.error('Không tải được dòng tin'));
   });
   await refresh();
+}
+
+export async function watchWeather(apply: (state: WeatherView) => void): Promise<void> {
+  await watchValue('u2ac://weather', 'get_weather', apply);
 }
