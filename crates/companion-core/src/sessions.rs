@@ -468,7 +468,14 @@ impl Sessions {
             }
             E::SubagentStarted => s.children = s.children.saturating_add(1),
             E::SubagentEnded => s.children = s.children.saturating_sub(1),
-            E::SessionStarted | E::SessionEnded => (),
+            E::SessionStarted => {
+                s.topic = None;
+                s.keyword_cue = None;
+                for tool in &mut s.tools {
+                    tool.2 = None;
+                }
+            }
+            E::SessionEnded => (),
         }
         s.clear_waiting_if_resolved();
         true
