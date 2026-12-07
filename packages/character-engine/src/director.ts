@@ -1,4 +1,5 @@
 import { resolvePose } from './resolve';
+import { speechBlocked } from './speech';
 import type { DockSide, PackView, PresentationState, Reaction, ReactionKind, UiSnapshot, Zone } from './types';
 
 export type Pose = ReturnType<typeof resolvePose> & {
@@ -15,7 +16,6 @@ const IDLE_SHOW_MS = 8000;
 const IDLE_GAP_MIN_MS = 45_000;
 const IDLE_GAP_SPAN_MS = 45_000;
 const restful: ReadonlySet<PresentationState> = new Set(['idle', 'sleeping', 'greet']);
-const attention: ReadonlySet<PresentationState> = new Set(['waiting', 'error', 'disconnected']);
 
 export function zoneAt(zones: Zone[], nx: number, ny: number): Zone | undefined {
   return zones.find((z) => nx >= z.x0 && nx <= z.x1 && ny >= z.y0 && ny <= z.y1);
@@ -29,6 +29,7 @@ export class PoseDirector {
   private snap?: UiSnapshot;
   private variant: string | null = null;
   private reaction?: { pose: string; until: number };
+  private speechReaction?: { pose: string; until: number };
   private clicks: number[] = [];
   private dragging = false;
   private dock: DockSide | null = null;
@@ -41,6 +42,7 @@ export class PoseDirector {
 
   setView(view: PackView | undefined): void {
     this.view = view;
+    this.clearSpeechReaction();
     this.reaction = undefined;
     this.idleShow = undefined;
     this.sticky = undefined;
@@ -51,6 +53,7 @@ export class PoseDirector {
   setSnapshot(snap: UiSnapshot, now: number): void {
     const previous = this.snap?.state;
     this.snap = snap;
+    if (snap.source !== 'live' || speechBlocked(snap)) this.clearSpeechReaction();
     if (previous !== snap.state) this.enter(snap.state, now, previous);
   }
 
@@ -83,6 +86,17 @@ export class PoseDirector {
     this.dragging = on;
   }
 
+  reactToSpeech(pose: string, now: number): void {
+    this.clearSpeechReaction();
+    if (this.view?.poses[pose] && this.snap?.source === 'live' && !speechBlocked(this.snap)) {
+      this.speechReaction = { pose, until: now + REACTION_MS };
+    }
+  }
+
+  clearSpeechReaction(): void {
+    this.speechReaction = undefined;
+  }
+
   pick(now: Date, reducedMotion: boolean): Pose | undefined {
     const { view, snap } = this;
     if (!view || !snap) return undefined;
@@ -93,10 +107,12 @@ export class PoseDirector {
       return { ...base, asset: resolved.asset_url, animation: reducedMotion ? 'none' : resolved.animation, reason, inset: 0, dock: null };
     };
     const plain: Pose = { ...base, reason: 'state', inset: 0, dock: null };
-    if (snap.source !== 'live' || attention.has(base.state)) return plain;
+    if (snap.source !== 'live' || speechBlocked(snap)) return plain;
     const t = now.getTime();
     const i = view.interactions;
     if (this.dragging && i.drag) return as(i.drag, 'drag') ?? plain;
+    if (this.speechReaction && t < this.speechReaction.until) return as(this.speechReaction.pose, 'reaction') ?? plain;
+    this.clearSpeechReaction();
     if (this.reaction && t < this.reaction.until) return as(this.reaction.pose, 'reaction') ?? plain;
     this.reaction = undefined;
     const dockPose = this.dock && i.dock?.[this.dock];
@@ -153,7 +169,7 @@ export class PoseDirector {
     if (!pose) return undefined;
     this.reaction = { pose, until: now + REACTION_MS };
     if (!this.view?.poses[pose] || !this.snap || this.snap.source !== 'live' ||
-        attention.has(this.snap.state) || (this.dragging && this.view.interactions.drag)) return undefined;
+        speechBlocked(this.snap) || (this.dragging && this.view.interactions.drag)) return undefined;
     return { kind, effect: null };
   }
 
