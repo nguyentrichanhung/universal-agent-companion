@@ -2,7 +2,9 @@ import type { Dialogue, GrowthContext, GrowthSpeechKey, PackView, PresentationSt
 
 export interface SpeechPrefs { mode: SpeechMode; address: string | null }
 export type SpeechEvent =
-  | { type: 'click'; zone?: string; reaction?: Reaction }
+  | { type: 'click'; zone?: string; reaction?: Reaction; burst?: boolean }
+  | { type: 'growth.egg' }
+  | { type: 'click.burst' }
   | { type: 'menu'; id: string }
   | { type: 'drag.start' | 'drag.drop' | 'dock.enter' };
 export interface SpeechLine { key: string; text: string; pose?: string; durationMs: number }
@@ -41,12 +43,17 @@ export function speechBlocked(snap: UiSnapshot): boolean {
 
 const pad = (n: number) => String(n).padStart(2, '0');
 const localDay = (t: Date) => `${t.getFullYear()}-${pad(t.getMonth() + 1)}-${pad(t.getDate())}`;
-function overnight(t: Date, hour: number): string | undefined {
+function overnight(t: Date): string | undefined {
+  const hour = t.getHours();
   if (hour >= 23) return localDay(t);
   if (hour >= 6) return undefined;
   const evening = new Date(t);
   evening.setDate(evening.getDate() - 1);
   return localDay(evening);
+}
+
+export function inSpeechQuietHours(t: Date): boolean {
+  return overnight(t) !== undefined;
 }
 
 function once(key: string, run: Run | undefined, now: number, delay: number, care = false): Candidate | undefined {
@@ -60,6 +67,7 @@ export class SpeechDirector {
   private pending?: Reservation;
   private growth?: GrowthContext;
   private growthRequest?: GrowthSpeechKey;
+  private dropIneligibleGrowth = false;
   private lastHungry = -Infinity;
   private offerId = 0;
   private readonly history = new Map<string, string[]>();
@@ -95,8 +103,13 @@ export class SpeechDirector {
     this.growth = context;
   }
 
-  requestGrowth(key: GrowthSpeechKey): void {
+  requestGrowth(key: GrowthSpeechKey, dropIneligible = false): void {
     this.growthRequest = key;
+    this.dropIneligibleGrowth = dropIneligible;
+  }
+
+  hasGrowthRequest(): boolean {
+    return this.growthRequest !== undefined;
   }
 
   clearGrowthRequest(): void {
@@ -128,16 +141,19 @@ export class SpeechDirector {
     this.prefs = { ...prefs };
 
     const hour = localTime.getHours();
-    const night = overnight(localTime, hour);
+    const night = overnight(localTime);
     this.observe(input, night);
-    const burst = event?.type === 'click' && this.observeClick(nowMs, event.reaction);
+    const burst = event?.type === 'click' && (event.burst ?? this.observeClick(nowMs, event.reaction));
     if (this.pending) return null;
 
     const careReady = prefs.mode !== 'silent' && nowMs - this.lastCare >= 15 * minute;
     const lateNight = night && careReady ? this.dated('care.late-night', `night:${night}`, true) : undefined;
     const choose = (...candidates: (Candidate | undefined)[]) => this.reserve(dialogue, prefs, !!night, candidates);
-    if (event?.type === 'click' || event?.type === 'menu') {
+    // A committed egg cue is a direct response, independent of the burst IPC reply.
+    if (event?.type === 'growth.egg') return this.growthRequest === event.type ? choose({ key: event.type }) : null;
+    if (event?.type === 'click' || event?.type === 'click.burst' || event?.type === 'menu') {
       if (night) return choose(lateNight, { key: 'idle.night' });
+      if (event.type === 'click.burst') return choose({ key: event.type });
       if (event.type === 'menu') return choose({ key: `menu.${event.id}` });
       const busyClick = event.reaction?.kind === 'busy' || (!event.reaction || burst) && busy.has(snapshot.state);
       // The daily egg replaces this direct click response; other growth cues remain proactive.
@@ -273,16 +289,18 @@ export class SpeechDirector {
     for (const candidate of candidates) {
       if (!candidate) continue;
       const lines = dialogue.lines[candidate.key];
-      if (!lines) continue;
       const growth = this.growth;
-      const eligible = lines.filter(({ when }) => !when || (
+      const eligible = (lines ?? []).filter(({ when }) => !when || (
         (when.night === undefined || when.night === night) &&
         (when.mood === undefined || when.mood === growth?.mood) &&
         (when.bond_min === undefined || (growth !== undefined && growth.level >= when.bond_min)) &&
         (when.satiety_below === undefined || (growth !== undefined && growth.satiety < when.satiety_below))
       ))
         .map((line) => ({ line, normalized: line.text.normalize().trim().replace(/\s+/gu, ' ') }));
-      if (!eligible.length) continue;
+      if (!eligible.length) {
+        if (candidate.key === this.growthRequest && this.dropIneligibleGrowth) this.clearGrowthRequest();
+        continue;
+      }
       const history = this.history.get(candidate.key) ?? [];
       const fresh = new Set(eligible.map(({ normalized }) => normalized)).size > 10
         ? eligible.filter(({ normalized }) => !history.includes(normalized)) : [];

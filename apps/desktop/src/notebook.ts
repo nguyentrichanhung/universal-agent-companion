@@ -123,7 +123,7 @@ if (root) {
   const dispose = mountNotebook(root, notebookApi, (gameRoot, view) => mountGamePanel(gameRoot, {
     portraitUrl: view.portrait_url,
     memoryFaces: view.memory_faces,
-    reducedMotion: view.reduced_motion,
+    reducedMotion: view.reduced_motion || (globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false),
     begin: notebookApi.gameStart,
     finish: notebookApi.gameResult,
   }));

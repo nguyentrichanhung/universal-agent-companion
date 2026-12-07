@@ -1,9 +1,11 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import { LruCache, MAX_PARTICLES, particleBurst, PoseDirector, SnapshotGate, SpeechDirector, speechBlocked, tiltFor, zoneAt } from '@u2ac/character-engine';
-import type { PackView, Reaction, Shape, SpeechEvent, SpeechOffer, SpeechPrefs, UiSnapshot } from '@u2ac/character-engine';
+import { LruCache, MAX_PARTICLES, particleBurst, inSpeechQuietHours, PoseDirector, SnapshotGate, SpeechDirector, speechBlocked, tiltFor, zoneAt } from '@u2ac/character-engine';
+import type { GrowthSpeechKey, PackView, Reaction, Shape, SpeechEvent, SpeechOffer, SpeechPrefs, UiSnapshot } from '@u2ac/character-engine';
 import { watchPack, watchPrefs, watchValue } from './ipc';
 import type { DockSide } from './ipc';
+import { growthEvent, watchGrowth } from './growth-ipc';
+import type { GrowthCue, GrowthKind, GrowthSummary } from './growth-ipc';
 import { modeLabel, showBusyGlow } from './label';
 import { createSwapper } from './swap';
 import '@u2ac/character-engine/animations.css';
@@ -42,7 +44,7 @@ const HOP_FALLBACK_MS = 750;
 let dragTimer: ReturnType<typeof setTimeout> | undefined;
 let dragging = false;
 let dragId = 0;
-interface NativeDrag { start: Promise<unknown>; id: number; revision: number; drop?: 'ready-to-hop' | 'hopping' | 'ready-to-dock' }
+interface NativeDrag { start: Promise<unknown>; id: number; revision: number; growthRevision?: number; drop?: 'ready-to-hop' | 'hopping' | 'ready-to-dock' }
 let nativeDrag: NativeDrag | undefined;
 let lastMove: { x: number; time: number } | undefined;
 let tilt = 0;
@@ -150,6 +152,7 @@ function update(next: UiSnapshot) {
   const previous = snapshot;
   snapshot = next;
   director.setSnapshot(next, Date.now());
+  if (previous?.source === 'live' && next.source !== 'live') discardGrowth();
   speech.update();
   if (previous?.state !== next.state || previous.source !== next.source
     || (previous.active_sessions >= 2) !== (next.active_sessions >= 2)) render();
@@ -167,6 +170,7 @@ async function init() {
     updateMotion();
   });
   await watchPack((result) => {
+    discardGrowth();
     cache = new LruCache<Promise<HTMLImageElement> | undefined>(2);
     pack = 'states' in result ? result : undefined;
     director.setView(pack);
@@ -184,10 +188,13 @@ async function init() {
     const [x, y] = menuOrigin;
     menuOrigin = [0.5, 0.5];
     showReaction(director.menu(payload, Date.now()), x, y);
+    const action = pack?.interactions.menu.find(({ id }) => id === payload)?.growth;
+    if (action && acceptsGrowthInput()) reportGrowth(`menu.${action}`);
     speech.update({ type: 'menu', id: payload });
     render();
   });
   update(await invoke<UiSnapshot>('get_snapshot'));
+  void watchGrowth(updateGrowth).catch(() => {});
 }
 
 // The existing visible pose tick also advances speech and polls for user presence.
@@ -215,7 +222,7 @@ let press: [number, number] | undefined;
 let dragged = false;
 let menuOrigin: [number, number] = [0.5, 0.5];
 document.addEventListener('pointerdown', (event) => {
-  if (event.button === 0) {
+  if (event.button === 0 && event.isTrusted !== false) {
     // A fresh press proves the previous drag released, but blocks its drop while held.
     press = [event.clientX, event.clientY];
     setDragging(false);
@@ -223,6 +230,7 @@ document.addEventListener('pointerdown', (event) => {
   }
 });
 document.addEventListener('pointermove', (event) => {
+  if (event.isTrusted === false) return;
   if (!(event.buttons & 1)) {
     releasePress();
     setDragging(false);
@@ -232,10 +240,14 @@ document.addEventListener('pointermove', (event) => {
     press = undefined;
     dragged = true;
     clearNativeDrag();
-    const drag = { start: invoke('start_drag'), id: ++dragId, revision: speech.revision() };
+    const drag: NativeDrag = {
+      start: invoke('start_drag'), id: ++dragId, revision: speech.revision(),
+      growthRevision: acceptsGrowthInput() ? growthRevision : undefined,
+    };
     nativeDrag = drag;
     setDragging(true);
     void drag.start.then(() => {
+      reportDragGrowth(drag, 'drag');
       if (nativeDrag === drag && drag.revision === speech.revision()) speech.update({ type: 'drag.start' });
     }, () => {
       if (nativeDrag !== drag) return;
@@ -245,18 +257,18 @@ document.addEventListener('pointermove', (event) => {
   }
 });
 document.addEventListener('pointerup', (event) => {
-  if (event.button !== 0) return;
+  if (event.button !== 0 || event.isTrusted === false) return;
   releasePress();
   setDragging(false);
 });
 document.addEventListener('pointercancel', cancelPress);
 document.addEventListener('click', (event) => {
-  if (dragged) return;
+  if (dragged || event.button > 0 || event.isTrusted === false) return;
   // The square canvas fills the square window (object-fit: contain).
   pat(event.clientX / innerWidth, event.clientY / innerHeight);
 });
 document.addEventListener('keydown', (event) => {
-  if (!keyboardMode || clickThrough || !visibleWindow() || event.repeat || (event.key !== 'Enter' && event.key !== ' ')) return;
+  if (event.isTrusted === false || !keyboardMode || clickThrough || !visibleWindow() || event.repeat || (event.key !== 'Enter' && event.key !== ' ')) return;
   event.preventDefault();
   pat(0.5, 0.5);
 });
@@ -266,7 +278,17 @@ function pat(x: number, y: number) {
   const reaction = director.click(x, y, Date.now());
   showReaction(reaction, x, y);
   const zone = pack && zoneAt(pack.interactions.zones, x, y);
-  speech.update({ type: 'click', zone: zone?.id, reaction });
+  const burst = director.takeBurst();
+  const event = { type: 'click', zone: zone?.id, reaction } as const;
+  if (acceptsGrowthInput()) {
+    reportGrowth(`click.${zone?.id ?? 'head'}`);
+    if (burst) {
+      reportBurst();
+    } else {
+      const nativeBurst = pack?.interactions.burst.length || ((summary?.level ?? 1) >= 7 && pack?.interactions.bond?.['7']?.egg);
+      speech.update(nativeBurst ? { ...event, burst: false } : event);
+    }
+  } else speech.update(event);
   render();
 }
 document.addEventListener('contextmenu', (event) => {
@@ -351,6 +373,7 @@ function advanceDrop() {
   if (drag.drop === 'ready-to-hop' || drag.drop === 'ready-to-dock') {
     clearNativeDrag(); // Consume before invoking: a snap can itself emit move events.
     void invoke<DockSide | null>('dock_on_drop').then((side) => {
+      if (side) reportDragGrowth(drag, 'dock');
       if (side && drag.id === dragId && drag.revision === speech.revision()) speech.update({ type: 'dock.enter' });
     }).catch(() => {});
   }
@@ -468,12 +491,101 @@ function updateMotion() {
   render();
 }
 
+export function canPresentGrowth(snap: UiSnapshot | undefined, visible: boolean, through: boolean): boolean {
+  return snap?.source === 'live' && visible && !through && !speechBlocked(snap);
+}
+
+export function queuedGrowthCue(cue: GrowthCue | 'hungry'): {
+  key: GrowthSpeechKey;
+  pose?: 'levelup' | 'achievement' | 'hungry' | 'game_win' | 'game_lose' | 'egg';
+} {
+  switch (cue) {
+    case 'signin': case 'quest': return { key: `growth.${cue}` };
+    case 'levelup': case 'achievement': case 'hungry': case 'egg': return { key: `growth.${cue}`, pose: cue };
+    case 'game_start': return { key: 'game.start' };
+    case 'game_draw': return { key: 'game.draw' };
+    case 'game_win': return { key: 'game.win', pose: cue };
+    case 'game_lose': return { key: 'game.lose', pose: cue };
+  }
+}
+
+type GrowthIntent = ReturnType<typeof queuedGrowthCue> & { posed?: boolean };
+const growthQueue: GrowthIntent[] = [];
+const HUNGRY_INTERVAL = 3_600_000;
+let lastHungry = -Infinity;
+let growthRevision = 0;
+let summary: GrowthSummary | undefined;
+
+function growthIsSafe() {
+  return canPresentGrowth(snapshot, visibleWindow(), clickThrough);
+}
+
+function acceptsGrowthInput() {
+  return snapshot?.source === 'live' && visibleWindow() && !clickThrough;
+}
+
+function reportGrowth(kind: GrowthKind) {
+  void growthEvent(kind).catch(() => {});
+}
+
+function reportDragGrowth(drag: NativeDrag, kind: 'drag' | 'dock') {
+  if (drag.growthRevision === growthRevision && snapshot?.source === 'live') reportGrowth(kind);
+}
+
+function reportBurst() {
+  const revision = growthRevision;
+  const epoch = summary?.epoch;
+  void growthEvent('burst').then((ack) => {
+    if (ack?.egg === false && revision === growthRevision && epoch === summary?.epoch && growthIsSafe()) {
+      speech.requestBurst();
+    }
+  }).catch(() => {});
+}
+
+function discardGrowth() {
+  ++growthRevision;
+  growthQueue.length = 0;
+  director.clearGrowthReaction();
+  speech.discardGrowth();
+}
+
+function updateGrowth(next: GrowthSummary, initial: boolean) {
+  const changedEpoch = summary !== undefined && next.epoch !== summary.epoch;
+  if (changedEpoch) discardGrowth();
+  summary = next;
+  director.setBondLevel(next.level);
+  speech.setGrowth({ mood: next.mood_tier, level: next.level, satiety: next.satiety, nickname: next.nickname });
+  if (!initial && pack && snapshot?.source === 'live') {
+    for (const cue of next.cues) {
+      const intent = queuedGrowthCue(cue);
+      if (!growthQueue.some(({ key }) => key === intent.key)) growthQueue.push(intent);
+    }
+  }
+  if (growthQueue.length) speech.update();
+  if (changedEpoch) render();
+}
+
+function presentGrowthPose(intent: GrowthIntent, linePose?: string) {
+  if (intent.posed || !growthIsSafe()) return;
+  const interactions = pack?.interactions;
+  const pose = intent.pose === 'egg' ? interactions?.bond?.['7']?.egg
+    : intent.pose && interactions?.growth_poses?.[intent.pose];
+  const poseId = pose ?? linePose;
+  if (poseId) {
+    intent.posed = true;
+    director.growthReaction(poseId, Date.now());
+    render();
+  }
+}
+
 function createSpeechWiring() {
   const selector = new SpeechDirector(Math.random);
   let prefs: SpeechPrefs = { mode: 'chatty', address: null };
   let revision = 0;
   let active = false;
   let showInFlight = false;
+  let growthDisplay: GrowthSpeechKey | undefined;
+  const readyBursts: SpeechEvent[] = [];
   let queued: SpeechEvent | undefined;
   let probing = false;
   let nextProbeAt = 0;
@@ -484,10 +596,13 @@ function createSpeechWiring() {
   function invalidate() {
     ++revision;
     queued = undefined;
+    readyBursts.length = 0;
+    selector.clearGrowthRequest();
     selector.pause();
     director.clearSpeechReaction();
     if (active) void invoke('hide_bubble').catch(() => {});
     active = false;
+    growthDisplay = undefined;
   }
 
   function watchMotion() {
@@ -529,44 +644,116 @@ function createSpeechWiring() {
     });
   }
 
-  async function show(offer: SpeechOffer) {
+  async function show(offer: SpeechOffer, growth?: GrowthIntent) {
+    if (!growthIsSafe()) {
+      selector.settle(offer.offerId, null);
+      return;
+    }
     const requested = revision;
     showInFlight = true;
+    growthDisplay = growth?.key;
     const displayed = await invoke<boolean>('show_bubble', { text: offer.text, duration_ms: offer.durationMs }).catch(() => false);
     showInFlight = false;
-    if (requested === revision && selector.settle(offer.offerId, displayed === true ? performance.now() : null) && offer.pose) {
-      director.reactToSpeech(offer.pose, Date.now());
-      render();
+    if (requested === revision && growthIsSafe() && selector.settle(offer.offerId, displayed === true ? performance.now() : null)) {
+      // Only a current, acknowledged display consumes a queued cue. Hunger isn't queued.
+      if (growth && growthQueue[0] === growth) growthQueue.shift();
+      if (growth) presentGrowthPose(growth, offer.pose);
+      else if (offer.pose) {
+        director.reactToSpeech(offer.pose, Date.now());
+        render();
+      }
     }
     // An ordinary rejection retries on the next observation, not in an IPC loop.
-    if (queued || requested !== revision) update();
+    if (queued || readyBursts.length || requested !== revision) update();
   }
 
-  function update(event?: SpeechEvent, idleSampleMs?: number | null) {
-    if (!snapshot || !pack?.dialogue || !visibleWindow() || clickThrough || snapshot.source !== 'live' || speechBlocked(snapshot)) {
+  type SpeechInput = Parameters<SpeechDirector['pick']>[0];
+
+  function advanceGrowth(input: SpeechInput): boolean {
+    while (growthQueue.length) {
+      const intent = growthQueue[0];
+      presentGrowthPose(intent);
+      if (!pack?.dialogue?.lines[intent.key]?.length || (prefs.mode === 'silent' && intent.key !== 'growth.egg')) {
+        growthQueue.shift();
+        continue;
+      }
+      selector.requestGrowth(intent.key, true);
+      const offer = selector.pick({ ...input, event: intent.key === 'growth.egg' ? { type: 'growth.egg' } : undefined });
+      const selected = offer?.key === intent.key;
+      // An ineligible line can be skipped; a paced or in-flight cue stays at the head.
+      const exhausted = !selected && !selector.hasGrowthRequest();
+      if (exhausted) growthQueue.shift();
+      selector.clearGrowthRequest();
+      if (offer) void show(offer, selected ? intent : undefined);
+      if (offer || !exhausted) return true;
+    }
+    return false;
+  }
+
+  function checkHunger(input: SpeechInput): boolean {
+    const { nowMs, snapshot: { state } } = input;
+    if (!summary || summary.satiety >= 30 || prefs.mode === 'silent' || inSpeechQuietHours(input.localTime) ||
+      nowMs - lastHungry < HUNGRY_INTERVAL ||
+      (state !== 'idle' && state !== 'sleeping' && state !== 'greet')) return false;
+    const intent: GrowthIntent = queuedGrowthCue('hungry');
+    if (!pack?.dialogue?.lines[intent.key]?.length) {
+      presentGrowthPose(intent);
+      if (intent.posed) lastHungry = nowMs;
+      return false;
+    }
+    selector.requestGrowth(intent.key);
+    const offer = selector.pick(input);
+    selector.clearGrowthRequest();
+    if (offer?.key === intent.key) {
+      lastHungry = nowMs;
+      presentGrowthPose(intent);
+      void show(offer, intent);
+    } else if (offer) void show(offer);
+    return true;
+  }
+
+  function update(event?: SpeechEvent, idleSampleMs?: number | null, hungryTick = false) {
+    const snap = snapshot;
+    if (!snap || !canPresentGrowth(snap, visibleWindow(), clickThrough)) {
+      director.clearGrowthReaction();
       if (active) invalidate();
       return;
     }
-    active = true;
+    if (pack?.dialogue) active = true;
     const nowMs = performance.now();
-    if (idleSampleMs === undefined) probe(nowMs);
+    if (active && idleSampleMs === undefined) probe(nowMs);
     if (event) queued = event;
     const blocked = showInFlight || !motionReady;
-    const offer = selector.pick({ snapshot, prefs, nowMs, localTime: new Date(), idleSampleMs, event: blocked ? undefined : queued });
-    if (blocked) {
-      // Observe the new context but don't reserve an offer while an old IPC owns the slot.
-      if (offer) selector.settle(offer.offerId, null);
-      return;
+    const input: SpeechInput = {
+      snapshot: snap, prefs, nowMs, localTime: new Date(), idleSampleMs,
+      event: blocked ? undefined : readyBursts.shift() ?? queued,
+    };
+    if (!blocked || !pack?.dialogue) {
+      if (input.event === queued || !pack?.dialogue) queued = undefined;
+      if (!input.event && (advanceGrowth(input) || (hungryTick && checkHunger(input)))) return;
     }
-    queued = undefined;
-    if (offer) void show(offer);
+    if (!pack?.dialogue) return;
+    const offer = selector.pick(input);
+    if (offer && blocked) selector.settle(offer.offerId, null);
+    else if (offer) void show(offer);
   }
 
   return {
     update,
     tick() {
       syncMotion();
+      update(undefined, undefined, true);
+    },
+    setGrowth: selector.setGrowth.bind(selector),
+    requestBurst() {
+      if (!pack?.dialogue) return;
+      readyBursts.push({ type: 'click.burst' });
       update();
+    },
+    discardGrowth() {
+      readyBursts.length = 0;
+      selector.clearGrowthRequest();
+      if (growthDisplay) invalidate();
     },
     revision: () => revision,
     setView() {
