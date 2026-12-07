@@ -1,6 +1,6 @@
 # Rose growth — Linux X11 validation
 
-Release acceptance: **pending owner**. Automated checks and a private-profile smoke do not replace the owner-run `.deb` session, art review, or release sign-off.
+Release acceptance: **pending owner**. Automated checks and a private-profile smoke do not replace the owner-run `.deb` session, art review, or release sign-off. The notebook meter-gradient defect is an open Task 6 release issue; do not sign off until that fix is validated on Linux X11.
 
 ## Acceptance checklist
 
@@ -17,6 +17,7 @@ Release acceptance: **pending owner**. Automated checks and a private-profile sm
 | `assert pss_closed - pss_baseline <= 5_000_000 bytes` | untested | Compare raw-byte means for G3 closed/cold vs. G1+G2 baseline. |
 | `assert pss_open - pss_closed <= 80_000_000 bytes` | untested | Compare G3 open vs. closed; also report open vs. baseline. |
 | `assert pss_after_30s - pss_closed <= 10_000_000 bytes` | untested | After each close, sample at 30 s and note whether notebook resource/process disappeared. |
+| Notebook meters render with no gradients | untested | After Task 6 fixes the meters, open Tổng quan in the installed build on X11 with each meter partly filled (use a disposable profile). Check that the tracks and fills of Tâm trạng, Độ thân and Độ no are flat and their labels and numeric values are still available. Installed-build verification: pending owner. |
 | macOS optional smoke | untested | Pending owner; Linux results do not cover macOS. |
 
 ## Build and automated checks
@@ -36,7 +37,7 @@ npm run tauri -w @u2ac/desktop -- build --bundles deb
 cargo build --locked -p u2ac-character-pack --bin u2ac-pack
 ```
 
-Full gate and locked checks passed: 434 Rust tests passed, 3 ignored by default; 265 Vitest tests passed, focused notice selection 2 passed. Format, Clippy (`-D warnings`), type check and production frontend build passed. The ignored tests require disposable Xvfb or real Claude Code/Codex integration; the default run does not exercise them. Host-local logs: `/tmp/u2ac-live-g3/gate.log` (full gate), `/tmp/u2ac-live-g3/locked.log` (locked checks and pack CLI build). Review-round gates: `/tmp/u2ac-live-g3/r1-gate.log`, `/tmp/u2ac-live-g3/r2-gate.log`, and `/tmp/u2ac-live-g3/r3-gate.log`.
+Full gate and locked checks passed: 434 Rust tests passed, 3 ignored by default; 265 Vitest tests passed, focused notice selection 2 passed. Format, Clippy (`-D warnings`), type check and production frontend build passed. The ignored tests require disposable Xvfb or real Claude Code/Codex integration; the default run does not exercise them. Host-local logs: `/tmp/u2ac-live-g3/gate.log` (full gate), `/tmp/u2ac-live-g3/locked.log` (locked checks and pack CLI build). Review-round gates: `/tmp/u2ac-live-g3/r1-gate.log`, `/tmp/u2ac-live-g3/r2-gate.log`, `/tmp/u2ac-live-g3/r3-gate.log`, and `/tmp/u2ac-live-g3/r4-gate.log`.
 
 Linux release package (`u2ac` `0.2.0` `amd64`, 5,266,732 bytes) built without sudo or system installation. A copy was retained in `/tmp/u2ac-live-g3/g3-release/`:
 
@@ -68,7 +69,7 @@ The installer reported `Đã cài: U2AC Rose Chibi 0.1.0`. For the baseline, use
 ## Private Linux smoke observations
 
 - **Observed (tray entry / window geometry):** the G3 tray exported a `Sổ tay` item. Selecting it on the private process's `com.canonical.dbusmenu` opened `Sổ tay Rose`; `xdotool getwindowgeometry` reported 760×560 and `xprop` reported a 37 px top frame, `WM_DELETE_WINDOW` and the private PID. The window took focus for a brief keyboard smoke; the prior X11 focus was restored immediately afterward. This did not prove end-to-end keyboard play, WCAG AA, or ghosting during pose changes. The avatar context-menu attempt did not produce an observable menu; the second native entry point still needs an owner check, not a confirmed defect.
-- **Observed (notebook display; route to Task 6):** `import -window "$book" /tmp/u2ac-live-g3/evidence/notebook.png` captured the solid Vietnamese overview with Rose art. Native GTK/WebKit meters rendered glossy gradients despite the no-gradient constraint, and satiety showed an unrounded decimal (`79.39128249999959 / 100`). These are notebook presentation findings, not a growth-rule error; no product fix was made in Task 11. The desktop session also reported an unavailable AT-SPI bus; assistive-technology validation remains untested.
+- **Observed (notebook display; route to Task 6):** `import -window "$book" /tmp/u2ac-live-g3/evidence/notebook.png` captured the solid Vietnamese overview with Rose art. Native GTK/WebKit meters rendered glossy gradients despite the no-gradient constraint, and satiety showed an unrounded decimal (`79.39128249999959 / 100`). The overview renders native `<meter>` elements in `apps/desktop/src/notebook.ts`, and `apps/desktop/src/notebook.css` only sets their width, leaving the track and fill to WebKit’s default theme. This is a notebook presentation defect, not a growth-rule error; Task 6 owns the fix. The raw fractional satiety text is a separate observation, not part of the no-gradient release check. The desktop session also reported an unavailable AT-SPI bus; assistive-technology validation remains untested.
 
 - **Observed (reopen / continued ingress):** a second tray request focused the same notebook XID (`102760491`). After a `WM_DELETE_WINDOW`, its XID disappeared and a synthetic `turn.started` sent only to the private socket advanced the next durable `prompts` counter from 0 to 1. No real agent prompts were used.
 - **Observed (process kill / restart):** after that save, a synthetic `turn.completed` reached `STATE completed source=live`; the private process received `SIGKILL` 0.637 s after the preceding write. Restart and a new durable write kept `prompts=1` and `successes=0` while `companion_ms` advanced. The newer, unflushed completion was lost within the allowed 10 s interval.
@@ -76,6 +77,10 @@ The installer reported `Đã cài: U2AC Rose Chibi 0.1.0`. For the baseline, use
 - **Observed (malformed private save):** replaced only the disposable `growth.json` with invalid JSON. The next launch showed the avatar and bound the private socket, quarantined the broken file as `growth.corrupt-<timestamp>.json`, and wrote a fresh `schema_version: 1` save with `prompts=0`. Both files were mode `0600`. The notebook recovery message and full owner checklist remain pending owner.
 
 The scripted smoke was run as `bash /tmp/u2ac-live-g3/persistence-smoke.sh` (private app PID/XID checks, synthetic ingress, `SIGKILL`, and tray Quit). See `/tmp/u2ac-live-g3/persistence.log`. Private instances were stopped when the runs ended.
+
+**Round 4 retest (2026-12-07):** ran `npm run tauri -w @u2ac/desktop -- build --no-bundle` with the same `CARGO_TARGET_DIR`, then `bash /tmp/u2ac-live-g3/r4-smoke.sh`. The script used fresh HOME/XDG directories under `/tmp/u2ac-live-g3/r4`, the same private socket `/tmp/u2ac-live-g3/ingress.sock`, and the repo Rose installer before launching the new release binary from the Cargo target. On `:0` (one monitor), the PID-checked tray opened the 760×560 notebook for one keyboard `Tab`, and the previous focus was restored before capture. Closing the notebook left the avatar running; the private tray Quit exited normally. No owner profile or installed package was used.
+
+**No-gradient check: observed fail (Task 6).** `/tmp/u2ac-live-g3/evidence/r4-notebook.png` reproduced the glossy tracks and fills on Tổng quan. As a spot check, `convert /tmp/u2ac-live-g3/evidence/r4-notebook.png -crop '1x8+200+267' +repage -format '%k' info:` found seven colors in the interior of the Tâm trạng fill, where a flat fill would give one. See `evidence/r4-smoke.log` and `evidence/r4-meter-pixel-check.log` under the same private root. This retest did not repeat the PSS trials or replace any owner checklist verdict.
 
 ## Tree PSS
 
