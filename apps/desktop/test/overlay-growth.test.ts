@@ -67,8 +67,16 @@ async function overlay(options: { initial?: Partial<GrowthSummary>; mode?: strin
   vi.stubGlobal('Image', ImageStub);
   vi.stubGlobal('innerWidth', 320);
   vi.stubGlobal('innerHeight', 320);
+  let bodyFocused = false;
   vi.stubGlobal('document', {
     hidden: false,
+    hasFocus: () => false,
+    body: {
+      focus() { bodyFocused = true; },
+      blur() { bodyFocused = false; },
+      matches: (selector: string) => selector === ':focus' && bodyFocused,
+      removeAttribute() {},
+    },
     querySelectorAll: () => images,
     querySelector: (id: string) => id === '#fx' ? particles : { hidden: true, dataset: {}, setAttribute() {} },
     addEventListener(name: string, handler: typeof handlers[string]) { handlers[name] = handler; },
@@ -107,6 +115,7 @@ async function overlay(options: { initial?: Partial<GrowthSummary>; mode?: strin
     if (name === 'u2ac://growth') handlers[name]?.({ detail: payload });
     else events[name]?.({ payload });
   };
+  emit('u2ac://keyboard-focus');
   const calls = (name: string) => vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === name);
   return {
     ack, bond, context, handlers, pick, poses, particles, images, calls, emit,

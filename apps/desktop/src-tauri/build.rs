@@ -11,6 +11,8 @@ fn main() {
             "report_click",
             "show_pose_menu",
             "dock_on_drop",
+            "nudge_window",
+            "release_focus",
             "show_bubble",
             "hide_bubble",
             "get_user_idle_ms",

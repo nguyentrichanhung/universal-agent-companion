@@ -13,6 +13,8 @@
     "allow-report-click",
     "allow-show-pose-menu",
     "allow-dock-on-drop",
+    "allow-nudge-window",
+    "allow-release-focus",
     "allow-show-bubble",
     "allow-hide-bubble",
     "allow-get-user-idle-ms",
