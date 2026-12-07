@@ -323,9 +323,10 @@ fn size_fits_work_area(width: u32, height: u32, work_width: u32, work_height: u3
     width <= work_width && height <= work_height
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ResizeOutcome {
     Unchanged,
+    RestoreFailed,
     Resized,
     Positioned,
 }
@@ -348,15 +349,42 @@ fn resize_safely<E>(
     prepare: impl FnOnce() -> Result<(), E>,
     resize: impl FnOnce() -> Result<(), E>,
     finish: impl FnOnce() -> Result<(), E>,
+    restore: impl FnOnce() -> Result<(), E>,
 ) -> ResizeOutcome {
-    if prepare().is_err() || resize().is_err() {
+    if prepare().is_err() {
         return ResizeOutcome::Unchanged;
+    }
+    if resize().is_err() {
+        return if restore().is_ok() {
+            ResizeOutcome::Unchanged
+        } else {
+            ResizeOutcome::RestoreFailed
+        };
     }
     if finish().is_ok() {
         ResizeOutcome::Positioned
     } else {
         ResizeOutcome::Resized
     }
+}
+
+fn update_resize_prefs(
+    prefs: &mut Prefs,
+    scale: f64,
+    outcome: ResizeOutcome,
+    moved: bool,
+    missed_target: bool,
+) -> bool {
+    let old = prefs.clone();
+    if matches!(outcome, ResizeOutcome::Resized | ResizeOutcome::Positioned) {
+        prefs.scale = scale;
+    }
+    if (outcome == ResizeOutcome::RestoreFailed && moved)
+        || (outcome == ResizeOutcome::Resized && missed_target)
+    {
+        prefs.docked = None;
+    }
+    *prefs != old
 }
 
 fn apply_scale(app: &AppHandle, scale: f64) {
@@ -402,21 +430,29 @@ fn apply_scale(app: &AppHandle, scale: f64) {
             || window.set_position(PhysicalPosition::new(safe.0, safe.1)),
             || window.set_size(logical),
             || window.set_position(PhysicalPosition::new(target.0, target.1)),
+            || window.set_position(old_pos),
         );
         if outcome != ResizeOutcome::Positioned {
             eprintln!("Không đổi được vị trí hoặc kích cỡ cửa sổ");
         }
-        if outcome == ResizeOutcome::Unchanged {
-            sync_notices(app);
-            return Ok(());
-        }
         let updated = {
             let mut settings = shell.settings.lock().unwrap();
-            settings.prefs.scale = scale;
-            settings.changed();
-            settings.prefs.clone()
+            if update_resize_prefs(
+                &mut settings.prefs,
+                scale,
+                outcome,
+                safe != (old.x, old.y),
+                safe != target,
+            ) {
+                settings.changed();
+                Some(settings.prefs.clone())
+            } else {
+                None
+            }
         };
-        let _ = app.emit(PREFS_EVENT, updated);
+        if let Some(updated) = updated {
+            let _ = app.emit(PREFS_EVENT, updated);
+        }
         sync_notices(app);
         Ok(())
     })();
@@ -1250,6 +1286,7 @@ mod tests {
                 calls.borrow_mut().push("finish");
                 Err(())
             },
+            || panic!("must not restore"),
         );
         assert_eq!(outcome, ResizeOutcome::Resized);
         assert_eq!(*calls.borrow(), ["prepare", "resize", "finish"]);
@@ -1259,8 +1296,70 @@ mod tests {
             || Err::<(), ()>(()),
             || panic!("must not resize"),
             || panic!("must not finish"),
+            || panic!("must not restore"),
         );
         assert_eq!(outcome, ResizeOutcome::Unchanged);
+    }
+
+    #[test]
+    fn docked_resize_failure_restores_position_or_clears_dock() {
+        use super::{Rect, ResizeOutcome};
+        use std::cell::Cell;
+        use u2ac_desktop::{body::DockSide, prefs::Prefs};
+        let old = Rect {
+            x: 840,
+            y: 100,
+            w: 160,
+            h: 160,
+        };
+        let work = Rect {
+            x: 0,
+            y: 0,
+            w: 1000,
+            h: 800,
+        };
+        let target = super::resized_position(old, 320, 320, work, Some(DockSide::Right));
+        let safe = super::safe_resize_position(old, target, work);
+        for restore_ok in [true, false] {
+            let x = Cell::new(old.x);
+            let result = super::resize_safely(
+                || {
+                    x.set(safe.0);
+                    Ok::<_, ()>(())
+                },
+                || Err(()),
+                || panic!("must not finish"),
+                || {
+                    if restore_ok {
+                        x.set(old.x);
+                        Ok(())
+                    } else {
+                        Err(())
+                    }
+                },
+            );
+            let mut prefs = Prefs {
+                docked: Some(DockSide::Right),
+                ..Prefs::default()
+            };
+            super::update_resize_prefs(
+                &mut prefs,
+                1.5,
+                result,
+                safe != (old.x, old.y),
+                safe != target,
+            );
+            assert_eq!(prefs.scale, 1.0);
+            if restore_ok {
+                assert_eq!(result, ResizeOutcome::Unchanged);
+                assert_eq!(x.get(), 840);
+                assert_eq!(prefs.docked, Some(DockSide::Right));
+            } else {
+                assert_eq!(result, ResizeOutcome::RestoreFailed);
+                assert_eq!(x.get(), 680);
+                assert_eq!(prefs.docked, None);
+            }
+        }
     }
 
     #[test]
