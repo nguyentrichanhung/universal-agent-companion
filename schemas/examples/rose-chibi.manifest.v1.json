@@ -671,15 +671,15 @@
     "dock": {
       "left": {
         "pose": "settings-peek",
-        "inset": 0.2578125
+        "inset": 0.275390625
       },
       "right": {
         "pose": "workbench-peek",
-        "inset": 0.275390625
+        "inset": 0.29296875
       },
       "bottom": {
         "pose": "home-peek",
-        "inset": 0.078125
+        "inset": 0.103515625
       }
     }
   }

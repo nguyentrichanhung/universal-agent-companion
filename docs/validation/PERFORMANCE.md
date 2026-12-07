@@ -78,3 +78,15 @@ Baseline vẽ Rose bình thường (`perf-main-start.png`); bản Nhóm 1 chỉ 
 | Nhóm 1 (`ae73655`) | 3 | 112,10 (112,10–112,11) | 0,43 [0,33–0,53] |
 
 Trung bình ba lượt: `main` 122,70 MB và 2,47%; Nhóm 1 112,33 MB và 0,49%. Chênh lệch PSS quan sát −10,37 MB không phải kết quả đạt trần, và CPU thấp hơn không chứng minh không có hồi quy. Cây ở cả sáu lượt có tiến trình WebKitWebProcess, không có tiến trình con thoát giữa các mẫu CPU. Dữ liệu gốc: `/tmp/u2ac-live-g1/perf-{main,g1}-*` (ngoài Git).
+
+### Vòng sửa 1: đo lại khi bản Nhóm 1 đã vẽ Rose
+
+Đã đo lại ba lượt 60 s với bản có sửa hiển thị, cùng cỡ Vừa và cấu hình riêng (`perf-r1c-*.{cpu,pss,maps}`). WebKitWebProcess có trong cây; các lần quét trước ba lượt chỉ thấy thư viện WebKitGTK/JSC trong cây thử. Không dừng tiến trình của chủ dự án để tạo điều kiện này. Tuy nhiên log app ghi ba `DRAG result=ok` ngoài kịch bản trong khoảng đo, nên không coi đây là tải idle. Không so các mẫu này với `main` ở bảng trước, vì baseline có WebKit dùng chung và không được đo cùng điều kiện.
+
+| Lượt | PSS, MB thập phân: trung bình (min–max) | CPU, % một lõi: trung bình [khoảng] |
+|---|---:|---:|
+| 1 | 145,62 (142,99–150,07) | 6,25 [6,15–6,34] |
+| 2 | 148,96 (147,19–153,73) | 0,58 [0,48–0,68] |
+| 3 | 149,47 (148,87–150,47) | 2,35 [2,25–2,45] |
+
+Không xác nhận trần +15 MB hoặc CPU idle không tăng. Cần phiên X11 dành riêng để lấy lại cả hai tập mẫu sạch sau cùng.
