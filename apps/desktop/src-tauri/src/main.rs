@@ -1,3 +1,5 @@
+mod keyboard;
+
 use serde::Serialize;
 use std::{
     collections::HashMap,
@@ -52,6 +54,7 @@ struct Shell {
     settings: Mutex<Settings>,
     motion: CheckMenuItem<tauri::Wry>,
     sizes: Vec<CheckMenuItem<tauri::Wry>>,
+    keyboard: keyboard::KeyboardTray,
     clicks: AtomicU64,
 }
 
@@ -252,6 +255,7 @@ fn set_avatar_visibility(app: &AppHandle, window: &WebviewWindow, visible: bool)
     let result = if visible {
         window.show()
     } else {
+        let _ = keyboard::release(window);
         window.hide()
     };
     if result.is_ok() {
@@ -1154,6 +1158,8 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
         prefs.reduced_motion,
         None::<&str>,
     )?;
+    let keyboard_on = prefs.keyboard_mode;
+    let keyboard = keyboard::KeyboardTray::new(app.handle(), keyboard_on)?;
     let size_menu = Submenu::new(app, "Kích cỡ", true)?;
     let sizes = SIZES
         .iter()
@@ -1197,6 +1203,8 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
             &visibility,
             &preview,
             &motion,
+            &keyboard.mode,
+            &keyboard.focus,
             &size_menu,
             &character_tray.menu,
             &status,
@@ -1213,8 +1221,12 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
         settings: Mutex::new(settings),
         motion,
         sizes,
+        keyboard,
         clicks: AtomicU64::new(0),
     });
+    app.state::<Shell>()
+        .keyboard
+        .apply(app.handle(), keyboard_on);
     let icon = app
         .default_window_icon()
         .ok_or_else(|| io::Error::other("Không có biểu tượng khay"))?;
@@ -1224,6 +1236,8 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
         .show_menu_on_left_click(true)
         .on_menu_event(|app, event| match event.id().as_ref() {
             "click" => set_click_through(app, None),
+            keyboard::MODE_ITEM => keyboard::toggle(app),
+            keyboard::FOCUS_ITEM => keyboard::focus_avatar(app),
             "visibility" => {
                 if let Some(window) = app.get_webview_window("main") {
                     if let Ok(visible) = window.is_visible() {
@@ -1264,9 +1278,6 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
         })
         .build(app)?;
 
-    // `focus: false` only prevents initial focus; the X11 overlay needs no keyboard focus.
-    #[cfg(target_os = "linux")]
-    main.set_focusable(false)?;
     // Map only after GTK has applied the frameless window configuration.
     main.show()?;
     let (status_tx, statuses) = mpsc::channel();
@@ -1342,6 +1353,7 @@ fn main() -> tauri::Result<()> {
     }
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
             get_snapshot,
             get_notices,
@@ -1353,6 +1365,8 @@ fn main() -> tauri::Result<()> {
             start_drag,
             drag_button_held,
             dock_on_drop,
+            keyboard::nudge_window,
+            keyboard::release_focus,
             report_click,
             show_pose_menu
         ])
@@ -1362,6 +1376,7 @@ fn main() -> tauri::Result<()> {
         .on_window_event(|window, event| {
             if window.label() == "main" {
                 match event {
+                    WindowEvent::Focused(focused) => keyboard::on_focus(window, *focused),
                     WindowEvent::Moved(position) => {
                         if let Some(shell) = window.try_state::<Shell>() {
                             let mut settings = shell.settings.lock().unwrap();
