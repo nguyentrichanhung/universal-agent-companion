@@ -21,7 +21,7 @@ wire checks and playback checks have separate results below.
 | Weather disabled, app and descendant network trace | Pass (private debug run); **pending owner** (installed release) | Full 600 s trace with WebKit descendants; zero traced Internet-family sockets/addresses. |
 | Ubuntu package dependency metadata | Pass (built artifact); **pending owner** (system install) | `dpkg-deb -f` verified the dependency in the rebuilt `.deb`; no system installation performed. |
 | Local mono MP3 + missing codec | Pass (standalone WebKitGTK); **pending owner** (fresh VM package-only baseline) | Synthetic 1 s/440 Hz MP3, 24 kHz mono 48 kb/s. Real WebKitGTK playback reached `ended`, zero player errors with a private null sink. With the MP3 decoders excluded from the test process's registry, two start requests produced one failure callback from the actual `createVoicePlayer`. The first standalone harness attempt failed with `NotAllowedError`; setting the WebKit website autoplay policy to Allow, as Wry does, fixed the probe. This is not a clean VM, not the Tauri asset protocol, and not proof of installed playback. |
-| Candidate `.deb` local MP3 (`asset://`) | Pass (extracted release); fresh install **pending owner** | Original fixture sent nonzero PCM through the bundled GStreamer asset source after the URL fix. See fix-round results below. |
+| Candidate `.deb` local MP3 (`asset://`) | **Mixed / provisional** (extracted release); fresh install **pending owner** | Query-free asset URLs fixed the filename error. The original fixture produced PCM on retry but several post-fix runs opened the asset and captured silence. See the repeat-run conditions below. |
 | macOS WKWebView local MP3 | **pending owner** | Not run; check with the same fixture, no added macOS dependency. |
 | Approved Rose voice on a freshly installed `.deb` | **pending owner** | The extracted release delivered PCM for five approved lines across both addresses; a fresh VM install and human listening/UI gate are still required. |
 
@@ -296,15 +296,20 @@ Rebuilt and extracted `U2AC_0.2.0_amd64.deb`; `dpkg-deb -f` still lists
 private profiles under Xvfb with consent and daytime set. For each
 synthetic `UserPromptSubmit`, checked the `GST_DEBUG` player log for one
 query-free `asset://` media load, and captured the private PulseAudio null
-sink monitor as 24 kHz mono signed 16-bit PCM. The original fixture went
-from peak **0** before the fix (152,244 samples and `Resource not found`)
-to peak **2,343** after the fix (229,274 samples and no file-open error).
-Some query-free fixture attempts opened the file but still captured
-silence, including a tag-free variant. The successful retry retained the
-original MP3 and used detailed GStreamer tracing; the cause of the
-intermittent silence was not established on this shared host. In a
-separate process-only decoder-rank probe, `mpg123audiodec` also played
-the same fixture (peak 2,342); this is not a package-only VM test.
+sink monitor as 24 kHz mono signed 16-bit PCM. The recorded repeats were:
+
+| Condition | Asset outcome | Private PCM capture |
+|---|---|---|
+| Original 440 Hz fixture, pre-fix URL with query | `Resource not found` | 152,244 samples, peak **0** |
+| Query-free post-fix attempts, including a tag-free variant | File opened | Silence (peak **0**); per-attempt sample counts not recorded here |
+| Query-free retry, original MP3, detailed GStreamer tracing | File opened, no file-open error | 229,274 samples, peak **2,343** |
+| Separate query-free process with decoder rank selecting `mpg123audiodec` | Same fixture played | Peak **2,342** |
+
+These are mixed results on the shared host. Neither the traced retry nor
+changing decoder rank explains the intermittent silence. No new playback
+was performed in the final review fix wave. Treat the extracted release as
+provisional; keep the fresh-VM package-only baseline and human listening
+checks pending.
 
 The rebuilt `u2ac-pack` also installed the full Rose Chibi `0.1.0` pack
 into a private data directory. The release app selected it from prefs and

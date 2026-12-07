@@ -107,6 +107,54 @@ script dùng bộ cài gói đi kèm. Ảnh Rose không nằm trong bản phát 
   Trên Linux, bản 0.1.0 chưa có `.deb`; gỡ gói hiện tại và dùng lại bộ đã
   build ở chế độ release của bản 0.1.0.
 
+### Riêng khi quay từ Nhóm 4 về Nhóm 3
+
+**Không mở Nhóm 3 trên hồ sơ của Nhóm 4 trước khi làm các bước dưới đây.**
+Dùng `data` là thư mục dữ liệu U2AC (không phải thư mục cấu hình): trên
+Ubuntu là `${XDG_DATA_HOME:-$HOME/.local/share}/io.u2ac.companion`, trên
+macOS là `$HOME/Library/Application Support/io.u2ac.companion`. Thoát U2AC
+trước khi sửa hồ sơ. Từ checkout Nhóm 4, với Python 3 và biến `data` đã đặt:
+
+```sh
+umask 077
+backup=$(mktemp -d "$data/rose-g4-backup.XXXXXX")
+# Nếu chưa có growth.json (chưa dùng sổ tay), bỏ qua bước chuyển đổi này.
+save="$data/growth/growth.json"
+if [ -f "$save" ]; then
+  cp -p "$save" "$backup/growth.json" &&
+    python3 tools/rollback-rose-g4.py "$backup/growth.json" "$save.g3" &&
+    mv -f "$save.g3" "$save"
+fi
+```
+
+Nếu bước nào báo lỗi, dừng lại và giữ bản sao. Nếu đã lỡ mở Nhóm 3 và bị
+reset, tìm bản gốc `growth.corrupt-*.json` trong thư mục `growth`; sao lưu
+cả bản gốc đó lẫn tệp hiện hành rồi dùng **bản gốc** làm đầu vào cho bước
+chuyển đổi trên. Tệp tương thích giữ tiến trình, nhật ký và thành tích;
+chỉ bỏ bộ đếm từ khóa mà Nhóm 3 không hiểu (kể cả tệp cũ có bộ đếm `0`).
+Bản gốc giữ nguyên trong `backup`. Khi dùng lại Nhóm 4, có thể chép lại
+bản gốc lúc app đã thoát để lấy lại bộ đếm, nhưng việc này thay thế toàn bộ
+bản lưu, kể cả tiến trình kiếm thêm trong Nhóm 3. Hãy sao lưu bản lưu Nhóm 3
+trước nếu chọn cách này.
+
+Với mã xuất `U2AC1`, lưu mã Nhóm 4 vào `original.txt`, giữ nguyên tệp đó,
+và chạy `python3 tools/rollback-rose-g4.py --portable original.txt g3.txt`.
+Dán mã trong `g3.txt` vào Nhóm 3. Công cụ tạo mã kiểm tra mới và không ghi
+đè tệp có sẵn.
+
+**Gói nhân vật:** Nhóm 4 ghi đè `rose-chibi` cùng ID/phiên bản nhưng thoại
+có trường mới mà Nhóm 3 không đọc được. Trước khi nâng cấp, sao chép thư
+mục `"$data/characters/rose-chibi"` ra ngoài `characters` để có bản Nhóm 3.
+Khi quay về, nếu gói Nhóm 4 đang cài, chuyển nó ra khỏi kho bằng
+`mv "$data/characters/rose-chibi" "$backup/rose-chibi"`. Dùng
+`u2ac-pack install '/đường/dẫn/bản-sao-Rose-Nhóm-3' "$data/characters"` với
+`u2ac-pack` của **Nhóm 3**. Nếu không có bản sao, chạy
+`sh tools/install-rose-chibi.sh '/đường/dẫn/ảnh/Rose'` từ checkout Nhóm 3
+với `u2ac-pack` tương ứng trong `PATH`. Chạy `u2ac-pack validate
+"$data/characters/rose-chibi"` bằng CLI cũ trước khi mở Nhóm 3. Để quay lại
+Nhóm 4, cài lại gói từ bản sao Nhóm 4 bằng CLI Nhóm 4. Các bước về hook ở
+trên vẫn cần thực hiện riêng.
+
 [Phạm vi opt-in và quyền giọng Rose](adr/ADR-008-optional-extended-features.md)
 · [Kiểm định phát hành](validation/ROSE_EXTENDED.md).
 

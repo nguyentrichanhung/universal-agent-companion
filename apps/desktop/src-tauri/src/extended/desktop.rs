@@ -2,10 +2,7 @@ use crate::{notebook, require_label, Shell, PREFS_EVENT};
 use std::{
     future::{poll_fn, Future},
     pin::pin,
-    sync::{
-        atomic::{AtomicU64, Ordering},
-        mpsc, Mutex,
-    },
+    sync::{atomic::Ordering, mpsc, Mutex},
     task::Poll,
 };
 use tauri::{
@@ -42,7 +39,6 @@ pub struct Extended {
     rows: Vec<CheckMenuItem<Wry>>,
     consent: Mutex<Consent>,
     hooks: Mutex<HookPublisher>,
-    pub hook_epoch: AtomicU64,
     weather: Mutex<WeatherState>,
     client: Option<WeatherClient>,
 }
@@ -74,7 +70,6 @@ impl Extended {
             rows,
             consent: Mutex::default(),
             hooks: Mutex::default(),
-            hook_epoch: AtomicU64::new(0),
             weather: Mutex::new(weather),
             client: WeatherClient::new(env!("CARGO_PKG_VERSION")).ok(),
         })
@@ -101,14 +96,34 @@ pub fn mask_snapshot(snapshot: &mut UiSnapshot, flags: HookFeatures) {
         }
         if !flags.shell_kinds {
             context.tool_kind = None;
+            context.tool_run_id = None;
         }
+    }
+    normalize_context(snapshot);
+}
+
+pub fn snapshot_readback(mut snapshot: UiSnapshot) -> UiSnapshot {
+    if let Some(context) = &mut snapshot.context {
+        context.keyword_cue = None;
+    }
+    normalize_context(&mut snapshot);
+    snapshot
+}
+
+fn normalize_context(snapshot: &mut UiSnapshot) {
+    if snapshot.context.as_ref().is_some_and(|context| {
+        context.topic.is_none()
+            && context.keyword_cue.is_none()
+            && context.tool_kind.is_none()
+            && context.tool_category.is_none()
+    }) {
+        snapshot.context = None;
     }
 }
 
 fn apply_hook_mask(shell: &Shell, growth: &mut GrowthService, flags: HookFeatures) {
     let mut presentation = shell.presentation.lock().unwrap();
     if presentation.0.hook_features() != flags {
-        shell.extended.hook_epoch.fetch_add(1, Ordering::Relaxed);
         presentation.0.set_hook_features(flags);
         mask_snapshot(&mut presentation.1, flags);
     }
@@ -780,4 +795,114 @@ mod tests {
         app.run_return(|_, _| {});
         check.join().unwrap();
     }
+}
+
+#[cfg(test)]
+#[test]
+fn queued_hook_snapshots_survive_unrelated_revocations_and_stay_schema_valid() {
+    use u2ac_companion_core::growth::AchievementId::Thanks;
+    use u2ac_desktop::runtime::{HookStamp, Runtime};
+    use u2ac_event_protocol::event::{Keyword, ToolKind, Topic};
+
+    let validate = jsonschema::validator_for(
+        &serde_json::from_str(include_str!(
+            "../../../../../schemas/ui-snapshot.v1.schema.json"
+        ))
+        .unwrap(),
+    )
+    .unwrap();
+    let mut runtime = Runtime::new(0);
+    let now = u2ac_desktop::growth::service::local_time();
+    let mut growth = GrowthService::open(None, now, 0);
+    let both = HookFeatures {
+        prompt_topics: true,
+        shell_kinds: true,
+    };
+    runtime.set_hook_features(both);
+    growth.set_prompt_topics(true);
+    let script = u2ac_companion_core::demo_script();
+    let mut prompt = script[1].1.clone();
+    prompt.schema_version = "1.2".into();
+    prompt.payload.topic = Some(Topic::Code);
+    prompt.payload.keywords = vec![Keyword::Thanks];
+    let mut tool = script
+        .iter()
+        .find(|(_, event)| event.event == u2ac_event_protocol::event::EventKind::ToolStarted)
+        .unwrap()
+        .1
+        .clone();
+    tool.schema_version = "1.2".into();
+    tool.payload.tool_kind = Some(ToolKind::Review);
+    tool.payload.tool_category = Some(u2ac_event_protocol::event::ToolCategory::Shell);
+    let queue = |runtime: &mut Runtime, on_event: &mut dyn FnMut(&_, u64)| {
+        runtime.set_hook_features(both);
+        runtime.on_event(prompt.clone());
+        runtime.on_event(tool.clone());
+        runtime.tick_with_accepted(0, on_event).unwrap()
+    };
+    let queued = queue(&mut runtime, &mut |event, _| growth.on_accepted(event, now));
+    let mut update = growth.take_update().unwrap();
+    let stamp = runtime.hook_stamp();
+    let deliver = |runtime: &Runtime, stamp: HookStamp, snapshot: &UiSnapshot| {
+        let mut snapshot = snapshot.clone();
+        mask_snapshot(&mut snapshot, runtime.queued_hook_features(stamp));
+        let json = serde_json::to_value(snapshot).unwrap();
+        assert!(validate.is_valid(&json), "{json}");
+        json
+    };
+    let outbound = |runtime: &Runtime| deliver(runtime, stamp, &queued);
+    assert_eq!(outbound(&runtime)["context"]["tool_kind"], "review");
+    assert_eq!(
+        outbound(&runtime)["context"]["keyword_cue"]["ids"][0],
+        "thanks"
+    );
+    assert!(update.newly_unlocked.contains(&Thanks));
+    runtime.set_hook_features(HookFeatures {
+        shell_kinds: false,
+        ..both
+    });
+    let shell_off = outbound(&runtime);
+    assert!(shell_off["context"].get("tool_run_id").is_none());
+    assert_eq!(shell_off["context"]["keyword_cue"]["ids"][0], "thanks");
+    growth.filter_outdated_update(
+        &mut update,
+        !runtime.queued_hook_features(stamp).prompt_topics,
+    );
+    assert!(update.newly_unlocked.contains(&Thanks));
+    runtime.set_hook_features(both);
+    assert!(outbound(&runtime)["context"].get("tool_kind").is_none());
+
+    // Check the other ordering against a separately queued snapshot from the same events.
+    let mut prompt_runtime = Runtime::new(0);
+    let queued_prompt = queue(&mut prompt_runtime, &mut |_, _| {});
+    let prompt_stamp = prompt_runtime.hook_stamp();
+    let prompt_output = |runtime: &Runtime| deliver(runtime, prompt_stamp, &queued_prompt);
+    prompt_runtime.set_hook_features(HookFeatures {
+        prompt_topics: false,
+        ..both
+    });
+    let prompt_off = prompt_output(&prompt_runtime);
+    assert_eq!(prompt_off["context"]["tool_kind"], "review");
+    assert!(prompt_off["context"].get("tool_run_id").is_some());
+    assert!(prompt_off["context"].get("topic").is_none());
+    assert!(prompt_off["context"].get("keyword_cue").is_none());
+    prompt_runtime.set_hook_features(both);
+    assert_eq!(prompt_output(&prompt_runtime), prompt_off);
+    growth.filter_outdated_update(
+        &mut update,
+        !prompt_runtime
+            .queued_hook_features(prompt_stamp)
+            .prompt_topics,
+    );
+    assert!(!update.newly_unlocked.contains(&Thanks));
+
+    let mut keyword_only = queued;
+    let context = keyword_only.context.as_mut().unwrap();
+    context.tool_kind = None;
+    context.tool_category = None;
+    context.tool_run_id = None;
+    context.topic = None;
+    let readback = serde_json::to_value(snapshot_readback(keyword_only)).unwrap();
+    assert!(readback.get("context").is_none());
+    assert!(validate.is_valid(&readback), "{readback}");
 }

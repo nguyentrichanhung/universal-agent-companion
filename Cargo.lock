@@ -4334,6 +4334,7 @@ dependencies = [
  "base64 0.22.1",
  "chrono",
  "gtk",
+ "jsonschema",
  "libc",
  "reqwest 0.12.28",
  "serde",

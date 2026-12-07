@@ -88,11 +88,11 @@ it('tries kind dialogue for each new run but not when a spent run returns', () =
   const input = (id: number, activity_seq: number): UiSnapshot => ({ ...terminal, activity_seq, context: {
     ...terminal.context, tool_run_id: toolRunId(id),
   } });
-  expect(pick(0, input(1, 1))).toBeNull();
-  expect(pick(15_000, input(1, 1))?.key).toBe('work.kind.review');
+  expect(pick(0, input(1, 1))?.key).toBe('work.kind.review');
+  expect(pick(15_000, input(1, 2))?.key).toBe('work.tool.shell');
   expect(pick(30_000, input(1, 2))?.key).toBe('work.tool.shell');
-  expect(pick(40_000, input(2, 3))).toBeNull();
-  expect(pick(45_000, input(2, 4))?.key).toBe('work.kind.review');
+  expect(pick(31_000, input(2, 3))).toBeNull();
+  expect(pick(36_000, input(2, 4))?.key).toBe('work.kind.review');
   expect(pick(60_000, input(2, 5))?.key).toBe('work.tool.shell');
   // B completes, exposing the same still-active A run.
   expect(pick(75_000, input(1, 6))?.key).toBe('work.tool.shell');
@@ -126,14 +126,14 @@ it('kind_lasts_for_tool_and_keeps_priority', () => {
     const { pick } = speech({ 'work.tool.shell': [{ text: 'shell' }],
       ...(hasKind && { 'work.kind.review': [{ text: 'review' }] }) });
     const withContextCategory = { ...terminal, tool_category: undefined };
-    expect(pick(0, withContextCategory)).toBeNull();
+    expect(pick(0, withContextCategory)?.key).toBe(hasKind ? 'work.kind.review' : 'work.tool.shell');
     expect(pick(14_999, withContextCategory)).toBeNull();
-    expect(pick(15_000, withContextCategory)?.key).toBe(hasKind ? 'work.kind.review' : 'work.tool.shell');
+    expect(pick(15_000, withContextCategory)?.key).toBe('work.tool.shell');
     expect(pick(15_001, withContextCategory)).toBeNull();
     expect(pick(30_000, withContextCategory)?.key).toBe('work.tool.shell');
     expect(pick(31_000, snap({ state: 'processing' }))).toBeNull();
     expect(pick(32_000, withContextCategory)).toBeNull();
-    expect(pick(45_000, withContextCategory)?.key).toBe(hasKind ? 'work.kind.review' : 'work.tool.shell');
+    expect(pick(36_000, withContextCategory)?.key).toBe(hasKind ? 'work.kind.review' : 'work.tool.shell');
   }
 });
 
@@ -235,13 +235,13 @@ it('fx_density_and_audio_selection', () => {
     expect(director.extended('keyword.thanks', snap(), 6000)).toMatchObject({ text: 'Cảm ơn!', durationMs: 3000 });
   }
   const ordinary = speech({ 'work.tool.shell': [{ text: 'Chạy thử, {goi}!', audio }] }, { mode: 'chatty', address: 'chị' });
-  ordinary.pick(0, terminal);
-  expect(ordinary.pick(15_000, terminal)).toMatchObject({ text: 'Chạy thử, chị!', audioUrl: audio['chị'] });
+  const unclassified = { ...terminal, context: undefined };
+  ordinary.pick(0, unclassified);
+  expect(ordinary.pick(15_000, unclassified)).toMatchObject({ text: 'Chạy thử, chị!', audioUrl: audio['chị'] });
   const lines = { 'weather.rain': [{ text: 'Mưa' }], 'work.kind.review': [{ text: 'Review' }] };
   const quiet = speech(lines, { mode: 'quiet', address: null });
-  expect(quiet.pick(0, terminal)).toBeNull();
-  expect(quiet.pick(89999, terminal)).toBeNull();
-  expect(quiet.pick(90000, terminal)?.key).toBe('work.kind.review');
+  expect(quiet.pick(0, terminal)?.key).toBe('work.kind.review');
+  expect(quiet.pick(90_000, terminal)).toBeNull();
   const silent = speech(lines, { mode: 'silent', address: null });
   silent.pick(0, snap());
   expect(silent.director.extended('weather.rain', snap(), 0)).toBeNull();
@@ -262,4 +262,18 @@ it('validates optional typed snapshot context with Ajv', () => {
   expect(validate({ ...snap(), context: { topic: 'unknown' } })).toBe(false);
   expect(validate({ ...snap(), context: { tool_kind: 'review', tool_run_id: 'raw-tool-id' } })).toBe(false);
   expect(validate({ ...snap(), context: { tool_run_id: toolRunId(1) } })).toBe(false);
+});
+
+it.each([true, false])('offers a kind or generic line before a short tool ends (kind exists: %s)', (hasKind) => {
+  const { pick } = speech({
+    'work.start': [{ text: 'start' }],
+    'work.tool.shell': [{ text: 'shell' }],
+    ...(hasKind && { 'work.kind.review': [{ text: 'review' }] }),
+  }, { mode: 'quiet', address: null });
+  const input = { ...terminal, context: { ...terminal.context, tool_run_id: toolRunId(1) } };
+  expect(pick(0, snap())).toBeNull();
+  expect(pick(10, input)?.key).toBe(hasKind ? 'work.kind.review' : 'work.tool.shell');
+  expect(pick(250, snap({ state: 'completed' }))).toBeNull();
+  expect(pick(300, input)).toBeNull();
+  expect(pick(6009, input)).toBeNull();
 });

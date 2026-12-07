@@ -62,3 +62,22 @@ pub(super) fn serialize(data: &GrowthData) -> Result<Vec<u8>, &'static str> {
 fn checksum(json: &[u8]) -> u64 {
     u64::from_be_bytes(Sha256::digest(json)[..8].try_into().unwrap())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn zero_keyword_saves_and_exports_keep_the_g3_shape() {
+        let mut data = GrowthData::new(crate::growth::service::local_time(), &mut || 0.5);
+        data.prompts = 7;
+        let json = serialize(&data).unwrap();
+        assert!(serde_json::from_slice::<serde_json::Value>(&json)
+            .unwrap()
+            .get("keyword_count")
+            .is_none());
+        assert_eq!(decode(&encode(&data).unwrap()).unwrap(), data);
+        data.keyword_count = 11;
+        assert_eq!(decode(&encode(&data).unwrap()).unwrap(), data);
+    }
+}

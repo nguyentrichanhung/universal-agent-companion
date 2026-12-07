@@ -10,6 +10,8 @@ import sys
 import tempfile
 import unicodedata
 
+from rose_pack_staging import stage_clips
+
 ROOT = Path(__file__).resolve().parent.parent
 WEBP = base64.b64decode('UklGRhoAAABXRUJQVlA4TA0AAAAvAUAAEAcQERGIiP4HAA==')
 
@@ -94,6 +96,7 @@ def main():
                 target = pack / path
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_bytes(WEBP if path.suffix.lower() == '.webp' else png)
+            stage_clips(dialogue, args.dialogue.absolute().parent, pack)
             result = subprocess.run([args.pack_cli, 'validate', str(pack)], capture_output=True, text=True)
             if result.returncode:
                 print(result.stderr, file=sys.stderr, end='')

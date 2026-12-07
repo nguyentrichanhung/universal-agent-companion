@@ -11,7 +11,11 @@ import unittest
 ROOT = Path(__file__).resolve().parent.parent
 spec = importlib.util.spec_from_file_location('checker', ROOT / 'tools/check-rose-dialogue.py')
 checker = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(checker)
+sys.path.insert(0, str(ROOT / 'tools'))
+try:
+    spec.loader.exec_module(checker)
+finally:
+    sys.path.pop(0)
 
 class CheckerTests(unittest.TestCase):
     def setUp(self):
@@ -56,6 +60,36 @@ class CheckerTests(unittest.TestCase):
         self.assertEqual(checker.check_content(self.manifest, d, blocked), [])
         d['lines']['greet.noon'][2]['text'] = 'Ta đang làm việc'
         self.assertTrue(any('pronoun' in e for e in checker.check_content(self.manifest, d, blocked)))
+
+    def test_shipped_audio_corpus_end_to_end(self):
+        cli = os.environ['U2AC_PACK_CLI']
+        result = subprocess.run([
+            sys.executable, str(ROOT / 'tools/check-rose-dialogue.py'), '--pack-cli', cli,
+            str(ROOT / 'schemas/examples/rose-chibi.manifest.v1.json'),
+            str(ROOT / 'characters/rose-chibi/dialogue.vi.json'),
+        ], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_rejects_symlinked_referenced_audio(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            d = self.corpus()
+            d['lines']['greet.noon'][0]['audio'] = {'anh': 'voice/anh/test.mp3', 'chị': 'voice/chi/test.mp3'}
+            dialogue = root / 'dialogue.json'
+            dialogue.write_text(json.dumps(d, ensure_ascii=False))
+            (root / 'voice/anh').mkdir(parents=True)
+            (root / 'voice/chi').mkdir()
+            (root / 'voice/chi/test.mp3').write_bytes(b'ID3fixture')
+            linked = root / 'voice/anh/test.mp3'
+            linked.symlink_to(root / 'voice/chi/test.mp3')
+            cli = os.environ['U2AC_PACK_CLI']
+            command = [sys.executable, str(ROOT / 'tools/check-rose-dialogue.py'), '--pack-cli', cli,
+                       str(ROOT / 'schemas/examples/rose-chibi.manifest.v1.json'), str(dialogue)]
+            self.assertNotEqual(subprocess.run(command, capture_output=True).returncode, 0)
+            linked.unlink()
+            linked.write_bytes(b'ID3fixture')
+            result = subprocess.run(command, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_synthetic_corpus_end_to_end(self):
         cli = Path(os.environ.get('U2AC_PACK_CLI', ''))

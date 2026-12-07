@@ -282,11 +282,9 @@ fn get_snapshot(
     shell: tauri::State<'_, Shell>,
 ) -> Result<UiSnapshot, &'static str> {
     require_window(&window, "main")?;
-    let mut snapshot = shell.presentation.lock().unwrap().1.clone();
-    if let Some(context) = &mut snapshot.context {
-        context.keyword_cue = None;
-    }
-    Ok(snapshot)
+    Ok(extended_desktop::snapshot_readback(
+        shell.presentation.lock().unwrap().1.clone(),
+    ))
 }
 
 #[tauri::command]
@@ -1660,7 +1658,7 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
         }
         let ingress_status = statuses.try_iter().last();
         let status_changed = ingress_status.is_some();
-        let (snapshot, presentation_changed, notices, update, warning_changed, hook_epoch) = {
+        let (snapshot, presentation_changed, notices, update, warning_changed, hook_stamp) = {
             let state = handle.state::<Mutex<GrowthService>>();
             let mut growth = state.lock().unwrap();
             if growth.exiting {
@@ -1668,7 +1666,7 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
             }
             let monotonic_ms = shell.now();
             let wall = local_time();
-            let (snapshot, changed, notices) = {
+            let (snapshot, changed, notices, hook_stamp) = {
                 let mut presentation = shell.presentation.lock().unwrap();
                 if let Some(incoming) = ingress_status {
                     presentation.0.on_status(incoming);
@@ -1687,7 +1685,12 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
                 if let Some(snapshot) = &snapshot {
                     presentation.1 = snapshot.clone();
                 }
-                (snapshot, changed, presentation.0.notices(shell.now()))
+                (
+                    snapshot,
+                    changed,
+                    presentation.0.notices(shell.now()),
+                    presentation.0.hook_stamp(),
+                )
             };
             growth.advance(
                 wall,
@@ -1702,7 +1705,7 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
                 notices,
                 growth.take_update(),
                 warning_before != growth.save_warning,
-                shell.extended.hook_epoch.load(Ordering::Relaxed),
+                hook_stamp,
             )
         };
         if status_changed || warning_changed {
@@ -1715,16 +1718,15 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
             }
             let app = handle.clone();
             let _ = handle.run_on_main_thread(move || {
-                let stale_hints = app
-                    .state::<Shell>()
-                    .extended
-                    .hook_epoch
-                    .load(Ordering::Relaxed)
-                    != hook_epoch;
+                let shell = app.state::<Shell>();
+                let queued_features = shell
+                    .presentation
+                    .lock()
+                    .unwrap()
+                    .0
+                    .queued_hook_features(hook_stamp);
                 if let Some(mut snapshot) = snapshot {
-                    if stale_hints {
-                        extended_desktop::mask_snapshot(&mut snapshot, Default::default());
-                    }
+                    extended_desktop::mask_snapshot(&mut snapshot, queued_features);
                     if bubble::attention(&snapshot) {
                         let _ = app.state::<Shell>().bubble.hard_hide();
                     }
@@ -1737,7 +1739,7 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
                     if !growth.is_current_publication(&update) {
                         return;
                     }
-                    growth.filter_outdated_update(&mut update, stale_hints);
+                    growth.filter_outdated_update(&mut update, !queued_features.prompt_topics);
                     drop(growth);
                     publish_growth(&app, &update);
                 }

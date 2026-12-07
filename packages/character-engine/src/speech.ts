@@ -194,7 +194,8 @@ export class SpeechDirector {
       const greeting = (this.idleSample ?? 0) < awayMs ? this.dated(`greet.${period}`, `greet:${day}:${period}`) : undefined;
       return choose(...beforeWork, ...festivals, greeting, this.scheduled('idle.chat', 'idle', nowMs, prefs.mode));
     }
-    return choose(...beforeWork, once('work.start', this.startEdge, nowMs, 0), ...this.workCandidates(snapshot, nowMs, prefs.mode));
+    return choose(...beforeWork, ...this.toolTransition(snapshot, prefs.mode),
+      once('work.start', this.startEdge, nowMs, 0), ...this.workCandidates(snapshot, nowMs, prefs.mode));
   }
 
   /** Reserves a one-shot cue; the caller settles it just like a regular offer. */
@@ -205,7 +206,7 @@ export class SpeechDirector {
         snapshot.source !== 'live' || speechBlocked(snapshot) || now - this.lastSpoken < speechGapMs) return null;
     if (inSpeechQuietHours(new Date(clock.localTime.getTime() + now - clock.nowMs))) return null;
     const candidate = key.startsWith('work.kind.')
-      ? this.workCandidates(snapshot, now, prefs.mode).find((entry) => entry?.key === key)
+      ? this.toolTransition(snapshot, prefs.mode).find((entry) => entry.key === key)
       : { key };
     return this.reserve(dialogue, prefs, false, [candidate]);
   }
@@ -278,6 +279,23 @@ export class SpeechDirector {
     return burst;
   }
 
+  private toolTransition({ state, context, tool_category }: UiSnapshot, mode: Mode): Candidate[] {
+    const run = this.workKind;
+    const category = context?.tool_category ?? tool_category;
+    if (!busy.has(state) || !run || run.spent || run.key !== `work.kind.${context?.tool_kind}` ||
+        run.category !== category || run.id !== context?.tool_run_id ||
+        (run.id !== undefined && this.spentToolRuns.has(run.id))) return [];
+    const window = this.schedule.work;
+    const edge = this.startEdge;
+    const commit = (at: number) => {
+      if (run.id === undefined) run.spent = true;
+      else this.spentToolRuns.add(run.id);
+      if (edge) edge.spent = true;
+      if (window && this.schedule.work === window) this.schedule.work = this.nextWindow('work', at, mode);
+    };
+    return [{ key: run.key, commit }, ...(category ? [{ key: `work.tool.${category}`, commit }] : [])];
+  }
+
   private workCandidates({ state, tool_category, context }: UiSnapshot, now: number, mode: Mode): (Candidate | undefined)[] {
     if (state === 'completed' || state === 'interrupted') {
       const edge = this.endEdge;
@@ -290,23 +308,9 @@ export class SpeechDirector {
     }
     if (!busy.has(state)) return [];
     const category = context?.tool_category ?? tool_category;
-    const run = this.workKind;
-    const current = run && !run.spent && run.key === `work.kind.${context?.tool_kind}` &&
-      run.category === category && run.id === context?.tool_run_id &&
-      (run.id === undefined || !this.spentToolRuns.has(run.id));
-    const forTool = (key: string): Candidate | undefined => {
-      const candidate = this.scheduled(key, 'work', now, mode);
-      if (!candidate || !current) return candidate;
-      return { ...candidate, commit: (at) => {
-        if (run.id === undefined) run.spent = true;
-        else this.spentToolRuns.add(run.id);
-        candidate.commit?.(at);
-      } };
-    };
-    const kind = current ? forTool(run.key) : undefined;
-    const tool = category && forTool(`work.tool.${category}`);
+    const tool = category && this.scheduled(`work.tool.${category}`, 'work', now, mode);
     const fallback = state === 'multi_agent' ? 'work.multi' : state === 'processing' || state === 'planning' ? 'work.thinking' : undefined;
-    return [kind, tool, fallback ? this.scheduled(fallback, 'work', now, mode) : undefined];
+    return [tool, fallback ? this.scheduled(fallback, 'work', now, mode) : undefined];
   }
 
   private nextWindow(clock: Clock, now: number, mode: Mode): Window {

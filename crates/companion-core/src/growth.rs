@@ -446,7 +446,7 @@ pub struct GrowthData {
     pub pats: u64,
     pub feeds: u64,
     pub prompts: u64,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "is_zero")]
     pub keyword_count: u64,
     pub tools_by_category: ToolsByCategory,
     pub code_edits: u64,
@@ -499,6 +499,10 @@ fn checked_nickname(nickname: &str) -> Result<&str, &'static str> {
     } else {
         Ok(trimmed)
     }
+}
+
+fn is_zero(value: &u64) -> bool {
+    *value == 0
 }
 
 impl GrowthData {

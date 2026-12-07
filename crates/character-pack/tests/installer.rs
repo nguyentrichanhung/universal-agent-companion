@@ -289,11 +289,13 @@ fn dialogue_comes_from_repo_and_old_cli_or_missing_dialogue_is_refused() {
     fs::create_dir_all(repo.join("tools")).unwrap();
     fs::create_dir_all(repo.join("schemas/examples")).unwrap();
     fs::create_dir_all(repo.join("characters/rose-chibi")).unwrap();
-    fs::copy(
-        "../../tools/install-rose-chibi.sh",
-        repo.join("tools/install-rose-chibi.sh"),
-    )
-    .unwrap();
+    for tool in ["install-rose-chibi.sh", "rose_pack_staging.py"] {
+        fs::copy(
+            Path::new("../../tools").join(tool),
+            repo.join("tools").join(tool),
+        )
+        .unwrap();
+    }
     let mut manifest: serde_json::Value = serde_json::from_str(include_str!(
         "../../../schemas/examples/rose-chibi.manifest.v1.json"
     ))

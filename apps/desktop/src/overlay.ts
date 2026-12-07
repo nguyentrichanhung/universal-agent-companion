@@ -59,12 +59,11 @@ function enabled(feature: Feature) {
 function speechSnapshot(snap: UiSnapshot): UiSnapshot {
   const context = snap.context;
   if (!context) return snap;
-  return { ...snap, context: {
-    ...context,
-    topic: enabled('prompt_topics') ? context.topic : undefined,
-    keyword_cue: undefined,
-    tool_kind: enabled('shell_kinds') ? context.tool_kind : undefined,
-  } };
+  const topic = enabled('prompt_topics') ? context.topic : undefined;
+  const tool_kind = enabled('shell_kinds') ? context.tool_kind : undefined;
+  const tool_run_id = tool_kind ? context.tool_run_id : undefined;
+  const { tool_category } = context;
+  return { ...snap, context: topic || tool_kind || tool_category ? { topic, tool_kind, tool_run_id, tool_category } : undefined };
 }
 
 function cueEnabled(key: string) {

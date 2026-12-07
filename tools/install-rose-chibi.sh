@@ -21,11 +21,14 @@ trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
 tmp=$(mktemp -d "$data/.rose-chibi.XXXXXX")
 cp "$root/schemas/examples/rose-chibi.manifest.v1.json" "$tmp/manifest.json"
-python3 - "$src" "$tmp" "$root/characters/rose-chibi" <<'PY'
-import json, re, shutil, sys
+python3 - "$src" "$tmp" "$root/characters/rose-chibi" "$root/tools" <<'PY'
+import json, shutil, sys
 from pathlib import Path
 
-src, dest, dialogue_src = map(Path, sys.argv[1:])
+sys.path.insert(0, sys.argv[4])
+from rose_pack_staging import stage_clips
+
+src, dest, dialogue_src = map(Path, sys.argv[1:4])
 try:
     if src.is_symlink() or not src.is_dir():
         sys.exit('Gói nguồn phải là thư mục thật, không phải liên kết tượng trưng.')
@@ -53,21 +56,7 @@ if 'dialogue' in data:
         shutil.copyfile(source, target)
         with source.open(encoding='utf-8') as f:
             dialogue = json.load(f)
-        for line in (line for pool in dialogue['lines'].values() for line in pool):
-            if 'audio' not in line:
-                continue
-            for address, folder in [('anh', 'anh'), ('chị', 'chi')]:
-                clip = line['audio'][address]
-                if not isinstance(clip, str) or not re.fullmatch(r'voice/' + folder + r'/[a-z0-9][a-z0-9_-]{0,63}\.mp3', clip):
-                    sys.exit('Đường dẫn âm thanh Rose không hợp lệ.')
-                source_clip = dialogue_src
-                for part in clip.split('/'):
-                    source_clip /= part
-                    if source_clip.is_symlink():
-                        sys.exit('Âm thanh Rose không được dùng liên kết tượng trưng.')
-                target_clip = dest / clip
-                target_clip.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(source_clip, target_clip)
+        stage_clips(dialogue, dialogue_src, dest)
     except (OSError, KeyError, TypeError, ValueError):
         sys.exit('Không đọc được tệp thoại của Rose.')
 for asset in sorted(assets):

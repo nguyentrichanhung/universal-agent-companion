@@ -9,9 +9,16 @@ use u2ac_event_protocol::{
 
 const MAX_PREVIEW_MS: u64 = 10_000;
 
+#[derive(Clone, Copy, Default)]
+pub struct HookStamp {
+    prompt: u64,
+    shell: u64,
+}
+
 pub struct Runtime {
     core: Core,
     hooks: HookFeatures,
+    hook_stamp: HookStamp,
     queue: EventInbox,
     preview: Option<Override>,
     demo: Option<Demo>,
@@ -25,6 +32,7 @@ impl Runtime {
         Self {
             core: Core::new(start_ms),
             hooks: HookFeatures::default(),
+            hook_stamp: HookStamp::default(),
             queue: EventInbox::new(start_ms),
             preview: None,
             demo: None,
@@ -49,7 +57,25 @@ impl Runtime {
         self.hooks
     }
 
+    pub fn hook_stamp(&self) -> HookStamp {
+        self.hook_stamp
+    }
+
+    pub fn queued_hook_features(&self, stamp: HookStamp) -> HookFeatures {
+        HookFeatures {
+            prompt_topics: self.hooks.prompt_topics && self.hook_stamp.prompt == stamp.prompt,
+            shell_kinds: self.hooks.shell_kinds && self.hook_stamp.shell == stamp.shell,
+        }
+    }
+
     pub fn set_hook_features(&mut self, flags: HookFeatures) {
+        // A queued hint must not come back after its own feature is re-enabled.
+        if self.hooks.prompt_topics && !flags.prompt_topics {
+            self.hook_stamp.prompt += 1;
+        }
+        if self.hooks.shell_kinds && !flags.shell_kinds {
+            self.hook_stamp.shell += 1;
+        }
         self.hooks = flags;
         self.queue.set_hook_features(flags);
         self.core
