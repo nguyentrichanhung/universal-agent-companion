@@ -36,7 +36,7 @@ npm run tauri -w @u2ac/desktop -- build --bundles deb
 cargo build --locked -p u2ac-character-pack --bin u2ac-pack
 ```
 
-Full gate and locked checks passed: 434 Rust tests passed, 3 ignored by default; 265 Vitest tests passed, focused notice selection 2 passed. Format, Clippy (`-D warnings`), type check and production frontend build passed. The ignored tests require disposable Xvfb or real Claude Code/Codex integration; the default run does not exercise them. Host-local logs: `/tmp/u2ac-live-g3/gate.log` (full gate), `/tmp/u2ac-live-g3/locked.log` (locked checks and pack CLI build), and `/tmp/u2ac-live-g3/r1-gate.log` (review-round gate).
+Full gate and locked checks passed: 434 Rust tests passed, 3 ignored by default; 265 Vitest tests passed, focused notice selection 2 passed. Format, Clippy (`-D warnings`), type check and production frontend build passed. The ignored tests require disposable Xvfb or real Claude Code/Codex integration; the default run does not exercise them. Host-local logs: `/tmp/u2ac-live-g3/gate.log` (full gate), `/tmp/u2ac-live-g3/locked.log` (locked checks and pack CLI build), and `/tmp/u2ac-live-g3/r1-gate.log` and `/tmp/u2ac-live-g3/r2-gate.log` (review-round gates).
 
 Linux release package (`u2ac` `0.2.0` `amd64`, 5,266,732 bytes) built without sudo or system installation. A copy was retained in `/tmp/u2ac-live-g3/g3-release/`:
 
@@ -83,7 +83,7 @@ Method: the Linux PSS section of [PERFORMANCE.md](PERFORMANCE.md). Same release 
 
 Sampler invocation: `python3 /tmp/u2ac-live-g3/pss.py "$pid" 12 3` for baseline and closed, `python3 /tmp/u2ac-live-g3/pss.py "$pid" 12 1` for each open trial, and `python3 /tmp/u2ac-live-g3/pss.py "$pid" 1 1` 30 s after each `WM_DELETE_WINDOW`. This takes twelve samples (0–55 s at 5 s intervals) in each 60 s trial, and a separate point on each close. `python3 /tmp/u2ac-live-g3/summary.py` summarizes the raw JSONL in `evidence/`. The open/close trials used a fresh G3 process with the same disposable profile after the initial closed run ended; no attempt was made to recreate a cold OS disk cache.
 
-`observed`: no other readable 4.1 mappings were found at check points. The baseline and closed trees each contained the app, `WebKitNetworkProcess` and one `WebKitWebProcess`. Open added one `WebKitWebProcess` (a new PID on each opening). At each 30 s point the closed notebook's XID was gone and the extra process was absent; this does not imply that every cached page was reclaimed.
+`observed`: zero external WebKitGTK/JavaScriptCoreGTK 4.1 matches at all 21 checkpoints (six each for baseline, closed and open, plus three post-close points). For reproduction, take the process tree from `/proc/PID/stat` parent IDs and check the root start time against the value recorded when the sampler starts. Search `/proc/PID/maps` only for processes outside that tree; unreadable maps or processes that exited during the scan are not covered, so the result does not establish system-wide absence. The baseline and closed trees each contained the app, `WebKitNetworkProcess` and one `WebKitWebProcess`. Open added one `WebKitWebProcess` (a new PID on each opening). At each 30 s point the closed notebook's XID was gone and the extra process was absent; this does not imply that every cached page was reclaimed.
 
 All numbers below are **bytes**. Per-trial cells show mean (min–max), or the single point for `closed + 30 s`. Means shown to 3 decimals; verdicts use exact means of the byte samples.
 
