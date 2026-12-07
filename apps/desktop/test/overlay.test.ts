@@ -325,12 +325,16 @@ it('pointer_move_without_button_ends_drag', async () => {
   } finally { vi.unstubAllGlobals(); }
 });
 
-async function setupMode(source: UiSnapshot['source'], state: UiSnapshot['state'], scale: number, distinctWaiting = false, docked?: { state: UiSnapshot['state']; decode: () => Promise<void> }) {
+async function setupMode(source: UiSnapshot['source'], state: UiSnapshot['state'], scale: number, { distinctWaiting = false, docked, decode }: {
+  distinctWaiting?: boolean;
+  docked?: UiSnapshot['state'];
+  decode?: (asset: string) => Promise<void> | undefined;
+} = {}) {
   vi.resetModules();
   class ImageStub {
     src = ''; hidden = true; className = '';
     getAttribute() { return this.src; }
-    async decode() { if (docked && this.src === 'attention.png') await docked.decode(); }
+    async decode() { await decode?.(this.src); }
   }
   const layers = [new ImageStub(), new ImageStub()];
   const mode = { hidden: true, textContent: '' };
@@ -359,7 +363,7 @@ async function setupMode(source: UiSnapshot['source'], state: UiSnapshot['state'
     if (cmd === 'get_snapshot') return snapshot;
     if (docked) return {
       ...view,
-      states: { ...view.states, [docked.state]: { ...view.states.idle, from_state: docked.state, asset_url: 'attention.png' } },
+      states: { ...view.states, [docked]: { ...view.states.idle, from_state: docked, asset_url: 'attention.png' } },
       poses: { peek: { asset_url: 'peek.png', animation: 'none' } },
       interactions: { ...view.interactions, dock: { left: { pose: 'peek', inset: 0.25 } } },
     };
@@ -451,7 +455,7 @@ it('non_dock_pose_clears_data_dock', async () => {
 
 it('attention_pose_lands_without_waiting_for_squash', async () => {
   try {
-    const { layers, update, badge } = await setupMode('live', 'idle', 1, true);
+    const { layers, update, badge } = await setupMode('live', 'idle', 1, { distinctWaiting: true });
     update({ state: 'waiting' });
     expect(badge).toMatchObject({ hidden: false, dataset: { kind: 'waiting' } });
     await new Promise((resolve) => setTimeout(resolve, 30));
@@ -461,13 +465,49 @@ it('attention_pose_lands_without_waiting_for_squash', async () => {
 });
 
 
+it('clears a superseded waiting badge before working art decodes', async () => {
+  let releaseWaiting!: () => void;
+  let releaseWorking!: () => void;
+  const waiting = new Promise<void>((resolve) => { releaseWaiting = resolve; });
+  const working = new Promise<void>((resolve) => { releaseWorking = resolve; });
+  const workingAsset = view.states.working.asset_url;
+  const decoding = new Set<string>();
+  const { layers, update, badge } = await setupMode('live', 'idle', 1, {
+    distinctWaiting: true,
+    decode: (asset) => {
+      decoding.add(asset);
+      if (asset === 'waiting.png') return waiting;
+      if (asset === workingAsset) return working;
+    },
+  });
+  const shown = () => layers.filter((layer) => !layer.hidden).map((layer) => layer.src);
+  try {
+    update({ state: 'waiting', pending_approvals: 1 });
+    await vi.waitFor(() => expect(decoding.has('waiting.png')).toBe(true));
+    expect(badge).toMatchObject({ hidden: false, dataset: { kind: 'waiting' } });
+
+    update({ state: 'working', active_sessions: 1, pending_approvals: 0 });
+    expect(badge.hidden).toBe(true);
+    await vi.waitFor(() => expect(decoding.has(workingAsset)).toBe(true));
+    expect(shown()).toEqual([view.states.idle.asset_url]);
+    expect(badge.hidden).toBe(true);
+  } finally {
+    releaseWaiting();
+    releaseWorking();
+  }
+  await vi.waitFor(() => expect(shown()).toEqual([workingAsset]));
+  expect(badge.hidden).toBe(true);
+});
+
 it.each(['waiting', 'error', 'disconnected'] as const)('unpeeks and shows %s while attention art decodes and if it fails', async (state) => {
   let reject!: (reason: Error) => void;
   const pending = new Promise<void>((_, fail) => { reject = fail; });
   let decoding = false;
-  const { layers, update, root, badge, status } = await setupMode('live', 'idle', 1, true, {
-    decode: () => { decoding = true; return pending; },
-    state,
+  const { layers, update, root, badge, status } = await setupMode('live', 'idle', 1, {
+    decode: (asset) => {
+      if (asset === 'attention.png') { decoding = true; return pending; }
+    },
+    docked: state,
   });
   vi.spyOn(console, 'error').mockImplementation(() => {});
   expect(root.dataset.dock).toBe('left');
