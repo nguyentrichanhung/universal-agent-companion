@@ -43,9 +43,184 @@ pub fn resized_position(
     )
 }
 
+pub fn on_drag_start(prefs: &mut crate::prefs::Prefs) -> bool {
+    prefs.docked.take().is_some()
+}
+
+pub fn still_docked(win: Rect, work: Rect, side: DockSide) -> bool {
+    edge_distance(win, work, side) <= 2
+}
+
+fn edge_distance(win: Rect, work: Rect, side: DockSide) -> i64 {
+    match side {
+        DockSide::Left => (i64::from(win.x) - i64::from(work.x)).abs(),
+        DockSide::Right => {
+            (i64::from(win.x) + i64::from(win.w) - i64::from(work.x) - i64::from(work.w)).abs()
+        }
+        DockSide::Bottom => {
+            (i64::from(win.y) + i64::from(win.h) - i64::from(work.y) - i64::from(work.h)).abs()
+        }
+    }
+}
+
+pub fn dock_target(
+    win: Rect,
+    work: Rect,
+    others: &[Rect],
+    available: &[DockSide],
+    threshold: i32,
+) -> Option<(DockSide, i32, i32)> {
+    let x = i64::from(work.x);
+    let y = i64::from(work.y);
+    let right = x + i64::from(work.w);
+    let bottom = y + i64::from(work.h);
+    let mut best = None;
+    for side in [DockSide::Bottom, DockSide::Left, DockSide::Right] {
+        let distance = edge_distance(win, work, side);
+        if !available.contains(&side) || distance > i64::from(threshold) {
+            continue;
+        }
+        let shared = others.iter().any(|other| {
+            let ox = i64::from(other.x);
+            let oy = i64::from(other.y);
+            let oright = ox + i64::from(other.w);
+            let obottom = oy + i64::from(other.h);
+            match side {
+                DockSide::Left => (oright - x).abs() <= 1 && oy < bottom && obottom > y,
+                DockSide::Right => (ox - right).abs() <= 1 && oy < bottom && obottom > y,
+                DockSide::Bottom => (oy - bottom).abs() <= 1 && ox < right && oright > x,
+            }
+        });
+        if shared || best.as_ref().is_some_and(|(d, _, _, _)| *d <= distance) {
+            continue;
+        }
+        let (px, py) = resized_position(win, win.w, win.h, work, Some(side));
+        best = Some((distance, side, px, py));
+    }
+    best.map(|(_, side, x, y)| (side, x, y))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn rect(x: i32, y: i32, w: u32, h: u32) -> Rect {
+        Rect { x, y, w, h }
+    }
+    const SIDES: &[DockSide] = &[DockSide::Left, DockSide::Right, DockSide::Bottom];
+    #[test]
+    fn dock_left_within_threshold() {
+        assert_eq!(
+            dock_target(
+                rect(20, 100, 100, 100),
+                rect(0, 0, 1000, 800),
+                &[],
+                SIDES,
+                24
+            ),
+            Some((DockSide::Left, 0, 100))
+        );
+    }
+    #[test]
+    fn no_dock_beyond_threshold() {
+        assert_eq!(
+            dock_target(
+                rect(25, 100, 100, 100),
+                rect(0, 0, 1000, 800),
+                &[],
+                SIDES,
+                24
+            ),
+            None
+        );
+    }
+    #[test]
+    fn dock_only_declared_sides() {
+        assert_eq!(
+            dock_target(
+                rect(1, 100, 100, 100),
+                rect(0, 0, 1000, 800),
+                &[],
+                &[DockSide::Bottom],
+                24
+            ),
+            None
+        );
+    }
+    #[test]
+    fn dock_ignores_edge_shared_with_other_monitor() {
+        assert_eq!(
+            dock_target(
+                rect(900, 100, 100, 100),
+                rect(0, 0, 1000, 800),
+                &[rect(1000, 0, 1000, 800)],
+                SIDES,
+                24
+            ),
+            None
+        );
+    }
+    #[test]
+    fn dock_prefers_nearest_then_bottom() {
+        let work = rect(0, 0, 1000, 800);
+        assert_eq!(
+            dock_target(rect(10, 685, 100, 100), work, &[], SIDES, 24),
+            Some((DockSide::Left, 0, 685))
+        );
+        assert_eq!(
+            dock_target(rect(10, 690, 100, 100), work, &[], SIDES, 24),
+            Some((DockSide::Bottom, 10, 700))
+        );
+    }
+    #[test]
+    fn dock_with_negative_monitor_coordinates() {
+        assert_eq!(
+            dock_target(
+                rect(-1910, 100, 100, 100),
+                rect(-1920, 0, 1920, 1080),
+                &[],
+                SIDES,
+                24
+            ),
+            Some((DockSide::Left, -1920, 100))
+        );
+    }
+    #[test]
+    fn dock_window_larger_than_work_area() {
+        assert_eq!(
+            dock_target(rect(0, 0, 1200, 900), rect(0, 0, 1000, 800), &[], SIDES, 24),
+            Some((DockSide::Left, 0, 0))
+        );
+    }
+    #[test]
+    fn shared_edge_partial_overlap() {
+        assert_eq!(
+            dock_target(
+                rect(900, 600, 100, 100),
+                rect(0, 0, 1000, 800),
+                &[rect(1000, 0, 1000, 400)],
+                SIDES,
+                24
+            ),
+            None
+        );
+    }
+    #[test]
+    fn still_docked_tolerates_2px() {
+        let work = rect(0, 0, 1000, 800);
+        assert!(still_docked(rect(2, 100, 100, 100), work, DockSide::Left));
+        assert!(!still_docked(rect(3, 100, 100, 100), work, DockSide::Left));
+    }
+    #[test]
+    fn start_drag_clears_dock() {
+        let mut prefs = crate::prefs::Prefs {
+            docked: Some(DockSide::Bottom),
+            ..Default::default()
+        };
+        assert!(on_drag_start(&mut prefs));
+        assert_eq!(prefs.docked, None);
+        assert!(!on_drag_start(&mut prefs));
+    }
 
     #[test]
     fn resize_keeps_bottom_centre() {

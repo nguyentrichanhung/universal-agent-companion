@@ -20,7 +20,7 @@ use tauri_plugin_dialog::{DialogExt, FilePath};
 use u2ac_character_pack::{recover, PackEntry, PackView, ValidPack, BUNDLED_ID};
 use u2ac_companion_core::{NoticeList, Source, UiSnapshot};
 use u2ac_desktop::{
-    body::{resized_position, Rect},
+    body::{dock_target, on_drag_start, resized_position, still_docked, DockSide, Rect},
     ingress::{self, ControlMsg, EventInbox},
     notice::{self, NOTICE_WINDOW},
     packs::{self, PackSnapshots, ASSET_ERROR},
@@ -484,9 +484,102 @@ fn set_reduced_motion(window: WebviewWindow, on: bool) -> Result<(), &'static st
     Ok(())
 }
 
+fn window_rect(window: &WebviewWindow) -> tauri::Result<Rect> {
+    let position = window.outer_position()?;
+    let size = window.outer_size()?;
+    Ok(Rect {
+        x: position.x,
+        y: position.y,
+        w: size.width,
+        h: size.height,
+    })
+}
+
+fn work_rect(monitor: &tauri::Monitor) -> Rect {
+    let area = monitor.work_area();
+    Rect {
+        x: area.position.x,
+        y: area.position.y,
+        w: area.size.width,
+        h: area.size.height,
+    }
+}
+
+#[tauri::command]
+fn dock_on_drop(
+    window: WebviewWindow,
+    shell: tauri::State<'_, Shell>,
+) -> Result<Option<DockSide>, &'static str> {
+    require_window(&window, "main")?;
+    let monitor = window
+        .current_monitor()
+        .map_err(|_| "Không tìm được màn hình")?
+        .ok_or("Không tìm được màn hình")?;
+    let work = work_rect(&monitor);
+    let others: Vec<_> = window
+        .available_monitors()
+        .map_err(|_| "Không tìm được màn hình")?
+        .iter()
+        .filter(|other| other.position() != monitor.position() || other.size() != monitor.size())
+        .map(work_rect)
+        .collect();
+    let available = {
+        let pack = shell.pack.lock().unwrap();
+        match &*pack {
+            PackOutput::Loaded { view, .. } => {
+                let dock = &view.interactions.dock;
+                [
+                    (DockSide::Left, dock.left.is_some()),
+                    (DockSide::Right, dock.right.is_some()),
+                    (DockSide::Bottom, dock.bottom.is_some()),
+                ]
+                .into_iter()
+                .filter_map(|(side, present)| present.then_some(side))
+                .collect::<Vec<_>>()
+            }
+            PackOutput::Missing { .. } => vec![],
+        }
+    };
+    let win = window_rect(&window).map_err(|_| "Không tìm được cửa sổ")?;
+    let target = dock_target(
+        win,
+        work,
+        &others,
+        &available,
+        (24.0 * monitor.scale_factor()).round() as i32,
+    );
+    if let Some((_, x, y)) = target {
+        window
+            .set_position(PhysicalPosition::new(x, y))
+            .map_err(|_| "Không di chuyển được cửa sổ")?;
+    }
+    let side = target.map(|(side, _, _)| side);
+    let updated = {
+        let mut settings = shell.settings.lock().unwrap();
+        settings.prefs.docked = side;
+        settings.changed();
+        settings.prefs.clone()
+    };
+    let _ = window.app_handle().emit(PREFS_EVENT, updated);
+    Ok(side)
+}
+
 #[tauri::command]
 fn start_drag(window: WebviewWindow) -> Result<(), &'static str> {
     require_window(&window, "main")?;
+    let shell = window.state::<Shell>();
+    let updated = {
+        let mut settings = shell.settings.lock().unwrap();
+        if on_drag_start(&mut settings.prefs) {
+            settings.changed();
+            Some(settings.prefs.clone())
+        } else {
+            None
+        }
+    };
+    if let Some(updated) = updated {
+        let _ = window.app_handle().emit(PREFS_EVENT, updated);
+    }
     let result = window.start_dragging();
     eprintln!("DRAG result={}", if result.is_ok() { "ok" } else { "err" });
     result.map_err(|_| "Không kéo được cửa sổ")
@@ -945,11 +1038,10 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
         .app_config_dir()
         .ok()
         .map(|path| path.join("prefs.json"));
-    let (settings, mut warnings) = Settings::load(path);
+    let (mut settings, mut warnings) = Settings::load(path);
     if let Some(warning) = recovery_warning {
         warnings.push(warning.into());
     }
-    let prefs = &settings.prefs;
     let bundled = app
         .path()
         .resource_dir()
@@ -958,11 +1050,23 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
     let main = app
         .get_webview_window("main")
         .ok_or_else(|| io::Error::other("Không có cửa sổ nhân vật"))?;
-    main.set_size(LogicalSize::new(320.0 * prefs.scale, 320.0 * prefs.scale))?;
-    match (prefs.x, prefs.y) {
+    main.set_size(LogicalSize::new(
+        320.0 * settings.prefs.scale,
+        320.0 * settings.prefs.scale,
+    ))?;
+    match (settings.prefs.x, settings.prefs.y) {
         (Some(x), Some(y)) => main.set_position(PhysicalPosition::new(x, y))?,
         _ => main.center()?,
     }
+    if let Some(side) = settings.prefs.docked {
+        if let Some(monitor) = main.current_monitor()? {
+            if !still_docked(window_rect(&main)?, work_rect(&monitor), side) {
+                settings.prefs.docked = None;
+                settings.changed();
+            }
+        }
+    }
+    let prefs = &settings.prefs;
     notice::create_notice_window(&main)?;
     let pack_snapshots = data_dir
         .as_deref()
@@ -1187,6 +1291,7 @@ fn main() -> tauri::Result<()> {
             play_demo,
             set_reduced_motion,
             start_drag,
+            dock_on_drop,
             report_click,
             show_pose_menu
         ])
