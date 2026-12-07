@@ -43,6 +43,15 @@ pub fn resized_position(
     )
 }
 
+pub fn nudged_position(win: Rect, work: Rect, dx: i32, dy: i32) -> (i32, i32) {
+    let target = Rect {
+        x: win.x.saturating_add(dx),
+        y: win.y.saturating_add(dy),
+        ..win
+    };
+    resized_position(target, win.w, win.h, work, None)
+}
+
 pub fn on_drag_start(prefs: &mut crate::prefs::Prefs) -> bool {
     prefs.docked.take().is_some()
 }
@@ -129,6 +138,23 @@ mod tests {
     fn rect(x: i32, y: i32, w: u32, h: u32) -> Rect {
         Rect { x, y, w, h }
     }
+    #[test]
+    fn nudge_clamps_into_work_area() {
+        let work = rect(-200, 20, 800, 600);
+        assert_eq!(
+            nudged_position(rect(-190, 30, 100, 100), work, -40, -40),
+            (-200, 20)
+        );
+        assert_eq!(
+            nudged_position(rect(490, 510, 100, 100), work, 40, 40),
+            (500, 520)
+        );
+        assert_eq!(
+            nudged_position(rect(0, 100, 100, 100), work, 8, -8),
+            (8, 92)
+        );
+    }
+
     const SIDES: &[DockSide] = &[DockSide::Left, DockSide::Right, DockSide::Bottom];
     #[test]
     fn dock_left_within_threshold() {

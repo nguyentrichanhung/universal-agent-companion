@@ -4,7 +4,8 @@ import { LruCache, MAX_PARTICLES, particleBurst, PoseDirector, SnapshotGate, Spe
 import type { PackView, Reaction, Shape, SpeechEvent, SpeechOffer, SpeechPrefs, UiSnapshot } from '@u2ac/character-engine';
 import { watchPack, watchPrefs, watchValue } from './ipc';
 import type { DockSide } from './ipc';
-import { modeLabel, showBusyGlow } from './label';
+import { modeLabel, showBusyGlow, stateLabels } from './label';
+import { keyAction } from './keys';
 import { createSwapper } from './swap';
 import '@u2ac/character-engine/animations.css';
 import './style.css';
@@ -15,6 +16,7 @@ const fx = document.querySelector<HTMLElement>('#fx')!;
 const mode = document.querySelector<HTMLElement>('#mode')!;
 const glow = document.querySelector<HTMLElement>('#glow')!;
 const status = document.querySelector<HTMLElement>('#overlay-status')!;
+const live = document.querySelector<HTMLElement>('#live')!;
 const badgeText = {
   waiting: ['?', 'Đang chờ phê duyệt'],
   error: ['!', 'Có lỗi'],
@@ -27,6 +29,8 @@ let generation = 0;
 let currentAnimation = '';
 let popTimer: ReturnType<typeof setTimeout> | undefined;
 let snapshot: UiSnapshot | undefined;
+let liveState: UiSnapshot['state'] | undefined;
+let keyboardMode = false;
 let pack: PackView | undefined;
 const systemMotion = globalThis.matchMedia?.('(prefers-reduced-motion: reduce)');
 let prefersReducedMotion = false;
@@ -34,7 +38,6 @@ let reducedMotion = systemMotion?.matches ?? false;
 let scale = 1;
 let avatarVisible = false;
 let clickThrough = false;
-let keyboardMode = false;
 const director = new PoseDirector();
 const speech = createSpeechWiring();
 const swapper = createSwapper({ squashMs: 90, popMs: 180, safetyMs: 1600, reduced: () => reducedMotion });
@@ -148,6 +151,10 @@ function showStatus(message: string) {
 function update(next: UiSnapshot) {
   if (!gate.accept(next)) return;
   const previous = snapshot;
+  if (next.source === 'live' && liveState !== next.state) {
+    liveState = next.state;
+    live.textContent = stateLabels[next.state];
+  }
   snapshot = next;
   director.setSnapshot(next, Date.now());
   speech.update();
@@ -157,11 +164,22 @@ function update(next: UiSnapshot) {
 
 async function init() {
   await listen<UiSnapshot>('u2ac://snapshot', ({ payload }) => update(payload));
+  await listen('u2ac://keyboard-focus', focusAvatar);
   await watchPrefs((prefs) => {
+    const on = prefs.keyboard_mode === true;
+    if (keyboardMode !== on) {
+      keyboardMode = on;
+      if (on) {
+        document.body.tabIndex = 0;
+        if (document.hasFocus()) focusAvatar();
+      } else {
+        document.body.blur();
+        document.body.removeAttribute('tabindex');
+      }
+    }
     prefersReducedMotion = prefs.reduced_motion;
     scale = prefs.scale;
     clickThrough = prefs.click_through;
-    keyboardMode = prefs.keyboard_mode;
     director.setDock(prefs.docked);
     speech.setPrefs({ mode: prefs.speech_mode, address: prefs.speech_address });
     updateMotion();
@@ -252,13 +270,41 @@ document.addEventListener('pointerup', (event) => {
 document.addEventListener('pointercancel', cancelPress);
 document.addEventListener('click', (event) => {
   if (dragged) return;
-  // The square canvas fills the square window (object-fit: contain).
+  // The square canvas fills the square window (object-fit: contain), so window coords are canvas coords.
   pat(event.clientX / innerWidth, event.clientY / innerHeight);
 });
+
+function focusAvatar() {
+  if (keyboardMode) document.body.focus({ preventScroll: true });
+}
+
+globalThis.addEventListener?.('focus', focusAvatar);
 document.addEventListener('keydown', (event) => {
-  if (!keyboardMode || clickThrough || !visibleWindow() || event.repeat || (event.key !== 'Enter' && event.key !== ' ')) return;
+  if (!keyboardMode || !document.body.matches(':focus')) return;
+  const action = keyAction(event);
+  if (!action) return;
+  if (action.type === 'pat' && (clickThrough || !visibleWindow() || event.repeat)) {
+    event.preventDefault();
+    return;
+  }
   event.preventDefault();
-  pat(0.5, 0.5);
+  switch (action.type) {
+    case 'pat': pat(0.5, 0.5); break;
+    case 'nudge':
+      // A keyboard move is not a native drag/drop.
+      clearNativeDrag();
+      setDragging(false);
+      void invoke('nudge_window', { dx: action.dx, dy: action.dy }).catch(() => {});
+      break;
+    case 'menu':
+      menuOrigin = [0.5, 0.5];
+      void invoke('show_pose_menu').catch(() => {});
+      break;
+    case 'release':
+      document.body.blur();
+      void invoke('release_focus').catch(() => {});
+      break;
+  }
 });
 
 function pat(x: number, y: number) {
