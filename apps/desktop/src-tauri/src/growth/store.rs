@@ -48,10 +48,18 @@ impl GrowthStore {
             let mut disk = Disk::open(dir)?;
             let mut saved = disk.read()?.as_deref().map(parse);
             let interrupted_recovery = saved.is_none() && disk.has_quarantine()?;
+            let mut recovered_legacy = false;
             if let Some(path) = legacy {
                 let migrated =
-                    disk.migrate_legacy(path, saved.is_none() && !interrupted_recovery)?;
-                saved = saved.or(migrated.map(Ok));
+                    disk.migrate_legacy(path, saved.is_none() && !interrupted_recovery, || {
+                        let mut data = GrowthData::new(now, rng);
+                        data.record_recovery(now.unix_ms);
+                        data
+                    })?;
+                if let Some((data, recovered)) = migrated {
+                    saved = Some(Ok(data));
+                    recovered_legacy = recovered;
+                }
             }
             let missing = saved.is_none();
             let (data, recovered, write_warning) = match saved {
@@ -77,7 +85,7 @@ impl GrowthStore {
                 disk: Some(disk),
                 dirty: missing || recovered,
                 last_attempt_ms: 0,
-                recovery_warning: recovered,
+                recovery_warning: recovered || recovered_legacy,
                 write_warning,
             })
         });
@@ -211,7 +219,12 @@ impl Disk {
         read_save(&self.path.join(SAVE_FILE), true)
     }
 
-    fn migrate_legacy(&self, legacy: &Path, may_copy: bool) -> io::Result<Option<GrowthData>> {
+    fn migrate_legacy(
+        &self,
+        legacy: &Path,
+        may_copy: bool,
+        recover: impl FnOnce() -> GrowthData,
+    ) -> io::Result<Option<(GrowthData, bool)>> {
         let marker = self.path.join(MIGRATION_MARKER);
         let mut migrated = None;
         if !existing_file(&marker)? {
@@ -219,9 +232,18 @@ impl Disk {
             File::open(self.path.join(".."))?.sync_all()?;
             if may_copy {
                 if let Some(bytes) = read_save(legacy, false)? {
-                    let data = parse(&bytes).map_err(invalid_data)?;
+                    let (data, bytes, recovered) = match parse(&bytes) {
+                        Ok(data) => (data, bytes, false),
+                        Err(_) => {
+                            // Leave the legacy file untouched and persist the recovery journal
+                            // in the private save before sealing migration.
+                            let data = recover();
+                            let bytes = serialize(&data).map_err(invalid_data)?;
+                            (data, bytes, true)
+                        }
+                    };
                     atomic_rename(&self.path.join(SAVE_FILE), &bytes, || Ok(()))?;
-                    migrated = Some(data);
+                    migrated = Some((data, recovered));
                 }
             }
             // Never seal migration before the private copy is durable, even if this
@@ -429,9 +451,76 @@ mod tests {
         assert!(!root.join("growth").join(SAVE_FILE).exists());
         drop(current);
 
+        let mut still_unreadable = GrowthStore::open_app_data(Some(root), now(), &mut || 0.5);
+        assert!(still_unreadable.write_warning);
+        assert!(!still_unreadable.recovery_warning());
+        assert!(still_unreadable.flush(0, true).is_err());
+        assert!(!root.join("growth").join(SAVE_FILE).exists());
+        drop(still_unreadable);
+
         fs::rename(&original, &legacy).unwrap();
         let reopened = GrowthStore::open_app_data(Some(root), now(), &mut || 0.5);
         assert_eq!(reopened.data().nickname, "Mây");
+    }
+
+    #[test]
+    fn app_data_malformed_legacy_recovery_survives_restart_without_a_flush() {
+        use u2ac_companion_core::growth::JournalKind;
+
+        let dir = TestDir::new();
+        let root = dir.path();
+        let legacy = root.join(SAVE_FILE);
+        let malformed = b"{\"version\":";
+        fs::write(&legacy, malformed).unwrap();
+
+        let current = GrowthStore::open_app_data(Some(root), now(), &mut || 0.5);
+        assert!(current.recovery_warning());
+        assert!(!current.write_warning);
+        assert_eq!(fs::read(&legacy).unwrap(), malformed);
+        drop(current); // Stop before any scheduled write.
+
+        let mut later = now();
+        later.unix_ms += 1000;
+        let mut reopened = GrowthStore::open_app_data(Some(root), later, &mut || 0.5);
+        let recovery = reopened.data().journal.last().unwrap();
+        assert_eq!(recovery.kind, JournalKind::Recovery);
+        assert_eq!(recovery.at_ms, now().unix_ms);
+        reopened.data_mut().nickname = "Mây".into();
+        reopened.flush(0, true).unwrap();
+        drop(reopened);
+
+        let saved = GrowthStore::open_app_data(Some(root), later, &mut || 0.5);
+        assert_eq!(saved.data().nickname, "Mây");
+        assert_eq!(fs::read(legacy).unwrap(), malformed);
+    }
+
+    #[test]
+    fn app_data_malformed_legacy_accepts_reset_and_import_without_a_flush() {
+        for backup in [false, true] {
+            let dir = TestDir::new();
+            let root = dir.path();
+            let legacy = root.join(SAVE_FILE);
+            fs::write(&legacy, b"broken JSON").unwrap();
+
+            let mut current = GrowthStore::open_app_data(Some(root), now(), &mut || 0.5);
+            current.data_mut().nickname = "Old".into();
+            let mut next = GrowthData::new(now(), &mut || 0.5);
+            let expected = if backup { "Mây" } else { "" };
+            next.nickname = expected.into();
+            current.replace(next, now(), 0, backup).unwrap();
+            drop(current);
+
+            let reopened = GrowthStore::open_app_data(Some(root), now(), &mut || 0.5);
+            assert_eq!(reopened.data().nickname, expected);
+            assert!(reopened.data().journal.is_empty());
+            assert_eq!(fs::read(legacy).unwrap(), b"broken JSON");
+            drop(reopened);
+
+            fs::remove_file(root.join("growth").join(SAVE_FILE)).unwrap();
+            let missing = GrowthStore::open_app_data(Some(root), now(), &mut || 0.5);
+            assert!(!missing.recovery_warning());
+            assert!(missing.data().journal.is_empty());
+        }
     }
 
     #[test]
