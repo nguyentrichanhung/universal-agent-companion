@@ -24,6 +24,7 @@ export interface PackView {
   schema_version: '1.0';
   id: string;
   name: string;
+  display_name?: string;
   version: string;
   canvas: { width: number; height: number };
   anchor: { x: number; y: number };
@@ -37,14 +38,18 @@ export interface Zone { id: string; x0: number; y0: number; x1: number; y1: numb
 export type DockSide = 'left' | 'right' | 'bottom';
 export interface DockPose { pose: string; inset: number }
 export type Dock = Partial<Record<DockSide, DockPose>>;
+export type MenuGrowth = 'feed' | 'poke' | 'praise';
 export type Effect = 'hearts' | 'anger' | 'sparkle';
 export interface Interactions {
+  bond?: { '3'?: { idle: string[] }; '5'?: { title: string }; '7'?: { egg: string } };
+  growth_poses?: Partial<Record<'levelup' | 'achievement' | 'hungry' | 'game_win' | 'game_lose', string>>;
+  games?: { memory_faces?: string[] };
   dock: Dock;
   zones: Zone[];
   busy_click: string[];
   burst: string[];
   drag: string | null;
-  menu: { id: string; label: string; poses: string[]; effect?: Effect | null }[];
+  menu: { id: string; label: string; poses: string[]; effect?: Effect | null; growth?: MenuGrowth }[];
   idle: { pose: string; months: number[] }[];
   night: string[];
   calendar: { date: string; poses: string[] }[];
