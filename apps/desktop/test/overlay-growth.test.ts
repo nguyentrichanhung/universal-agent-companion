@@ -49,7 +49,7 @@ const snapshot: UiSnapshot = {
   schema_version: '1.0', state: 'idle', seq: 1, active_sessions: 0, pending_approvals: 0,
   connection: 'listening', source: 'live', transient_until_ms: null,
 };
-async function overlay(options: { initial?: Partial<GrowthSummary>; mode?: string; dock?: 'left' | null; showBubble?: () => boolean | Promise<boolean> } = {}) {
+async function overlay(options: { initial?: Partial<GrowthSummary>; mode?: string; dock?: readonly [number, number] | null; showBubble?: () => boolean | Promise<boolean> } = {}) {
   vi.resetModules();
   vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
   vi.setSystemTime(new Date(2026, 11, 7, 7));
@@ -156,16 +156,16 @@ it.each(['preview', 'demo'] as const)('does not report interactions in %s', asyn
   expect(s.kinds()).toEqual([]);
 });
 
-it.each(['left', null] as const)('reports native drag once, and dock only on a successful side (%s)', async (dock) => {
+it.each([{ dock: [0, 0] }, { dock: null }] as const)('reports native drag once, and dock only on a successful snap ($dock)', async ({ dock }) => {
   const s = await overlay({ dock });
-  s.emit('tauri://move', { x: 9 });
+  s.emit('tauri://move', { x: 9, y: 0 });
   s.prefs({ reduced_motion: true });
   s.handlers.pointerdown({ button: 0, clientX: 10, clientY: 10 });
   s.handlers.pointermove({ buttons: 1, clientX: 20, clientY: 20 });
   await tick();
   s.handlers.pointerup({ button: 0 });
   await tick();
-  s.emit('tauri://move', { x: 99 });
+  s.emit('tauri://move', { x: 99, y: 0 });
   expect(s.kinds()).toEqual(dock ? ['drag', 'dock'] : ['drag']);
 });
 

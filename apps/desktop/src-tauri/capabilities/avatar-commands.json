@@ -9,6 +9,7 @@
     "allow-get-pack-view",
     "allow-get-prefs",
     "allow-start-drag",
+    "allow-resume-drag",
     "allow-drag-button-held",
     "allow-report-click",
     "allow-show-pose-menu",

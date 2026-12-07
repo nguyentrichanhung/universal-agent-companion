@@ -7,6 +7,7 @@ fn main() {
             "get_pack_view",
             "get_prefs",
             "start_drag",
+            "resume_drag",
             "drag_button_held",
             "report_click",
             "show_pose_menu",
