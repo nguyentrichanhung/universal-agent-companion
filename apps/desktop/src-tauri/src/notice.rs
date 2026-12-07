@@ -1,6 +1,6 @@
 use tauri::{
-    window::Color, AppHandle, LogicalPosition, LogicalSize, Manager, PhysicalPosition,
-    PhysicalSize, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
+    window::Color, AppHandle, LogicalSize, Manager, PhysicalPosition, PhysicalSize, WebviewUrl,
+    WebviewWindow, WebviewWindowBuilder,
 };
 use u2ac_companion_core::NoticeList;
 
@@ -52,17 +52,70 @@ fn notice_geometry(
     work_size: PhysicalSize<u32>,
     rows: usize,
     scale: f64,
-) -> (LogicalSize<f64>, LogicalPosition<f64>) {
-    let size = LogicalSize::new(WIDTH, notice_height(rows));
+) -> (PhysicalPosition<i32>, PhysicalSize<u32>) {
+    let size = LogicalSize::new(WIDTH, notice_height(rows)).to_physical(scale);
     let position = notice_position(
         avatar,
         avatar_size,
         work_pos,
         work_size,
-        size.to_physical(scale),
+        size,
         (GAP * scale).round() as i32,
     );
-    (size, position.to_logical(scale))
+    (position, size)
+}
+
+type NoticeRect = (PhysicalPosition<i32>, PhysicalSize<u32>);
+
+pub fn notice_rect(
+    main: &WebviewWindow,
+    list: &NoticeList,
+    avatar_visible: bool,
+) -> Option<NoticeRect> {
+    notice_plan(main, list, avatar_visible).map(|(rect, _)| rect)
+}
+
+fn notice_plan(
+    main: &WebviewWindow,
+    list: &NoticeList,
+    avatar_visible: bool,
+) -> Option<(NoticeRect, f64)> {
+    let rows = visible_rows(avatar_visible, list);
+    if rows == 0 {
+        return None;
+    }
+    let monitor = main.current_monitor().ok()??;
+    let work = monitor.work_area();
+    let scale = monitor.scale_factor();
+    let rect = notice_geometry(
+        main.outer_position().ok()?,
+        main.outer_size().ok()?,
+        work.position,
+        work.size,
+        rows,
+        scale,
+    );
+    Some((rect, scale))
+}
+
+// On GTK and Cocoa, Tao would convert physical values using the pane's old monitor.
+pub fn set_pane_geometry(
+    window: &WebviewWindow,
+    position: Option<PhysicalPosition<i32>>,
+    size: Option<PhysicalSize<u32>>,
+    _target_scale: f64,
+) -> tauri::Result<()> {
+    if let Some(position) = position {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        let position = position.to_logical::<f64>(_target_scale);
+        window.set_position(position)?;
+    }
+    if let Some(size) = size {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        let size = size.to_logical::<f64>(_target_scale);
+        window.set_size(size)?;
+    }
+    Ok(())
 }
 
 pub fn create_notice_window(main: &WebviewWindow) -> tauri::Result<()> {
@@ -125,38 +178,19 @@ pub fn sync_visibility(main: &WebviewWindow, list: &NoticeList, avatar_visible: 
     let Some(window) = main.app_handle().get_webview_window(NOTICE_WINDOW) else {
         return;
     };
-    let rows = visible_rows(avatar_visible, list);
-    if rows == 0 || !place_notice(main, &window, rows).unwrap_or(false) {
+    if !notice_plan(main, list, avatar_visible).is_some_and(|((position, size), scale)| {
+        set_pane_geometry(&window, Some(position), Some(size), scale).is_ok()
+    }) {
         let _ = window.hide();
     } else if !window.is_visible().unwrap_or(false) {
         let _ = window.show();
     }
 }
 
-fn place_notice(main: &WebviewWindow, window: &WebviewWindow, rows: usize) -> tauri::Result<bool> {
-    let Some(monitor) = main.current_monitor()? else {
-        return Ok(false);
-    };
-    let work = monitor.work_area();
-    let scale = monitor.scale_factor();
-    let (size, position) = notice_geometry(
-        main.outer_position()?,
-        main.outer_size()?,
-        work.position,
-        work.size,
-        rows,
-        scale,
-    );
-    window.set_size(size)?;
-    // The notice can still be on the old monitor; use the avatar monitor's scale.
-    window.set_position(position)?;
-    Ok(true)
-}
-
 #[cfg(test)]
 mod tests {
     use super::{notice_geometry, notice_height, visible_rows};
-    use tauri::{LogicalPosition, LogicalSize, PhysicalPosition as Pos, PhysicalSize as Size};
+    use tauri::{PhysicalPosition as Pos, PhysicalSize as Size};
     use u2ac_companion_core::{Notice, NoticeKind, NoticeList};
     use u2ac_event_protocol::event::Provider;
 
@@ -203,10 +237,7 @@ mod tests {
                 1,
                 1.0,
             ),
-            (
-                LogicalSize::new(360.0, 44.0),
-                LogicalPosition::new(568.0, 100.0)
-            )
+            (Pos::new(568, 100), Size::new(360, 44))
         );
     }
 
@@ -221,10 +252,7 @@ mod tests {
                 1,
                 1.0,
             ),
-            (
-                LogicalSize::new(360.0, 44.0),
-                LogicalPosition::new(1232.0, 100.0)
-            )
+            (Pos::new(1232, 100), Size::new(360, 44))
         );
     }
 
@@ -239,16 +267,13 @@ mod tests {
                 4,
                 1.0,
             ),
-            (
-                LogicalSize::new(360.0, 128.0),
-                LogicalPosition::new(1920.0, 872.0)
-            )
+            (Pos::new(1920, 872), Size::new(360, 128))
         );
     }
 
     #[test]
     fn notice_flips_left_at_double_scale() {
-        let (size, position) = notice_geometry(
+        let (position, size) = notice_geometry(
             Pos::new(3300, 200),
             Size::new(540, 540),
             Pos::new(0, 60),
@@ -256,7 +281,7 @@ mod tests {
             2,
             2.0,
         );
-        assert_eq!(size.to_physical::<u32>(2.0), Size::new(720, 144));
-        assert_eq!(position.to_physical::<i32>(2.0), Pos::new(2564, 200));
+        assert_eq!(size, Size::new(720, 144));
+        assert_eq!(position, Pos::new(2564, 200));
     }
 }
