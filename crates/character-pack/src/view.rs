@@ -28,6 +28,8 @@ pub struct PackView {
     pub schema_version: String,
     pub id: String,
     pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
     pub version: String,
     pub canvas: Canvas,
     pub anchor: Anchor,
@@ -94,6 +96,7 @@ pub fn pack_view(p: &ValidPack, url_for: impl Fn(&Path) -> String) -> PackView {
         schema_version: "1.0".into(),
         id: m.id.clone(),
         name: m.name.clone(),
+        display_name: m.display_name.clone(),
         version: m.version.clone(),
         canvas: Canvas {
             width: m.canvas.width,

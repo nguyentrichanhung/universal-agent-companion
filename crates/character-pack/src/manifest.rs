@@ -3,11 +3,25 @@ use std::collections::BTreeMap;
 use std::path::{Component, Path};
 use u2ac_event_protocol::presentation::PresentationState;
 
+fn present_option<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    T::deserialize(deserializer).map(Some)
+}
+
 #[derive(Debug, Deserialize, Serialize)]
 pub struct PackManifest {
     pub schema_version: String,
     pub id: String,
     pub name: String,
+    #[serde(
+        default,
+        deserialize_with = "present_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub display_name: Option<String>,
     pub version: String,
     pub canvas: Canvas,
     pub anchor: Anchor,
@@ -43,6 +57,112 @@ pub struct MenuItem {
     pub label: String,
     pub poses: Vec<String>,
     pub effect: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "present_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub growth: Option<MenuGrowth>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MenuGrowth {
+    Feed,
+    Poke,
+    Praise,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Bond {
+    #[serde(
+        rename = "3",
+        deserialize_with = "present_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub lv3: Option<BondIdle>,
+    #[serde(
+        rename = "5",
+        deserialize_with = "present_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub lv5: Option<BondTitle>,
+    #[serde(
+        rename = "7",
+        deserialize_with = "present_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub lv7: Option<BondEgg>,
+}
+impl Bond {
+    fn is_empty(&self) -> bool {
+        self.lv3.is_none() && self.lv5.is_none() && self.lv7.is_none()
+    }
+}
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct BondIdle {
+    pub idle: Vec<String>,
+}
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct BondTitle {
+    pub title: String,
+}
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct BondEgg {
+    pub egg: String,
+}
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct GrowthPoses {
+    #[serde(
+        deserialize_with = "present_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub levelup: Option<String>,
+    #[serde(
+        deserialize_with = "present_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub achievement: Option<String>,
+    #[serde(
+        deserialize_with = "present_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub hungry: Option<String>,
+    #[serde(
+        deserialize_with = "present_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub game_win: Option<String>,
+    #[serde(
+        deserialize_with = "present_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub game_lose: Option<String>,
+}
+impl GrowthPoses {
+    fn is_empty(&self) -> bool {
+        self.levelup.is_none()
+            && self.achievement.is_none()
+            && self.hungry.is_none()
+            && self.game_win.is_none()
+            && self.game_lose.is_none()
+    }
+}
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Games {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub memory_faces: Vec<String>,
+}
+impl Games {
+    fn is_empty(&self) -> bool {
+        self.memory_faces.is_empty()
+    }
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -79,6 +199,12 @@ pub struct CalendarEntry {
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Interactions {
+    #[serde(skip_serializing_if = "Bond::is_empty")]
+    pub bond: Bond,
+    #[serde(skip_serializing_if = "GrowthPoses::is_empty")]
+    pub growth_poses: GrowthPoses,
+    #[serde(skip_serializing_if = "Games::is_empty")]
+    pub games: Games,
     pub dock: Dock,
     pub zones: Vec<Zone>,
     pub busy_click: Vec<String>,
@@ -138,6 +264,13 @@ fn valid_date(date: &str) -> bool {
     (1..=12).contains(&month) && day >= 1 && day <= days[month as usize - 1]
 }
 
+fn valid_growth_text(s: &str) -> bool {
+    (1..=24).contains(&s.chars().count())
+        && !s.chars().any(|c| {
+            c.is_control() || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        })
+}
+
 fn check_interactions(m: &PackManifest) -> Result<(), String> {
     if m.poses.len() > MAX_POSES {
         return Err(format!("poses: tối đa {MAX_POSES} tư thế"));
@@ -164,6 +297,39 @@ fn check_interactions(m: &PackManifest) -> Result<(), String> {
             None => Ok(()),
         }
     };
+    if m.display_name
+        .as_deref()
+        .is_some_and(|s| !valid_growth_text(s))
+    {
+        return Err("display_name: phải có 1–24 ký tự an toàn".into());
+    }
+    if let Some(bond) = &i.bond.lv3 {
+        list("bond.3.idle", &bond.idle)?;
+    }
+    if let Some(bond) = &i.bond.lv5 {
+        if !valid_growth_text(&bond.title) {
+            return Err("interactions.bond.5.title: phải có 1–24 ký tự an toàn".into());
+        }
+    }
+    if let Some(bond) = &i.bond.lv7 {
+        list("bond.7.egg", std::slice::from_ref(&bond.egg))?;
+    }
+    for (name, pose) in [
+        ("levelup", &i.growth_poses.levelup),
+        ("achievement", &i.growth_poses.achievement),
+        ("hungry", &i.growth_poses.hungry),
+        ("game_win", &i.growth_poses.game_win),
+        ("game_lose", &i.growth_poses.game_lose),
+    ] {
+        list(&format!("growth_poses.{name}"), pose.as_slice())?;
+    }
+    let faces = &i.games.memory_faces;
+    if faces.len() > 16
+        || faces.iter().collect::<std::collections::HashSet<_>>().len() != faces.len()
+    {
+        return Err("interactions.games.memory_faces: tối đa 16 tư thế khác nhau".into());
+    }
+    list("games.memory_faces", faces)?;
     for (side, dock) in [
         ("left", &i.dock.left),
         ("right", &i.dock.right),
