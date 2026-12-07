@@ -4060,6 +4060,7 @@ dependencies = [
 name = "u2ac-companion-core"
 version = "0.2.0"
 dependencies = [
+ "chrono",
  "jsonschema",
  "serde",
  "serde_json",
