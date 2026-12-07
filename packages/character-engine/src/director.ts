@@ -1,8 +1,10 @@
 import { resolvePose } from './resolve';
-import type { PackView, PresentationState, UiSnapshot, Zone } from './types';
+import type { DockSide, PackView, PresentationState, Reaction, ReactionKind, UiSnapshot, Zone } from './types';
 
 export type Pose = ReturnType<typeof resolvePose> & {
-  reason: 'state' | 'variant' | 'drag' | 'reaction' | 'idle' | 'night' | 'calendar';
+  reason: 'state' | 'variant' | 'drag' | 'reaction' | 'dock' | 'idle' | 'night' | 'calendar';
+  inset: number;
+  dock: DockSide | null;
 };
 
 const REACTION_MS = 2600;
@@ -29,6 +31,7 @@ export class PoseDirector {
   private reaction?: { pose: string; until: number };
   private clicks: number[] = [];
   private dragging = false;
+  private dock: DockSide | null = null;
   private nextIdleAt = 0;
   private idleShow?: { pose: string; until: number };
   // Stable choice for a calendar day / night so the pose does not flicker each tick.
@@ -51,24 +54,29 @@ export class PoseDirector {
     if (previous !== snap.state) this.enter(snap.state, now, previous);
   }
 
-  click(nx: number, ny: number, now: number): void {
+  click(nx: number, ny: number, now: number): Reaction | undefined {
     const i = this.view?.interactions;
     if (!i || !this.snap) return;
     this.restartIdle(now);
     this.clicks = [...this.clicks.filter((t) => now - t < BURST_WINDOW_MS), now];
     if (this.clicks.length >= BURST_CLICKS && i.burst.length) {
       this.clicks = [];
-      return this.react(i.burst, now);
+      return this.react(i.burst, now, 'burst');
     }
-    if (!restful.has(this.snap.state)) return this.react(i.busy_click, now);
-    this.react(zoneAt(i.zones, nx, ny)?.poses ?? [], now);
+    if (!restful.has(this.snap.state)) return this.react(i.busy_click, now, 'busy');
+    return this.react(zoneAt(i.zones, nx, ny)?.poses ?? [], now, 'zone');
   }
 
-  menu(id: string, now: number): void {
+  menu(id: string, now: number): Reaction | undefined {
     const item = this.view?.interactions.menu.find((m) => m.id === id);
     if (!item) return;
     this.restartIdle(now);
-    this.react(item.poses, now);
+    const reaction = this.react(item.poses, now, 'menu');
+    return reaction && { ...reaction, effect: item.effect ?? 'sparkle' };
+  }
+
+  setDock(side: DockSide | null): void {
+    this.dock = side;
   }
 
   setDragging(on: boolean): void {
@@ -82,15 +90,20 @@ export class PoseDirector {
     const as = (pose: string | null | undefined, reason: Pose['reason']): Pose | undefined => {
       const resolved = pose ? view.poses[pose] : undefined;
       if (!resolved) return undefined;
-      return { ...base, asset: resolved.asset_url, animation: reducedMotion ? 'none' : resolved.animation, reason };
+      return { ...base, asset: resolved.asset_url, animation: reducedMotion ? 'none' : resolved.animation, reason, inset: 0, dock: null };
     };
-    const plain: Pose = { ...base, reason: 'state' };
+    const plain: Pose = { ...base, reason: 'state', inset: 0, dock: null };
     if (snap.source !== 'live' || attention.has(base.state)) return plain;
     const t = now.getTime();
     const i = view.interactions;
     if (this.dragging && i.drag) return as(i.drag, 'drag') ?? plain;
     if (this.reaction && t < this.reaction.until) return as(this.reaction.pose, 'reaction') ?? plain;
     this.reaction = undefined;
+    const dockPose = this.dock && i.dock?.[this.dock];
+    if (restful.has(base.state) && dockPose && this.dock) {
+      const pose = as(dockPose.pose, 'dock');
+      if (pose) return { ...pose, inset: dockPose.inset, dock: this.dock };
+    }
     const variant = (base.state === snap.state ? as(this.variant, 'variant') : undefined) ?? plain;
     return (restful.has(base.state) ? this.rest(now, as) : undefined) ?? variant;
   }
@@ -135,9 +148,13 @@ export class PoseDirector {
     this.nextIdleAt = now + IDLE_AFTER_MS;
   }
 
-  private react(poses: string[], now: number): void {
+  private react(poses: string[], now: number, kind: ReactionKind): Reaction | undefined {
     const pose = this.choose(poses);
-    if (pose) this.reaction = { pose, until: now + REACTION_MS };
+    if (!pose) return undefined;
+    this.reaction = { pose, until: now + REACTION_MS };
+    if (!this.view?.poses[pose] || !this.snap || this.snap.source !== 'live' ||
+        attention.has(this.snap.state) || (this.dragging && this.view.interactions.drag)) return undefined;
+    return { kind, effect: null };
   }
 
   private stick(key: string, poses: string[]): string {
