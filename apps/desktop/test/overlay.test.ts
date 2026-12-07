@@ -1,4 +1,4 @@
-import { expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { UiSnapshot } from '@u2ac/character-engine';
 import view from '../../../fixtures/golden/pack-view.test-pack.json';
 import { invoke } from '@tauri-apps/api/core';
@@ -6,6 +6,20 @@ import { listen } from '@tauri-apps/api/event';
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
 vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn() }));
+
+const intervals: ReturnType<typeof setInterval>[] = [];
+const realSetInterval = globalThis.setInterval;
+beforeEach(() => {
+  vi.spyOn(globalThis, 'setInterval').mockImplementation(((...args: Parameters<typeof setInterval>) => {
+    const interval = realSetInterval(...args);
+    intervals.push(interval);
+    return interval;
+  }) as typeof setInterval);
+});
+afterEach(() => {
+  intervals.splice(0).forEach(clearInterval);
+  vi.restoreAllMocks();
+});
 
 it('retires the previous pose and shows the error badge when decoding fails', async () => {
   const broken = 'broken.png';
@@ -262,5 +276,93 @@ it('pointer_move_without_button_ends_drag', async () => {
     await vi.waitFor(() => expect(shown()).toEqual(['d.png']));
     handlers.pointermove({ buttons: 0, clientX: 130, clientY: 130 });
     await vi.waitFor(() => expect(shown()).toEqual([view.states.idle.asset_url]));
+  } finally { vi.unstubAllGlobals(); }
+});
+
+async function setupMode(source: UiSnapshot['source'], state: UiSnapshot['state'], scale: number) {
+  vi.resetModules();
+  class ImageStub {
+    src = ''; hidden = true; className = '';
+    getAttribute() { return this.src; }
+    async decode() {}
+  }
+  const layers = [new ImageStub(), new ImageStub()];
+  const mode = { hidden: true, textContent: '' };
+  const glow = { hidden: true };
+  vi.stubGlobal('Image', ImageStub);
+  vi.stubGlobal('document', {
+    querySelectorAll: () => layers,
+    querySelector: (id: string) => id === '#mode' ? mode : id === '#glow' ? glow : id === '#badge' ? { hidden: true, dataset: {}, setAttribute() {} } : {},
+    addEventListener() {},
+    documentElement: { classList: { toggle() {} } },
+  });
+  const snapshot: UiSnapshot = { schema_version: '1.0', state, seq: 1, active_sessions: 0, pending_approvals: 0, connection: 'listening', source, transient_until_ms: null };
+  let update!: (event: { payload: UiSnapshot }) => void;
+  let prefs!: (event: { payload: unknown }) => void;
+  vi.mocked(listen).mockImplementation(async (name, handler) => {
+    if (name === 'u2ac://snapshot') update = handler as typeof update;
+    if (name === 'u2ac://prefs') prefs = handler as typeof prefs;
+    return () => {};
+  });
+  vi.mocked(invoke).mockImplementation(async (cmd) => {
+    if (cmd === 'get_prefs') return { reduced_motion: false, scale, docked: null, keyboard_mode: false };
+    if (cmd === 'get_snapshot') return snapshot;
+    return view;
+  });
+  await import('../src/overlay');
+  await vi.waitFor(() => expect(layers.some((layer) => !layer.hidden)).toBe(true));
+  let seq = 1;
+  return { mode, glow, update: (next: Partial<UiSnapshot>) => update({ payload: { ...snapshot, ...next, seq: ++seq } }), prefs: (nextScale: number) => prefs({ payload: { reduced_motion: false, scale: nextScale, docked: null, keyboard_mode: false } }) };
+}
+
+it('label_preview_beats_busy', async () => {
+  try {
+    const { mode, update } = await setupMode('preview', 'working', 0.5);
+    expect(mode).toMatchObject({ hidden: false, textContent: 'Xem trước' });
+    update({ source: 'demo' });
+    expect(mode).toMatchObject({ hidden: false, textContent: 'Kịch bản mẫu' });
+  } finally { vi.unstubAllGlobals(); }
+});
+
+it('label_busy_live_shows_dang_lam', async () => {
+  try {
+    const { mode } = await setupMode('live', 'working', 1);
+    expect(mode).toMatchObject({ hidden: false, textContent: 'Đang làm' });
+  } finally { vi.unstubAllGlobals(); }
+});
+
+it('label_hidden_in_mini', async () => {
+  try {
+    const { mode, glow, prefs } = await setupMode('live', 'working', 1);
+    prefs(0.5);
+    expect(mode.hidden).toBe(true);
+    expect(glow.hidden).toBe(false);
+    prefs(0.75);
+    expect(mode.textContent).toBe('Đang làm');
+  } finally { vi.unstubAllGlobals(); }
+});
+
+it('label_empty_when_idle', async () => {
+  try {
+    const { mode } = await setupMode('live', 'idle', 1);
+    expect(mode).toMatchObject({ hidden: true, textContent: '' });
+  } finally { vi.unstubAllGlobals(); }
+});
+
+it('glow_only_for_live_busy_states', async () => {
+  try {
+    const { glow, update } = await setupMode('live', 'idle', 1);
+    for (const state of ['processing', 'planning', 'working', 'coding', 'reading', 'searching', 'terminal', 'testing', 'multi_agent'] as const) {
+      update({ state, source: 'live' });
+      expect(glow.hidden, state).toBe(false);
+      update({ state, source: 'preview' });
+      expect(glow.hidden, `${state} preview`).toBe(true);
+      update({ state, source: 'demo' });
+      expect(glow.hidden, `${state} demo`).toBe(true);
+    }
+    for (const state of ['waiting', 'idle', 'completed', 'error', 'disconnected'] as const) {
+      update({ state, source: 'live' });
+      expect(glow.hidden, state).toBe(true);
+    }
   } finally { vi.unstubAllGlobals(); }
 });
