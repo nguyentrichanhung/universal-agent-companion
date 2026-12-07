@@ -72,6 +72,8 @@ export class SpeechDirector {
   private offerId = 0;
   private readonly history = new Map<string, string[]>();
   private readonly spokenDates = new Set<string>();
+  // A spent run may return after a newer overlapping tool stops winning.
+  private readonly spentToolRuns = new Set<string>();
   private lastSpoken = -Infinity;
   private lastCare = -Infinity;
 
@@ -289,12 +291,14 @@ export class SpeechDirector {
     const category = context?.tool_category ?? tool_category;
     const run = this.workKind;
     const current = run && !run.spent && run.key === `work.kind.${context?.tool_kind}` &&
-      run.category === category && run.id === context?.tool_run_id;
+      run.category === category && run.id === context?.tool_run_id &&
+      (run.id === undefined || !this.spentToolRuns.has(run.id));
     const forTool = (key: string): Candidate | undefined => {
       const candidate = this.scheduled(key, 'work', now, mode);
       if (!candidate || !current) return candidate;
       return { ...candidate, commit: (at) => {
-        run.spent = true;
+        if (run.id === undefined) run.spent = true;
+        else this.spentToolRuns.add(run.id);
         candidate.commit?.(at);
       } };
     };

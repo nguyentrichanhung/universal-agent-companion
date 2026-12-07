@@ -83,8 +83,8 @@ it('keeps the topic tier across work windows and avoids repeats within that tier
   }
 });
 
-it('tries kind dialogue again only when the winning tool run changes', () => {
-  const { pick } = speech({ 'work.kind.review': [{ text: 'review' }], 'work.tool.shell': [{ text: 'shell' }] });
+it('tries kind dialogue for each new run but not when a spent run returns', () => {
+  const { director, pick } = speech({ 'work.kind.review': [{ text: 'review' }], 'work.tool.shell': [{ text: 'shell' }] });
   const input = (id: number, activity_seq: number): UiSnapshot => ({ ...terminal, activity_seq, context: {
     ...terminal.context, tool_run_id: toolRunId(id),
   } });
@@ -94,6 +94,11 @@ it('tries kind dialogue again only when the winning tool run changes', () => {
   expect(pick(40_000, input(2, 3))).toBeNull();
   expect(pick(45_000, input(2, 4))?.key).toBe('work.kind.review');
   expect(pick(60_000, input(2, 5))?.key).toBe('work.tool.shell');
+  // B completes, exposing the same still-active A run.
+  expect(pick(75_000, input(1, 6))?.key).toBe('work.tool.shell');
+  director.pause();
+  expect(pick(80_000, input(1, 6))).toBeNull();
+  expect(pick(95_000, input(1, 6))?.key).toBe('work.tool.shell');
 });
 
 it('kind_lasts_for_tool_and_keeps_priority', () => {
