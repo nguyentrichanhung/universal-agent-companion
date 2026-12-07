@@ -32,7 +32,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; img-src 'self' asset: http://asset.localhost",
+      "csp": "default-src 'self'; img-src 'self' asset: http://asset.localhost; media-src 'self' asset: http://asset.localhost",
       "assetProtocol": {
         "enable": true
       },
@@ -49,6 +49,7 @@
     "active": true,
     "linux": {
       "deb": {
+        "depends": ["gstreamer1.0-plugins-good"],
         "files": {
           "/usr/share/u2ac/plugin": "../../../integrations/plugin"
         }

@@ -1,9 +1,12 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Component, Path};
-use u2ac_event_protocol::presentation::PresentationState;
+use u2ac_event_protocol::{
+    event::{Keyword, ToolKind},
+    presentation::PresentationState,
+};
 
-fn present_option<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+pub(crate) fn present_option<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
 where
     D: serde::Deserializer<'de>,
     T: Deserialize<'de>,
@@ -217,6 +220,12 @@ pub struct Interactions {
     pub night: Vec<String>,
     pub calendar: Vec<CalendarEntry>,
     pub variants: BTreeMap<String, Vec<String>>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub keyword_poses: BTreeMap<Keyword, String>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub tool_kind_poses: BTreeMap<ToolKind, String>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub weather_poses: BTreeMap<String, Vec<String>>,
 }
 
 const ANIMATIONS: [&str; 5] = [
@@ -225,6 +234,9 @@ const ANIMATIONS: [&str; 5] = [
     "sway-soft",
     "hop-soft",
     "react-soft",
+];
+pub(crate) const WEATHER_KINDS: &[&str] = &[
+    "sunny", "cloudy", "rain", "snow", "thunder", "fog", "hot", "cold", "wind",
 ];
 const MAX_POSES: usize = 128;
 const MAX_ZONES: usize = 16;
@@ -406,6 +418,18 @@ fn check_interactions(m: &PackManifest) -> Result<(), String> {
             ));
         }
         list("calendar", &entry.poses)?;
+    }
+    for pose in i.keyword_poses.values() {
+        list("keyword_poses", std::slice::from_ref(pose))?;
+    }
+    for pose in i.tool_kind_poses.values() {
+        list("tool_kind_poses", std::slice::from_ref(pose))?;
+    }
+    for (kind, ids) in &i.weather_poses {
+        if !WEATHER_KINDS.contains(&kind.as_str()) {
+            return Err("interactions.weather_poses: loại thời tiết không hợp lệ".into());
+        }
+        list(&format!("weather_poses.{kind}"), ids)?;
     }
     for (state, ids) in &i.variants {
         let allowed = PresentationState::ALL.iter().any(|s| s.as_str() == state)

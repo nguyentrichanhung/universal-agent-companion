@@ -1,10 +1,11 @@
-use crate::body::DockSide;
+use crate::{body::DockSide, weather::WeatherCity};
 use serde::{Deserialize, Serialize};
 use std::{
     fs::{self, File, OpenOptions},
     io::{self, Write},
     path::Path,
 };
+use u2ac_event_protocol::features::HookFeatures;
 use u2ac_event_protocol::socket::parent_dir;
 use uuid::Uuid;
 
@@ -15,6 +16,39 @@ pub enum SpeechMode {
     Chatty,
     Quiet,
     Silent,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Feature {
+    PromptTopics,
+    ShellKinds,
+    Weather,
+    Voice,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct FeatureFlags {
+    pub prompt_topics: bool,
+    pub shell_kinds: bool,
+    pub weather: bool,
+    pub voice: bool,
+}
+
+impl FeatureFlags {
+    fn flag_mut(&mut self, feature: Feature) -> &mut bool {
+        match feature {
+            Feature::PromptTopics => &mut self.prompt_topics,
+            Feature::ShellKinds => &mut self.shell_kinds,
+            Feature::Weather => &mut self.weather,
+            Feature::Voice => &mut self.voice,
+        }
+    }
+
+    pub fn contains(mut self, feature: Feature) -> bool {
+        *self.flag_mut(feature)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
@@ -30,6 +64,11 @@ pub struct Prefs {
     pub keyboard_mode: bool,
     pub speech_mode: SpeechMode,
     pub speech_address: Option<String>,
+    pub features: FeatureFlags,
+    pub feature_consents: FeatureFlags,
+    pub weather_city: Option<WeatherCity>,
+    #[serde(deserialize_with = "voice_volume")]
+    pub voice_volume: u8,
 }
 
 impl Default for Prefs {
@@ -45,8 +84,36 @@ impl Default for Prefs {
             keyboard_mode: false,
             speech_mode: SpeechMode::default(),
             speech_address: None,
+            features: FeatureFlags::default(),
+            feature_consents: FeatureFlags::default(),
+            weather_city: None,
+            voice_volume: 60,
         }
     }
+}
+
+impl Prefs {
+    pub fn feature_enabled(&self, feature: Feature) -> bool {
+        self.features.contains(feature) && self.feature_consents.contains(feature)
+    }
+
+    pub fn set_feature(&mut self, feature: Feature, enabled: bool) {
+        *self.features.flag_mut(feature) = enabled;
+        if enabled {
+            *self.feature_consents.flag_mut(feature) = true;
+        }
+    }
+
+    pub fn hook_features(&self) -> HookFeatures {
+        HookFeatures {
+            prompt_topics: self.feature_enabled(Feature::PromptTopics),
+            shell_kinds: self.feature_enabled(Feature::ShellKinds),
+        }
+    }
+}
+
+fn voice_volume<'de, D: serde::Deserializer<'de>>(value: D) -> Result<u8, D::Error> {
+    i64::deserialize(value).map(|volume| volume.clamp(0, 100) as u8)
 }
 
 fn lock_prefs(path: &Path) -> io::Result<File> {

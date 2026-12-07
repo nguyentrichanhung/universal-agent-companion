@@ -50,7 +50,7 @@ fn cargo_fallback_is_locked_and_offline() {
     script(
         &d.join("bin/cargo"),
         // The probe `view` succeeds like a current CLI; the real install then fails.
-        "printf '%s\\n' \"$@\" > \"$TEST_DIR/args\"; case \" $* \" in *' view '*) echo '{\"poses\":{\"probe\":{}},\"dialogue\":{\"lines\":{\"idle.chat\":[{\"text\":\"probe dialogue\",\"pose\":\"probe\"}]}}}'; exit 0;; esac; exit 1",
+        "printf '%s\\n' \"$@\" > \"$TEST_DIR/args\"; case \" $* \" in *' view '*) echo '{\"poses\":{\"probe\":{}},\"dialogue\":{\"lines\":{\"idle.chat\":[{\"text\":\"probe dialogue\",\"pose\":\"probe\",\"audio\":{\"anh\":\"voice/anh/probe.mp3\",\"chị\":\"voice/chi/probe.mp3\"}}]}}}'; exit 0;; esac; exit 1",
     );
     // An installed u2ac-pack (e.g. from the .deb in /usr/bin) would bypass the fallback,
     // so expose only the tools the script needs.
@@ -289,11 +289,13 @@ fn dialogue_comes_from_repo_and_old_cli_or_missing_dialogue_is_refused() {
     fs::create_dir_all(repo.join("tools")).unwrap();
     fs::create_dir_all(repo.join("schemas/examples")).unwrap();
     fs::create_dir_all(repo.join("characters/rose-chibi")).unwrap();
-    fs::copy(
-        "../../tools/install-rose-chibi.sh",
-        repo.join("tools/install-rose-chibi.sh"),
-    )
-    .unwrap();
+    for tool in ["install-rose-chibi.sh", "rose_pack_staging.py"] {
+        fs::copy(
+            Path::new("../../tools").join(tool),
+            repo.join("tools").join(tool),
+        )
+        .unwrap();
+    }
     let mut manifest: serde_json::Value = serde_json::from_str(include_str!(
         "../../../schemas/examples/rose-chibi.manifest.v1.json"
     ))
@@ -344,5 +346,42 @@ fn dialogue_comes_from_repo_and_old_cli_or_missing_dialogue_is_refused() {
         fs::read(data.join("characters/rose-chibi/dialogue.vi.json")).unwrap(),
         dialogue
     );
+    let audio_dialogue = r#"{"schema_version":"1.0","address":{"default":"anh","choices":["anh","chị"]},"lines":{"idle.chat":[{"text":"Xin chào","audio":{"anh":"voice/anh/a.mp3","chị":"voice/chi/b.mp3"}}]}}"#;
+    for clip in ["voice/anh/a.mp3", "voice/chi/b.mp3"] {
+        let clip_path = repo.join("characters/rose-chibi").join(clip);
+        fs::create_dir_all(clip_path.parent().unwrap()).unwrap();
+        fs::write(clip_path, b"ID3fixture").unwrap();
+    }
+    fs::write(&path, audio_dialogue).unwrap();
+    let output = run();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        fs::read(data.join("characters/rose-chibi/voice/anh/a.mp3")).unwrap(),
+        b"ID3fixture"
+    );
+    let prefs = fs::read(config.join("prefs.json")).unwrap();
+    let clip = repo.join("characters/rose-chibi/voice/anh/a.mp3");
+    fs::remove_file(&clip).unwrap();
+    std::os::unix::fs::symlink(repo.join("characters/rose-chibi/voice/chi/b.mp3"), &clip).unwrap();
+    assert!(!run().status.success());
+    assert_eq!(fs::read(config.join("prefs.json")).unwrap(), prefs);
+    fs::remove_file(&clip).unwrap();
+    fs::write(&clip, b"ID3fixture").unwrap();
+    fs::write(
+        &path,
+        audio_dialogue.replace("voice/anh/a.mp3", "voice/anh/../../escape.mp3"),
+    )
+    .unwrap();
+    assert!(!run().status.success());
+    assert_eq!(fs::read(config.join("prefs.json")).unwrap(), prefs);
+    fs::write(&path, audio_dialogue).unwrap();
+    fs::remove_file(d.join("bin/u2ac-pack")).unwrap();
+    script(&d.join("bin/u2ac-pack"), "echo '{\"poses\":{\"probe\":{}},\"dialogue\":{\"lines\":{\"idle.chat\":[{\"text\":\"probe dialogue\",\"pose\":\"probe\"}]}}}'");
+    assert!(!run().status.success());
+    assert_eq!(fs::read(config.join("prefs.json")).unwrap(), prefs);
     fs::remove_dir_all(d).unwrap();
 }

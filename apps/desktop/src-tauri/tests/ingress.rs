@@ -1025,3 +1025,132 @@ fn rebind_after_path_loss_keeps_an_occupied_path() {
         },
     );
 }
+
+#[test]
+fn startup_and_rebind_publish_only_owned_socket_flags() {
+    use std::sync::{Arc, Mutex};
+    use u2ac_desktop::{
+        extended::HookPublisher,
+        prefs::{self, Feature, Prefs},
+    };
+    use u2ac_event_protocol::features::{read_features, HookFeatures};
+
+    let dir = TestDir::new();
+    let socket = dir.path().join("events.sock");
+    let flags_file = dir.path().join("features.json");
+    fs::write(&socket, "not a socket").unwrap();
+    let (tx, rx) = mpsc::channel();
+    let publisher = Arc::new(Mutex::new(HookPublisher::default()));
+    let mut prefs = Prefs::default();
+    prefs.set_feature(Feature::PromptTopics, true);
+    let flags = prefs.hook_features();
+    let mut unchanged = Prefs::default();
+    let path = dir.path().join("prefs.json");
+    assert!(publisher
+        .lock()
+        .unwrap()
+        .commit(
+            &mut unchanged,
+            prefs.clone(),
+            Some(&path),
+            Feature::PromptTopics,
+            true
+        )
+        .is_err());
+    assert!(!unchanged.features.prompt_topics && !unchanged.feature_consents.prompt_topics);
+    assert!(!path.exists());
+    u2ac_desktop::ingress::spawn_with_owned_socket(
+        socket.clone(),
+        EventInbox::default(),
+        tx,
+        None,
+        {
+            let publisher = Arc::clone(&publisher);
+            move |owned| {
+                let mut publisher = publisher.lock().unwrap();
+                publisher.bind(owned);
+                publisher.publish(flags).unwrap();
+            }
+        },
+    );
+    assert!(matches!(
+        rx.recv_timeout(WAIT).unwrap(),
+        IngressStatus::Error(_)
+    ));
+    assert!(!flags_file.exists());
+    fs::remove_file(&socket).unwrap();
+    assert_eq!(rx.recv_timeout(WAIT).unwrap(), IngressStatus::Listening);
+    assert_eq!(read_features(&socket), flags);
+    assert_eq!(
+        fs::metadata(&flags_file).unwrap().permissions().mode() & 0o7777,
+        0o600
+    );
+
+    let (tx2, rx2) = mpsc::channel();
+    let competing = u2ac_desktop::ingress::spawn_with_owned_socket(
+        socket.clone(),
+        EventInbox::default(),
+        tx2,
+        None,
+        |_| panic!("second bind stole the socket"),
+    );
+    assert!(matches!(
+        rx2.recv_timeout(WAIT).unwrap(),
+        IngressStatus::Error(_)
+    ));
+    assert_eq!(read_features(&socket), flags);
+    drop(rx2);
+    competing.join().unwrap();
+
+    // Rebind on the original thread. A removed path no longer authorizes mutations.
+    fs::remove_file(&socket).unwrap();
+    assert!(publisher
+        .lock()
+        .unwrap()
+        .publish(HookFeatures::default())
+        .is_err());
+    assert!(matches!(
+        rx.recv_timeout(WAIT).unwrap(),
+        IngressStatus::Error(_)
+    ));
+    assert_eq!(rx.recv_timeout(WAIT).unwrap(), IngressStatus::Listening);
+    assert_eq!(read_features(&socket), flags);
+    prefs.set_feature(Feature::PromptTopics, false);
+
+    publisher
+        .lock()
+        .unwrap()
+        .commit(
+            &mut prefs.clone(),
+            prefs.clone(),
+            Some(&path),
+            Feature::PromptTopics,
+            false,
+        )
+        .unwrap();
+    assert_eq!(read_features(&socket), HookFeatures::default());
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&fs::read(&flags_file).unwrap()).unwrap()
+            ["prompt_topics"],
+        false
+    );
+    assert!(!prefs::load(&path).unwrap().features.prompt_topics);
+    let mut next = prefs.clone();
+    next.set_feature(Feature::PromptTopics, true);
+    let path_cannot_save = socket.join("prefs.json");
+    assert!(publisher
+        .lock()
+        .unwrap()
+        .commit(
+            &mut prefs,
+            next,
+            Some(&path_cannot_save),
+            Feature::PromptTopics,
+            true
+        )
+        .is_err());
+    assert!(!prefs.features.prompt_topics);
+    assert_eq!(read_features(&socket), HookFeatures::default());
+    publisher.lock().unwrap().shutdown();
+    assert!(!flags_file.exists());
+}

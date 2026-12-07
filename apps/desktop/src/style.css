@@ -115,3 +115,59 @@
 .overlay.opaque-backdrop[data-dock='left'] body { border-top-left-radius: 0; border-bottom-left-radius: 0; border-left: 0; }
 .overlay.opaque-backdrop[data-dock='right'] body { border-top-right-radius: 0; border-bottom-right-radius: 0; border-right: 0; }
 .overlay.opaque-backdrop[data-dock='bottom'] body { border-bottom-left-radius: 0; border-bottom-right-radius: 0; border-bottom: 0; }
+
+/* Same frame as the character, below reactions and the attention badge. */
+#weather-effects { position: absolute; inset: 0; overflow: hidden; pointer-events: none; border-radius: inherit; }
+.weather-frost { position: absolute; inset: 0; box-shadow: inset 0 0 7vmin 4vmin #b9e5ff; }
+.weather-particle {
+  position: absolute;
+  left: var(--weather-x);
+  top: var(--weather-y);
+  animation: var(--weather-animation) var(--weather-period) linear var(--weather-delay) infinite;
+}
+.weather-rain, .weather-thunder {
+  top: -8%; width: 0.5vmin; height: 7vmin; border-radius: 1vmin;
+  background: #82c8ee; --weather-animation: weather-fall;
+}
+.weather-thunder { background: #c2c5fb; --weather-period: 0.8s; }
+.weather-thunder:first-child {
+  top: 8%; left: 72%; width: 9vmin; height: 19vmin;
+  background: #f2e2a3; clip-path: polygon(58% 0, 100% 0, 65% 40%, 94% 40%, 13% 100%, 40% 55%, 8% 55%);
+  --weather-animation: weather-lightning; --weather-period: 6s;
+}
+.weather-snow {
+  top: -8%; width: 1.3vmin; height: 1.3vmin; border-radius: 50%;
+  background: #f3fbff; --weather-animation: weather-fall; --weather-period: 4s;
+}
+.weather-wind {
+  left: -15%; width: 14vmin; height: 0.4vmin; border-radius: 1vmin;
+  background: #d5f5ff; --weather-animation: weather-drift;
+}
+.weather-fog {
+  left: -45%; width: 44vmin; height: 8vmin;
+  background: radial-gradient(ellipse, #deedf4bb, transparent 72%);
+  --weather-animation: weather-drift; --weather-period: 6s;
+}
+.weather-hot {
+  width: 12vmin; height: 12vmin;
+  background: radial-gradient(circle, #ffbe5870, transparent 70%);
+  --weather-animation: weather-rise;
+}
+@keyframes weather-fall {
+  from { transform: translate(0, 0) rotate(12deg); opacity: 0.65; }
+  to { transform: translate(-16vw, 114vh) rotate(12deg); opacity: 0.15; }
+}
+@keyframes weather-drift {
+  from { transform: translateX(0); opacity: 0.55; }
+  to { transform: translateX(145vw); opacity: 0; }
+}
+@keyframes weather-rise {
+  from { transform: translateY(5vh); opacity: 0; }
+  45% { opacity: 0.7; }
+  to { transform: translateY(-13vh); opacity: 0; }
+}
+
+@keyframes weather-lightning {
+  0%, 12%, 100% { opacity: 0; }
+  5% { opacity: 0.65; }
+}

@@ -13,6 +13,7 @@
     "source": {"enum": ["live", "preview", "demo"]},
     "transient_until_ms": {"type": ["integer", "null"], "minimum": 0},
     "seq": {"type": "integer", "minimum": 0},
+    "context": {"type": "object", "additionalProperties": false, "minProperties": 1, "dependencies": {"tool_run_id": ["tool_kind"]}, "properties": {"topic": {"enum": ["code", "bug", "deploy", "data", "write", "research", "general"]}, "keyword_cue": {"type": "object", "additionalProperties": false, "required": ["event_id", "ids"], "properties": {"event_id": {"type": "string", "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"}, "ids": {"type": "array", "minItems": 1, "maxItems": 3, "uniqueItems": true, "items": {"enum": ["thanks", "tired", "hungry", "goodnight", "cheer", "help", "praise", "hug", "cute", "morning", "worker", "slack", "ddl", "cake", "crazy", "flag", "bugtalk", "kyun", "omg", "doge", "sike", "worship", "peace", "doubt", "wakuwaku", "smilepain", "ojisan", "deploy", "meeting", "review"]}}}}, "tool_kind": {"enum": ["review", "deploy", "debug"]}, "tool_run_id": {"type": "string", "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"}, "tool_category": {"enum": ["read", "code_edit", "search", "shell", "test", "mcp", "subagent", "other"]}}},
     "tool_category": {"enum": ["read", "code_edit", "search", "shell", "test", "mcp", "subagent", "other"]},
     "activity_seq": {"type": "integer", "minimum": 0}
   }

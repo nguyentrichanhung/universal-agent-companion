@@ -19,6 +19,7 @@ use std::{
 use u2ac_companion_core::QUEUE_CAP;
 use u2ac_event_protocol::{
     event::{validate, AgentEvent, Provider},
+    features::HookFeatures,
     socket::{parent_dir, peer_uid, private_dir_ok, try_read_lines, DeadlineReader},
 };
 
@@ -66,6 +67,7 @@ struct InboxState {
     pending: VecDeque<(u64, ReceivedEvent)>,
     dropped: u64,
     stats: ProviderStats,
+    hooks: HookFeatures,
 }
 
 impl InboxState {
@@ -162,8 +164,17 @@ impl EventInbox {
         seq
     }
 
-    pub fn push(&self, seq: u64, event: AgentEvent) {
+    pub(crate) fn set_hook_features(&self, flags: HookFeatures) {
         let mut state = self.shared.0.lock().unwrap();
+        state.hooks = flags;
+        for (_, received) in &mut state.pending {
+            mask_hints(&mut received.event, flags);
+        }
+    }
+
+    pub fn push(&self, seq: u64, mut event: AgentEvent) {
+        let mut state = self.shared.0.lock().unwrap();
+        mask_hints(&mut event, state.hooks);
         let received_ms = self.now_ms();
         let stats = match event.provider {
             Provider::Claude => &mut state.stats.claude,
@@ -218,6 +229,32 @@ impl EventInbox {
     }
 }
 
+pub(crate) fn mask_hints(event: &mut AgentEvent, flags: HookFeatures) {
+    if !flags.prompt_topics {
+        event.payload.topic = None;
+        event.payload.keywords.clear();
+    }
+    if !flags.shell_kinds {
+        event.payload.tool_kind = None;
+    }
+}
+
+/// Identity verified by the listener's startup probe, not re-captured by the callback.
+pub struct OwnedSocket {
+    path: PathBuf,
+    identity: (u64, u64),
+}
+
+impl OwnedSocket {
+    pub(crate) fn checked_path(&self) -> io::Result<&Path> {
+        if socket_identity(&self.path)? == self.identity {
+            Ok(&self.path)
+        } else {
+            Err(io::ErrorKind::AddrNotAvailable.into())
+        }
+    }
+}
+
 pub fn spawn(path: PathBuf, events: EventInbox, status: Sender<IngressStatus>) -> JoinHandle<()> {
     spawn_with_control(path, events, status, None)
 }
@@ -228,6 +265,28 @@ pub fn spawn_with_control(
     events: EventInbox,
     status: Sender<IngressStatus>,
     controls: Option<Sender<ControlMsg>>,
+) -> JoinHandle<()> {
+    spawn_with_control_and_on_bound(path, events, status, controls, |_| {})
+}
+
+pub fn spawn_with_control_and_on_bound(
+    path: PathBuf,
+    events: EventInbox,
+    status: Sender<IngressStatus>,
+    controls: Option<Sender<ControlMsg>>,
+    on_bound: impl Fn(&Path) + Send + 'static,
+) -> JoinHandle<()> {
+    spawn_with_owned_socket(path, events, status, controls, move |socket| {
+        on_bound(&socket.path)
+    })
+}
+
+pub fn spawn_with_owned_socket(
+    path: PathBuf,
+    events: EventInbox,
+    status: Sender<IngressStatus>,
+    controls: Option<Sender<ControlMsg>>,
+    on_bound: impl Fn(OwnedSocket) + Send + 'static,
 ) -> JoinHandle<()> {
     let controls = controls.filter(|_| env::var("U2AC_TEST_CONTROL").as_deref() == Ok("1"));
     thread::spawn(move || {
@@ -241,6 +300,10 @@ pub fn spawn_with_control(
             let error = match bound {
                 Ok(bound) => {
                     owned_once = true;
+                    on_bound(OwnedSocket {
+                        path: path.clone(),
+                        identity: bound.identity,
+                    });
                     if status.send(IngressStatus::Listening).is_err() {
                         return;
                     }

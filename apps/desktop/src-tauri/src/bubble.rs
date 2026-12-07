@@ -95,6 +95,8 @@ struct Payload {
     mini: bool,
     reduced_motion: bool,
     visible: bool,
+    #[serde(skip)]
+    voice_id: Option<u64>,
 }
 
 struct Line {
@@ -148,6 +150,10 @@ impl Lifecycle {
 
     fn clear_generation(&mut self, generation: u64) -> bool {
         self.line_mut(generation).is_some() && self.hard_hide()
+    }
+
+    fn voice_id(&self) -> Option<u64> {
+        self.active.as_ref().and_then(|line| line.payload.voice_id)
     }
 
     fn hard_hide(&mut self) -> bool {
@@ -318,6 +324,7 @@ pub(super) fn dispatch_test_line(app: &AppHandle) {
             mini: false,
             reduced_motion: true,
             visible: true,
+            voice_id: None,
         },
     )
     .unwrap();
@@ -368,8 +375,15 @@ fn placement(
     Ok((slot, scale))
 }
 
-fn hide_window(window: &WebviewWindow) -> Result<(), &'static str> {
+fn stop_voice(window: &WebviewWindow, voice_id: Option<u64>) {
+    if let Some(id) = voice_id {
+        let _ = window.emit_to("main", "u2ac://bubble-hidden", id);
+    }
+}
+
+fn hide_window(window: &WebviewWindow, voice_id: Option<u64>) -> Result<(), &'static str> {
     let hidden = window.hide().map_err(|_| NATIVE_ERROR);
+    stop_voice(window, voice_id);
     let cleared = dispatch(
         window,
         &Payload {
@@ -378,6 +392,7 @@ fn hide_window(window: &WebviewWindow) -> Result<(), &'static str> {
             mini: false,
             reduced_motion: true,
             visible: false,
+            voice_id: None,
         },
     );
     hidden.and(cleared)
@@ -390,6 +405,9 @@ impl Bubble {
         main: &WebviewWindow,
         enabled: bool,
     ) -> Result<(), &'static str> {
+        if !enabled {
+            self.hard_hide()?;
+        }
         let mut window = self.window.lock().unwrap();
         if enabled && window.is_none() {
             let ready = Arc::new(AtomicBool::new(false));
@@ -408,9 +426,11 @@ impl Bubble {
     }
 
     pub(super) fn hard_hide(&self) -> Result<(), &'static str> {
-        if self.lifecycle.lock().unwrap().hard_hide() {
+        let mut state = self.lifecycle.lock().unwrap();
+        let voice_id = state.voice_id();
+        if state.hard_hide() {
             if let Some(native) = self.window.lock().unwrap().as_ref() {
-                hide_window(&native.window)?;
+                hide_window(&native.window, voice_id)?;
             }
         }
         Ok(())
@@ -427,6 +447,7 @@ impl Bubble {
         notices: &NoticeList,
         text: String,
         duration_ms: u64,
+        voice_id: Option<u64>,
     ) -> Result<bool, &'static str> {
         let mut state = self.lifecycle.lock().unwrap();
         let window = self.window.lock().unwrap();
@@ -442,8 +463,10 @@ impl Bubble {
             mini: prefs.scale <= 0.5,
             reduced_motion: self.reduced(prefs),
             visible: true,
+            voice_id,
         };
         let old = state.active.as_ref().map(|line| line.rect);
+        let old_voice = state.voice_id();
         let result = placement(main, prefs, notices).and_then(|(slot, scale)| {
             state.show(true, slot, payload, duration_ms, |rect, payload| {
                 set_rect(&native.window, old, rect, scale)?;
@@ -453,6 +476,7 @@ impl Bubble {
         });
         match result {
             Ok(Some(generation)) => {
+                stop_voice(&native.window, old_voice);
                 let at = state
                     .line_mut(generation)
                     .expect("newly published line")
@@ -469,18 +493,18 @@ impl Bubble {
                     return Ok(true);
                 }
                 state.hard_hide();
-                let _ = hide_window(&native.window);
+                let _ = hide_window(&native.window, voice_id);
                 Err(NATIVE_ERROR)
             }
             Ok(None) => {
                 if state.hard_hide() {
-                    hide_window(&native.window)?;
+                    hide_window(&native.window, old_voice)?;
                 }
                 Ok(false)
             }
             Err(error) => {
                 state.hard_hide();
-                let _ = hide_window(&native.window);
+                let _ = hide_window(&native.window, old_voice);
                 Err(error)
             }
         }
@@ -495,6 +519,7 @@ impl Bubble {
         let Some(native) = window.as_ref() else {
             return;
         };
+        let voice_id = state.voice_id();
         let result = placement(main, prefs, notices).and_then(|(slot, scale)| {
             state.reposition(
                 slot,
@@ -511,7 +536,7 @@ impl Bubble {
         });
         if result != Ok(true) {
             state.hard_hide();
-            let _ = hide_window(&native.window);
+            let _ = hide_window(&native.window, voice_id);
         }
     }
 
@@ -522,9 +547,10 @@ impl Bubble {
         let Some(native) = window.as_ref() else {
             return;
         };
+        let voice_id = state.voice_id();
         if wake.finish_fade || reduced {
             if state.clear_generation(wake.generation) {
-                let _ = hide_window(&native.window);
+                let _ = hide_window(&native.window, voice_id);
             }
         } else if let Some(payload) = state.begin_fade(wake.generation) {
             if dispatch(&native.window, payload).is_err()
@@ -538,7 +564,7 @@ impl Bubble {
                     .is_err()
             {
                 state.hard_hide();
-                let _ = hide_window(&native.window);
+                let _ = hide_window(&native.window, voice_id);
             }
         }
     }
@@ -573,6 +599,7 @@ fn show_line(
     shell: &Shell,
     line: (String, u64),
     audition: bool,
+    voice_id: Option<u64>,
 ) -> Result<bool, &'static str> {
     if !shell.avatar_visible.load(Ordering::Relaxed)
         || shell.pack.lock().unwrap().dialogue().is_none()
@@ -590,18 +617,21 @@ fn show_line(
         }
         presentation.0.current_notices()
     };
-    shell.bubble.show(main, &prefs, &notices, line.0, line.1)
+    shell
+        .bubble
+        .show(main, &prefs, &notices, line.0, line.1, voice_id)
 }
 
-#[tauri::command(rename_all = "snake_case")]
+#[tauri::command]
 pub(super) fn show_bubble(
     window: WebviewWindow,
     shell: State<'_, Shell>,
     text: String,
     duration_ms: u64,
+    voice_id: Option<u64>,
 ) -> Result<bool, &'static str> {
     check_show(window.label(), &text, duration_ms)?;
-    show_line(&window, &shell, (text, duration_ms), false)
+    show_line(&window, &shell, (text, duration_ms), false, voice_id)
 }
 
 #[tauri::command]
@@ -712,7 +742,7 @@ pub(super) fn try_dialogue(
     let Some(main) = window.app_handle().get_webview_window("main") else {
         return Ok(false);
     };
-    show_line(&main, &shell, line, true)
+    show_line(&main, &shell, line, true, None)
 }
 
 const MODES: [(SpeechMode, &str, &str); 3] = [
@@ -935,6 +965,7 @@ mod tests {
             mini: false,
             reduced_motion: false,
             visible: true,
+            voice_id: None,
         }
     }
 

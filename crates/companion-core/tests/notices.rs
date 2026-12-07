@@ -21,6 +21,7 @@ fn event(kind: E, session: u64) -> AgentEvent {
         occurred_at: "2026-01-01T00:00:00Z".into(),
         payload: Payload {
             tool_category: None,
+            ..Payload::default()
         },
         session_label: None,
     }

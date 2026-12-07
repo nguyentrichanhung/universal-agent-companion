@@ -1,0 +1,193 @@
+import importlib.util
+import json
+import sys
+import tempfile
+import traceback
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
+spec = importlib.util.spec_from_file_location('renderer', Path(__file__).with_name('render-dialogue.py'))
+r = importlib.util.module_from_spec(spec)
+sys.modules[spec.name] = r
+spec.loader.exec_module(r)
+
+class RendererTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.dialogue = self.root / 'dialogue.vi.json'
+        self.profile = r.VoiceProfile('model', 'rev', 'female', 17, ('o', 't', 'x', 'f'))
+        self.calls = []
+        self.probe = patch.object(r, 'probe', lambda p: p.stat().st_size)
+        self.probe.start()
+        self.addCleanup(self.probe.stop)
+    def save(self, lines):
+        self.dialogue.write_text(json.dumps({'lines': {'greet': [{'text': t} for t in lines]}}, ensure_ascii=False), encoding='utf-8')
+    def encode(self, text, profile, seed, path):
+        self.calls.append(text)
+        path.write_bytes(b'mp3')
+    def render(self, **kw):
+        r.render(self.dialogue, self.root, self.profile, self.encode, **kw)
+    def test_incremental_per_rendered_text(self):
+        self.save(['{Goi} ơi', 'Chào {goi}', 'Xin chào {ten}'])
+        self.render(); self.assertEqual(self.calls, ['Anh ơi', 'Chị ơi', 'Chào anh', 'Chào chị'])
+        data = json.loads(self.dialogue.read_text()); self.assertNotIn('audio', data['lines']['greet'][2])
+        self.calls.clear(); self.render(); self.assertEqual(self.calls, [])
+        data['lines']['greet'].reverse(); self.dialogue.write_text(json.dumps(data), encoding='utf-8'); self.render(); self.assertEqual(self.calls, [])
+        data['lines']['greet'][1]['text'] = 'Mời {goi}'; self.dialogue.write_text(json.dumps(data), encoding='utf-8'); self.render(); self.assertEqual(self.calls, ['Mời anh', 'Mời chị'])
+    def test_clip_identity_and_check(self):
+        self.assertEqual(r.clip_identity('Anh ơi', 'anh', self.profile), ('f6cf03eabafff4e76440fad5dae195d735b6b5b848d94ab0d919ceb9cc2906dd', 8561065723349169383))
+        self.save(['{goi} nhé']); self.render(); r.check(self.dialogue, self.root, self.profile)
+        data = json.loads(self.dialogue.read_text()); audio = data['lines']['greet'][0]['audio']; self.assertNotEqual(Path(audio['anh']).stem, Path(audio['chị']).stem)
+        audio['anh'], audio['chị'] = audio['chị'], audio['anh']; self.dialogue.write_text(json.dumps(data), encoding='utf-8')
+        with self.assertRaises(ValueError): r.check(self.dialogue, self.root, self.profile)
+        self.render(); data = json.loads(self.dialogue.read_text()); data['lines']['greet'][0]['text'] = 'anh nhé'; self.dialogue.write_text(json.dumps(data), encoding='utf-8'); self.calls.clear(); self.render(); self.assertEqual(self.calls, ['anh nhé'])
+        for p in (r.VoiceProfile('model','other','female',17,('o','t','x','f')), r.VoiceProfile('model','rev','other',17,('o','t','x','f')), r.VoiceProfile('model','rev','female',17,('changed','t','x','f'))):
+            with self.assertRaises(ValueError): r.check(self.dialogue, self.root, p)
+    def run_cli(self, *flags):
+        argv = ['render-dialogue.py', '--dialogue', str(self.dialogue), '--out', str(self.root),
+                '--model', 'model', '--revision', 'rev', '--seed', '17', *flags]
+        with patch.object(sys, 'argv', argv), patch.object(r.importlib.metadata, 'version', return_value='v'), patch.object(r.subprocess, 'check_output', return_value='ffmpeg v'), patch.object(r, 'make_encoder', return_value=self.encode):
+            r.main()
+
+    def test_cli_requires_exactly_one_complete_voice_source(self):
+        for flags in ([], ['--ref-audio', 'a'], ['--ref-text-file', 't'],
+                      ['--instruct', 'voice', '--ref-text-file', 't'],
+                      ['--instruct', 'voice', '--ref-audio', 'a', '--ref-text-file', 't']):
+            with self.subTest(flags=flags), self.assertRaises(SystemExit) as error:
+                self.run_cli(*flags)
+            self.assertEqual(error.exception.code, 2)
+        self.save(['Chào {goi}'])
+        self.run_cli('--instruct', 'voice')
+        self.assertEqual(self.calls, ['Chào anh', 'Chào chị'])
+
+    def test_clone_cache_depends_on_both_references_but_not_their_paths(self):
+        self.save(['Chào {goi}'])
+        audio = self.root / 'reference.wav'
+        transcript = self.root / 'reference.txt'
+        audio.write_bytes(b'test audio')
+        transcript.write_bytes('Lời mẫu\r\n'.encode('utf-8'))
+        self.run_cli('--ref-audio', str(audio), '--ref-text-file', str(transcript))
+        self.assertEqual(self.calls, ['Chào anh', 'Chào chị'])
+        data = json.loads(self.dialogue.read_text(encoding='utf-8'))
+        self.assertEqual(data['lines']['greet'][0]['audio']['anh'],
+                         'voice/anh/cc36938eeb0b92bac5dce7177e0b0b9109ae2c6e4c21af1849585fa49264690f.mp3')
+
+        audio = audio.rename(self.root / 'moved.wav')
+        transcript = transcript.rename(self.root / 'moved.txt')
+        flags = ('--ref-audio', str(audio), '--ref-text-file', str(transcript))
+        self.calls.clear()
+        self.run_cli(*flags, '--check')
+        self.run_cli(*flags)
+        self.assertEqual(self.calls, [])
+
+        for path, changed in ((audio, b'new test audio'), (transcript, 'Lời mẫu\n'.encode('utf-8'))):
+            with self.subTest(path=path.name):
+                path.write_bytes(changed)
+                with self.assertRaisesRegex(ValueError, 'audio references do not match'):
+                    self.run_cli(*flags, '--check')
+                self.assertEqual(self.calls, [])
+                self.run_cli(*flags)
+                self.assertEqual(self.calls, ['Chào anh', 'Chào chị'])
+                self.run_cli(*flags, '--check')
+                self.calls.clear()
+
+    def test_encoder_reuses_preprocessed_clone_prompt(self):
+        self.save(['Chào {goi}'])
+        audio = self.root / 'reference.wav'
+        transcript = self.root / 'reference.txt'
+        audio.write_bytes(b'test audio')
+        transcript.write_text('Lời mẫu', encoding='utf-8')
+        argv = ['render-dialogue.py', '--dialogue', str(self.dialogue), '--out', str(self.root),
+                '--model', 'model', '--revision', 'a' * 40, '--seed', '17',
+                '--ref-audio', str(audio), '--ref-text-file', str(transcript)]
+        model = Mock(sampling_rate=24000)
+        prompt = object()
+        model.create_voice_clone_prompt.return_value = prompt
+        model.generate.return_value = [[0.1]]
+        torch = Mock()
+        pcm = Mock(ndim=1)
+        pcm.tobytes.return_value = b'pcm'
+        numpy = SimpleNamespace(asarray=Mock(return_value=pcm), isfinite=Mock(),
+                                ascontiguousarray=Mock(return_value=pcm))
+        modules = {'torch': torch, 'numpy': numpy,
+                   'huggingface_hub': SimpleNamespace(snapshot_download=Mock(return_value='snapshot')),
+                   'omnivoice': SimpleNamespace(OmniVoice=Mock(**{'from_pretrained.return_value': model}))}
+        def fake_ffmpeg(command, *, input, check):
+            Path(command[-1]).write_bytes(input)
+
+        with patch.object(sys, 'argv', argv), patch.dict(sys.modules, modules), patch.dict(r.os.environ), patch.object(r.importlib.metadata, 'version', return_value='0.2.1'), patch.object(r.subprocess, 'check_output', return_value='ffmpeg v'), patch.object(r.subprocess, 'run', side_effect=fake_ffmpeg):
+            r.main()
+        model.create_voice_clone_prompt.assert_called_once_with(str(audio), 'Lời mẫu', preprocess_prompt=True)
+        self.assertEqual(model.generate.call_count, 2)
+        for call, text in zip(model.generate.call_args_list, ('Chào anh', 'Chào chị')):
+            self.assertEqual(call.kwargs, dict(text=text, language='Vietnamese', speed=1.0,
+                                               normalize_text=True, voice_clone_prompt=prompt))
+        self.assertEqual(torch.manual_seed.call_count, 2)
+
+    def test_clone_preparation_errors_hide_reference_details(self):
+        audio = self.root / 'private-reference.wav'
+        transcript = 'Private reference transcript'
+        clone = r.CloneReference(audio, transcript, 'audio digest', 'text digest')
+        profile = r.VoiceProfile('model', 'a' * 40, None, 17, ('0.2.1', 't', 'x', 'f'), clone)
+        model = Mock(sampling_rate=24000)
+        modules = {'torch': Mock(), 'numpy': Mock(),
+                   'huggingface_hub': SimpleNamespace(snapshot_download=Mock(return_value='snapshot')),
+                   'omnivoice': SimpleNamespace(OmniVoice=Mock(**{'from_pretrained.return_value': model}))}
+
+        def backend_failure(*args, **kwargs):
+            raise ValueError(f'cannot process {audio}: {transcript}')
+
+        def remove_audio(*args, **kwargs):
+            audio.unlink()
+            return object()
+
+        with patch.dict(sys.modules, modules), patch.dict(r.os.environ):
+            for failure in (backend_failure, remove_audio):
+                with self.subTest(failure=failure.__name__):
+                    audio.write_bytes(b'test audio')
+                    model.create_voice_clone_prompt.side_effect = failure
+                    try:
+                        r.make_encoder(profile)
+                    except Exception:
+                        diagnostic = traceback.format_exc()
+                    else:
+                        self.fail('clone preparation succeeded with an unavailable reference')
+                    self.assertNotIn(str(audio), diagnostic)
+                    self.assertNotIn(transcript, diagnostic)
+
+    def test_samples_leave_dialogue_unchanged(self):
+        self.dialogue.write_text(json.dumps({'lines': {f'key{i}': [{'text': f'line {i} {{goi}}'}] for i in range(12)}}), encoding='utf-8'); original = self.dialogue.read_bytes(); out = self.root / 'samples'; r.render(self.dialogue, out, self.profile, self.encode, samples=10)
+        self.assertEqual(self.dialogue.read_bytes(), original); self.assertEqual(len(list(out.rglob('*.mp3'))), 20); index = json.loads((out / 'index.json').read_text()); self.assertEqual(len({item['key'] for item in index}), 10); self.assertEqual({a: sum(item['address'] == a for item in index) for a in ('anh', 'chị')}, {'anh': 10, 'chị': 10})
+    def test_cleanup_preserves_foreign_hash_named_audio(self):
+        self.save(['{goi} old'])
+        foreign = self.root / 'voice' / 'anh' / ('a' * 64 + '.mp3')
+        foreign.parent.mkdir(parents=True)
+        foreign.write_bytes(b'foreign')
+        self.render()
+        original = json.loads(self.dialogue.read_text())
+        old_refs = list(original['lines']['greet'][0]['audio'].values())
+        original['lines']['greet'][0]['text'] = '{goi} new'
+        self.dialogue.write_text(json.dumps(original), encoding='utf-8')
+        self.render()
+        self.assertEqual(foreign.read_bytes(), b'foreign')
+        for ref in old_refs:
+            self.assertFalse((self.root / ref).exists())
+
+    def test_total_limit_does_not_install_new_clips(self):
+        self.save(['{goi}'])
+        original = self.dialogue.read_bytes()
+        with patch.object(r, 'MAX_TOTAL', 5):
+            with self.assertRaisesRegex(ValueError, 'total limit'):
+                self.render()
+        self.assertEqual(self.dialogue.read_bytes(), original)
+        self.assertEqual(list((self.root / 'voice').rglob('*.mp3')), [])
+
+    def test_failed_encode_never_replaces_dialogue(self):
+        self.save(['{goi}']); original = self.dialogue.read_bytes()
+        def fail(*args): raise RuntimeError('failed')
+        with self.assertRaises(RuntimeError): r.render(self.dialogue, self.root, self.profile, fail)
+        self.assertEqual(self.dialogue.read_bytes(), original)

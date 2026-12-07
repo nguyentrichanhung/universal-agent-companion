@@ -254,9 +254,9 @@ fn copy_snapshot_keeps_dialogue_off_asset_scope() {
     let snapshot = copy_pack_snapshot(&p, &dest).unwrap();
     assert!(dest.join("dialogue.json").exists());
     assert!(snapshot.dialogue.is_some());
+    assert!(snapshot.files.contains(&snapshot.dir.join("dialogue.json")));
     assert!(snapshot
-        .files
-        .iter()
+        .asset_files()
         .all(|p| matches!(p.extension().and_then(|e| e.to_str()), Some("png" | "webp"))));
     fs::remove_dir_all(dest).unwrap();
 }

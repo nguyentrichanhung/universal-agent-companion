@@ -12,6 +12,7 @@ chrono = { version = "0.4", default-features = false, features = ["clock"] }
 libc = "0.2"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
+reqwest = { version = "0.12.28", default-features = false, features = ["json", "rustls-tls"] }
 sha2 = "0.10"
 uuid = { version = "1", features = ["v4"] }
 tauri = { version = "2.13", features = ["macos-private-api", "protocol-asset", "tray-icon"] }
@@ -30,3 +31,6 @@ custom-protocol = ["tauri/custom-protocol"]
 [[bin]]
 name = "u2ac-companion"
 path = "src/main.rs"
+
+[dev-dependencies]
+jsonschema = { version = "0.33", default-features = false }

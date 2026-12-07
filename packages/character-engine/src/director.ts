@@ -1,9 +1,10 @@
+import { busyStates, needsAttention } from './extended';
 import { resolvePose } from './resolve';
 import { speechBlocked } from './speech';
-import type { DockSide, PackView, PresentationState, Reaction, ReactionKind, UiSnapshot, Zone } from './types';
+import type { DockSide, Keyword, PackView, PresentationState, Reaction, ReactionKind, UiSnapshot, WeatherKind, Zone } from './types';
 
 export type Pose = ReturnType<typeof resolvePose> & {
-  reason: 'state' | 'variant' | 'drag' | 'reaction' | 'dock' | 'idle' | 'night' | 'calendar';
+  reason: 'state' | 'variant' | 'drag' | 'reaction' | 'dock' | 'idle' | 'night' | 'calendar' | 'tool-kind';
   growthPose?: string;
   inset: number;
   dock: DockSide | null;
@@ -17,9 +18,6 @@ const IDLE_SHOW_MS = 8000;
 const IDLE_GAP_MIN_MS = 45_000;
 const IDLE_GAP_SPAN_MS = 45_000;
 const restful: ReadonlySet<PresentationState> = new Set(['idle', 'sleeping', 'greet']);
-function needsAttention(state: PresentationState): state is 'waiting' | 'error' | 'disconnected' {
-  return state === 'waiting' || state === 'error' || state === 'disconnected';
-}
 
 export function zoneAt(zones: Zone[], nx: number, ny: number): Zone | undefined {
   return zones.find((z) => nx >= z.x0 && nx <= z.x1 && ny >= z.y0 && ny <= z.y1);
@@ -32,7 +30,7 @@ export class PoseDirector {
   private view?: PackView;
   private snap?: UiSnapshot;
   private variant: string | null = null;
-  private reaction?: { pose: string; until: number };
+  private reaction?: { pose: string; until: number; keyword?: true };
   private growthPose?: { pose: string; until: number; awaitingLand: boolean };
   private bondLevel = 1;
   private burst = false;
@@ -40,6 +38,7 @@ export class PoseDirector {
   private clicks: number[] = [];
   private dragging = false;
   private dock: DockSide | null = null;
+  private weatherKind: WeatherKind | null = null;
   private nextIdleAt = 0;
   private idleShow?: { pose: string; until: number };
   // Stable choice for a calendar day / night so the pose does not flicker each tick.
@@ -65,6 +64,7 @@ export class PoseDirector {
     this.snap = snap;
     if (snap.source !== 'live' || speechBlocked(snap)) {
       this.clearSpeechReaction();
+      this.clearKeyword();
       this.growthPose = undefined;
     }
     if (previous !== snap.state) this.enter(snap.state, now, previous);
@@ -132,6 +132,33 @@ export class PoseDirector {
     this.dock = side;
   }
 
+  setWeather(enabled: boolean, kind: WeatherKind | null): void {
+    const next = enabled ? kind : null;
+    if (next === this.weatherKind) return;
+    const pose = this.idleShow?.pose;
+    if (pose && (this.isLegacyWeatherPose(pose) ||
+        (this.weatherKind && this.view?.interactions.weather_poses?.[this.weatherKind]?.includes(pose)))) {
+      this.idleShow = undefined;
+    }
+    this.weatherKind = next;
+  }
+
+  hasKeywordPose(id: Keyword): boolean {
+    const pose = this.view?.interactions.keyword_poses?.[id];
+    return !!pose && Object.hasOwn(this.view!.poses, pose);
+  }
+
+  showKeyword(id: Keyword, now: number): boolean {
+    if (!this.hasKeywordPose(id) || this.snap?.source !== 'live' || speechBlocked(this.snap) || this.dragging ||
+        (this.reaction && now < this.reaction.until && !this.reaction.keyword)) return false;
+    this.reaction = { pose: this.view!.interactions.keyword_poses![id]!, until: now + REACTION_MS, keyword: true };
+    return true;
+  }
+
+  clearKeyword(): void {
+    if (this.reaction?.keyword) this.reaction = undefined;
+  }
+
   setDragging(on: boolean): void {
     this.dragging = on;
   }
@@ -179,7 +206,10 @@ export class PoseDirector {
       const pose = as(dockPose.pose, 'dock');
       if (pose) return { ...pose, inset: dockPose.inset, dock: this.dock };
     }
-    const variant = (base.state === snap.state ? as(this.variant, 'variant') : undefined) ?? plain;
+    const kind = busyStates.has(base.state) && snap.context?.tool_kind;
+    const tool = kind ? i.tool_kind_poses?.[kind] : undefined;
+    const kindPose = tool && Object.hasOwn(view.poses, tool) ? as(tool, 'tool-kind') : undefined;
+    const variant = kindPose ?? (base.state === snap.state ? as(this.variant, 'variant') : undefined) ?? plain;
     return (restful.has(base.state) ? this.rest(now, as) : undefined) ?? variant;
   }
 
@@ -202,13 +232,22 @@ export class PoseDirector {
       this.idleShow = undefined;
     }
     const month = now.getMonth() + 1;
-    const pool = i.idle.filter((e) => !e.months?.length || e.months.includes(month)).map((e) => e.pose);
+    const pool = i.idle.filter(({ pose, months }) =>
+      (!months?.length || months.includes(month)) && (!this.weatherKind || !this.isLegacyWeatherPose(pose))
+    ).map((e) => e.pose);
+    if (this.weatherKind) pool.push(...(i.weather_poses?.[this.weatherKind] ?? []));
     if (this.bondLevel >= 3) pool.push(...(i.bond?.['3']?.idle ?? []));
     if (t >= this.nextIdleAt && pool.length) {
       this.idleShow = { pose: this.choose(pool)!, until: t + IDLE_SHOW_MS };
       return as(this.idleShow.pose, 'idle');
     }
     return undefined;
+  }
+
+  private isLegacyWeatherPose(pose: string): boolean {
+    const i = this.view?.interactions;
+    return pose.startsWith('weather-') || !!(i?.idle.some((entry) => entry.pose === pose && entry.months?.length) &&
+      Object.values(i.weather_poses ?? {}).some((poses) => poses.includes(pose)));
   }
 
   private enter(state: PresentationState, now: number, previous?: PresentationState): void {

@@ -4,6 +4,11 @@ fn main() {
     tauri_build::try_build(
         Attributes::new().app_manifest(AppManifest::new().commands(&[
             "get_snapshot",
+            "get_weather",
+            "set_extended_feature",
+            "search_weather_city",
+            "select_weather_city",
+            "set_voice_volume",
             "get_pack_view",
             "get_prefs",
             "start_drag",

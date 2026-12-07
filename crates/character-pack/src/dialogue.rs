@@ -1,7 +1,14 @@
-use crate::manifest::PackManifest;
-use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
-use u2ac_event_protocol::event::label_char_ok;
+use crate::{
+    install::Source,
+    manifest::{present_option, PackManifest, WEATHER_KINDS},
+};
+use serde::{de::value::StrDeserializer, Deserialize, Serialize};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io::Read,
+    path::Path,
+};
+use u2ac_event_protocol::event::{label_char_ok, Keyword, ToolKind, Topic};
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -30,6 +37,19 @@ pub struct DialogueLine {
     pub pose: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub when: Option<DialogueWhen>,
+    #[serde(
+        default,
+        deserialize_with = "present_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub audio: Option<DialogueAudio>,
+}
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct DialogueAudio {
+    pub anh: String,
+    #[serde(rename = "chị")]
+    pub chi: String,
 }
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -42,6 +62,12 @@ pub struct DialogueWhen {
     pub bond_min: Option<u16>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub satiety_below: Option<u8>,
+    #[serde(
+        default,
+        deserialize_with = "present_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub topic: Option<Topic>,
 }
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -49,6 +75,23 @@ pub enum MoodTier {
     Low,
     Mid,
     High,
+}
+
+pub(crate) const MAX_DIALOGUE_BYTES: u64 = 512 * 1024;
+
+pub(crate) fn load(source: &Source, file: &Path) -> Result<Dialogue, String> {
+    let input = source
+        .open_file(file)
+        .map_err(|_| "không mở được thoại an toàn")?;
+    let mut bytes = Vec::new();
+    input
+        .take(MAX_DIALOGUE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| "không đọc được thoại")?;
+    if bytes.len() as u64 > MAX_DIALOGUE_BYTES {
+        return Err("thoại vượt quá 512 KiB".into());
+    }
+    serde_json::from_slice(&bytes).map_err(|_| "JSON thoại không hợp lệ".into())
 }
 
 pub(crate) fn reference_ok(reference: &DialogueRef) -> bool {
@@ -167,6 +210,15 @@ fn known_key(key: &str, m: &PackManifest) -> bool {
         "work.tool.other",
     ];
     KEYS.contains(&key)
+        || key.strip_prefix("keyword.").is_some_and(|id| {
+            Keyword::deserialize(StrDeserializer::<serde::de::value::Error>::new(id)).is_ok()
+        })
+        || key.strip_prefix("work.kind.").is_some_and(|id| {
+            ToolKind::deserialize(StrDeserializer::<serde::de::value::Error>::new(id)).is_ok()
+        })
+        || key
+            .strip_prefix("weather.")
+            .is_some_and(|kind| WEATHER_KINDS.contains(&kind))
         || key
             .strip_prefix("click.")
             .is_some_and(|id| m.interactions.zones.iter().any(|z| z.id == id))
@@ -216,7 +268,8 @@ pub(crate) fn validate(dialogue: &Dialogue, m: &PackManifest) -> Result<Vec<Stri
                     (when.night.is_none()
                         && when.mood.is_none()
                         && when.bond_min.is_none()
-                        && when.satiety_below.is_none())
+                        && when.satiety_below.is_none()
+                        && when.topic.is_none())
                         || when
                             .bond_min
                             .is_some_and(|level| !(1..=21).contains(&level))

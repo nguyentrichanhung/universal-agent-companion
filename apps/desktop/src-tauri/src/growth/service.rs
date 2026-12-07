@@ -9,7 +9,7 @@ use u2ac_companion_core::growth::{
     Quests, WeekSignin, ACHIEVEMENTS,
 };
 use u2ac_event_protocol::{
-    event::{AgentEvent, EventKind, ToolCategory},
+    event::{AgentEvent, EventKind, Keyword, ToolCategory},
     presentation::PresentationState,
 };
 use uuid::Uuid;
@@ -168,6 +168,8 @@ impl NotebookProgress {
 pub struct GrowthService {
     store: GrowthStore,
     credited: HashSet<Uuid>,
+    prompt_topics: bool,
+    feature_changed: bool,
     cooldowns: [Option<u64>; 9],
     dock_ready_ms: Option<u64>,
     high_idle_ms: Option<u64>,
@@ -219,6 +221,8 @@ impl GrowthService {
         Self {
             store,
             credited: HashSet::new(),
+            prompt_topics: false,
+            feature_changed: false,
             cooldowns: [None; 9],
             dock_ready_ms: None,
             high_idle_ms: None,
@@ -260,8 +264,29 @@ impl GrowthService {
         }
     }
 
+    pub fn set_prompt_topics(&mut self, enabled: bool) {
+        if self.prompt_topics != enabled {
+            self.prompt_topics = enabled;
+            self.feature_changed = true;
+            if !enabled {
+                hide_keyword_unlocks(&mut self.pending.newly_unlocked, &mut self.pending.cues);
+            }
+        }
+    }
+
+    pub fn filter_outdated_update(&self, update: &mut GrowthSummary, stale: bool) {
+        if stale || !self.prompt_topics {
+            hide_keyword_unlocks(&mut update.newly_unlocked, &mut update.cues);
+        }
+    }
+
     pub fn on_accepted(&mut self, event: &AgentEvent, now: GrowthTime) {
         let action = match event.event {
+            EventKind::TurnStarted if self.prompt_topics && !event.payload.keywords.is_empty() => {
+                GrowthAction::KeywordPrompt {
+                    thanks: event.payload.keywords.contains(&Keyword::Thanks),
+                }
+            }
             EventKind::TurnStarted => GrowthAction::Prompt,
             EventKind::ToolStarted => {
                 GrowthAction::Tool(event.payload.tool_category.unwrap_or(ToolCategory::Other))
@@ -497,7 +522,7 @@ impl GrowthService {
             achievement_count: candidate
                 .achievements
                 .iter()
-                .filter(|a| !reserved(a.id))
+                .filter(|a| self.prompt_topics || !keyword_achievement(a.id))
                 .count(),
             first_seen: candidate.first_seen,
         };
@@ -573,7 +598,8 @@ impl GrowthService {
     pub fn take_update(&mut self) -> Option<GrowthSummary> {
         let mut next = self.summary();
         let notebook = NotebookProgress::from_data(self.store.data());
-        if self.published == next
+        if !std::mem::take(&mut self.feature_changed)
+            && self.published == next
             && self.published_notebook == notebook
             && self.pending == GrowthChange::default()
         {
@@ -618,7 +644,7 @@ impl GrowthService {
         });
         let achievements = ACHIEVEMENTS
             .iter()
-            .filter(|a| !reserved(a.id))
+            .filter(|a| self.prompt_topics || !keyword_achievement(a.id))
             .map(|a| NotebookAchievement {
                 id: a.id,
                 title: a.title,
@@ -634,7 +660,9 @@ impl GrowthService {
             .journal
             .iter()
             .rev()
-            .filter(|entry| !entry.achievement_id.is_some_and(reserved))
+            .filter(|entry| {
+                self.prompt_topics || !entry.achievement_id.is_some_and(keyword_achievement)
+            })
             .take(12)
             .map(|entry| {
                 let text = match entry.kind {
@@ -712,8 +740,16 @@ fn projection(data: &GrowthData, seq: u64, epoch: u64, pack_generation: u64) -> 
     }
 }
 
-fn reserved(id: AchievementId) -> bool {
+fn keyword_achievement(id: AchievementId) -> bool {
     matches!(id, AchievementId::Thanks | AchievementId::KeywordMaster)
+}
+
+fn hide_keyword_unlocks(ids: &mut Vec<AchievementId>, cues: &mut Vec<GrowthCue>) {
+    let before = ids.len();
+    ids.retain(|&id| !keyword_achievement(id));
+    if before > 0 && ids.is_empty() {
+        cues.retain(|cue| *cue != GrowthCue::Achievement);
+    }
 }
 
 fn quest_label(id: QuestId) -> &'static str {

@@ -1,10 +1,10 @@
 use crate::{
-    Notice, NoticeKind, NoticeList, COMPLETED_MS, DEDUP_WINDOW, ERROR_MS, INTERRUPTED_MS,
-    MAX_NOTICES, MAX_SESSIONS, NOTICE_DONE_MS, STALE_MS,
+    KeywordCue, LiveContext, Notice, NoticeKind, NoticeList, COMPLETED_MS, DEDUP_WINDOW, ERROR_MS,
+    INTERRUPTED_MS, MAX_NOTICES, MAX_SESSIONS, NOTICE_DONE_MS, STALE_MS,
 };
 use std::collections::{HashMap, VecDeque};
 use u2ac_event_protocol::{
-    event::{AgentEvent, EventKind as E, Provider, ToolCategory as T},
+    event::{AgentEvent, EventKind as E, Provider, ToolCategory as T, ToolKind, Topic},
     presentation::PresentationState as P,
 };
 
@@ -27,12 +27,19 @@ struct ApprovalKey {
     tool_id: Option<String>,
 }
 
+struct ToolHint {
+    kind: ToolKind,
+    start_event_id: String,
+}
+
 #[derive(Default)]
 struct SessionState {
     ended: bool,
     // An open turn may have no ID (e.g. Claude).
     turn: Option<Option<String>>,
-    tools: Vec<(String, T)>,
+    tools: Vec<(String, T, Option<ToolHint>)>,
+    topic: Option<Topic>,
+    keyword_cue: Option<KeywordCue>,
     // Stale approvals stay in animation counts but no longer produce notices (false).
     approvals: HashMap<ApprovalKey, bool>,
     identity: Option<Identity>,
@@ -132,7 +139,7 @@ impl SessionState {
             (7, P::Waiting, None)
         } else if transient.is_some_and(|(_, state, _)| state == P::Error) {
             transient_presentation()
-        } else if let Some((_, category)) = self.tools.last() {
+        } else if let Some((_, category, _)) = self.tools.last() {
             let state = match category {
                 T::Read => P::Reading,
                 T::CodeEdit => P::Coding,
@@ -151,6 +158,15 @@ impl SessionState {
             transient_presentation()
         }
     }
+}
+
+pub(crate) struct Presentation {
+    pub(crate) state: P,
+    pub(crate) transient_until_ms: Option<u64>,
+    pub(crate) active_sessions: u32,
+    pub(crate) pending_approvals: u32,
+    pub(crate) context: Option<LiveContext>,
+    pub(crate) tool_category: Option<T>,
 }
 
 type SessionKey = (Provider, String, String);
@@ -370,6 +386,11 @@ impl Sessions {
             s.waiting_since = None;
             s.approvals.values_mut().for_each(|fresh| *fresh = false);
             s.notice_turn = None;
+            s.topic = None;
+            s.keyword_cue = None;
+            for tool in &mut s.tools {
+                tool.2 = None;
+            }
         }
         s.ended = false;
         s.last_seen_ms = s.last_seen_ms.max(now_ms);
@@ -383,6 +404,11 @@ impl Sessions {
                 s.tools.clear();
                 s.approvals.clear();
                 s.turn = Some(ev.turn_id.clone());
+                s.topic = ev.payload.topic;
+                s.keyword_cue = (!ev.payload.keywords.is_empty()).then(|| KeywordCue {
+                    event_id: ev.event_id.clone(),
+                    ids: ev.payload.keywords.clone(),
+                });
                 s.notice_turn = match ev.provider {
                     Provider::Claude => Some(None),
                     Provider::Codex => ev.turn_id.clone().map(Some),
@@ -394,14 +420,20 @@ impl Sessions {
             }
             E::ToolStarted => {
                 if let Some(id) = &ev.tool_call_id {
-                    s.tools.retain(|(x, _)| x != id);
-                    s.tools
-                        .push((id.clone(), ev.payload.tool_category.unwrap_or(T::Other)));
+                    s.tools.retain(|(x, _, _)| x != id);
+                    s.tools.push((
+                        id.clone(),
+                        ev.payload.tool_category.unwrap_or(T::Other),
+                        ev.payload.tool_kind.map(|kind| ToolHint {
+                            kind,
+                            start_event_id: ev.event_id.clone(),
+                        }),
+                    ));
                 }
             }
             E::ToolCompleted | E::ToolFailed => {
                 if let Some(id) = &ev.tool_call_id {
-                    s.tools.retain(|(x, _)| x != id);
+                    s.tools.retain(|(x, _, _)| x != id);
                     s.resolve_tool_approval(id, approval_turn_id);
                 }
                 if ev.event == E::ToolFailed {
@@ -411,12 +443,12 @@ impl Sessions {
             E::ApprovalRequested => {
                 // Infer a match only when exactly one active tool fits.
                 let id = ev.tool_call_id.as_deref().or_else(|| {
-                    let mut candidates = s.tools.iter().filter(|(_, category)| {
+                    let mut candidates = s.tools.iter().filter(|(_, category, _)| {
                         ev.payload
                             .tool_category
                             .is_none_or(|hint| hint == *category)
                     });
-                    let (id, _) = candidates.next()?;
+                    let (id, _, _) = candidates.next()?;
                     candidates.next().is_none().then_some(id.as_str())
                 });
                 s.approvals.insert(
@@ -441,6 +473,8 @@ impl Sessions {
                 // An ID-less end closes the open turn, not approvals of other known turns.
                 let end_id = ev.turn_id.clone().or_else(|| s.turn.clone().flatten());
                 s.turn = None;
+                s.topic = None;
+                s.keyword_cue = None;
                 s.tools.clear();
                 s.approvals.retain(|key, _| {
                     matches!((&end_id, &key.turn_id), (Some(end), Some(turn)) if end != turn)
@@ -451,7 +485,14 @@ impl Sessions {
             }
             E::SubagentStarted => s.children = s.children.saturating_add(1),
             E::SubagentEnded => s.children = s.children.saturating_sub(1),
-            E::SessionStarted | E::SessionEnded => (),
+            E::SessionStarted => {
+                s.topic = None;
+                s.keyword_cue = None;
+                for tool in &mut s.tools {
+                    tool.2 = None;
+                }
+            }
+            E::SessionEnded => (),
         }
         s.clear_waiting_if_resolved();
         true
@@ -501,32 +542,84 @@ impl Sessions {
         }
     }
 
-    pub(crate) fn presentation(&mut self, now_ms: u64) -> (P, Option<u64>, u32, u32, Option<T>) {
+    pub(crate) fn clear_hints(&mut self, prompt_topics: bool, shell_kinds: bool) {
+        for s in self.sessions.values_mut() {
+            if !prompt_topics {
+                s.topic = None;
+                s.keyword_cue = None;
+            }
+            if !shell_kinds {
+                for tool in &mut s.tools {
+                    tool.2 = None;
+                }
+            }
+        }
+    }
+
+    pub(crate) fn discard_keyword_cues(&mut self) {
+        for s in self.sessions.values_mut() {
+            s.keyword_cue = None;
+        }
+    }
+
+    pub(crate) fn presentation(&mut self, now_ms: u64) -> Presentation {
         self.prune(now_ms);
-        let mut active: u32 = 0;
-        let mut pending: u32 = 0;
-        let (state, until, category) = self
+        let mut active_sessions: u32 = 0;
+        let mut pending_approvals: u32 = 0;
+        let (state, transient_until_ms, context, tool_category) = self
             .sessions
             .iter()
             .map(|(key, s)| {
-                active = active.saturating_add(u32::from(s.active()));
-                pending =
-                    pending.saturating_add(u32::try_from(s.approvals.len()).unwrap_or(u32::MAX));
+                active_sessions = active_sessions.saturating_add(u32::from(s.active()));
+                pending_approvals = pending_approvals
+                    .saturating_add(u32::try_from(s.approvals.len()).unwrap_or(u32::MAX));
                 let (priority, state, until) = s.presentation(now_ms);
-                let category = (priority == 5)
-                    .then(|| s.tools.last().map(|(_, category)| *category))
-                    .flatten();
+                let tool = s.tools.last();
+                let context = if !s.ended
+                    && !s.stale(now_ms)
+                    && !matches!(state, P::Waiting | P::Error | P::Unknown | P::Disconnected)
+                {
+                    let hint = tool.and_then(|t| t.2.as_ref());
+                    let category = if s.topic.is_some() || hint.is_some() {
+                        tool.map(|t| t.1)
+                    } else {
+                        None
+                    };
+                    if s.topic.is_some() || s.keyword_cue.is_some() || hint.is_some() {
+                        Some(LiveContext {
+                            topic: s.topic,
+                            keyword_cue: s.keyword_cue.clone(),
+                            tool_kind: hint.map(|hint| hint.kind),
+                            tool_run_id: hint.map(|hint| hint.start_event_id.clone()),
+                            tool_category: category,
+                        })
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+                let tool_category = tool.filter(|_| priority == 5).map(|t| t.1);
                 (
                     (priority, s.last_seen_ms, stable_key(key)),
                     state,
                     until,
-                    category,
+                    context,
+                    tool_category,
                 )
             })
-            .max_by_key(|(key, _, _, _)| *key)
-            .map_or((P::Idle, None, None), |(_, state, until, category)| {
-                (state, until, category)
-            });
-        (state, until, active, pending, category)
+            .max_by_key(|(key, _, _, _, _)| *key)
+            .map_or(
+                (P::Idle, None, None, None),
+                |(_, state, until, context, category)| (state, until, context, category),
+            );
+        Presentation {
+            state,
+            transient_until_ms,
+            active_sessions,
+            pending_approvals,
+            context,
+            tool_category,
+        }
     }
 }

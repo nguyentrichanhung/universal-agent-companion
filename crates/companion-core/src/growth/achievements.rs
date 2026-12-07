@@ -73,6 +73,7 @@ catalog! {
 pub enum AchievementTrigger {
     None,
     Burst,
+    Keyword { thanks: bool },
     NightInteraction,
     Comeback,
     Dock,
@@ -93,7 +94,10 @@ pub fn achievement_eligible(
         HundredPats => data.pats >= 100,
         FirstFeed => data.feeds >= 1,
         FirstTriple => trigger == AchievementTrigger::Burst,
-        Thanks | KeywordMaster => false,
+        Thanks => matches!(trigger, AchievementTrigger::Keyword { thanks: true }),
+        KeywordMaster => {
+            matches!(trigger, AchievementTrigger::Keyword { .. }) && data.keyword_count >= 10
+        }
         Lv5 | BondBadge => data.level >= 5,
         Lv10 => data.level >= 10,
         Signin3 => data.signin_streak >= 3,

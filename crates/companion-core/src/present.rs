@@ -16,6 +16,7 @@ pub fn present(live: &UiSnapshot, ov: Option<&Override>, now_ms: u64) -> (UiSnap
         ) {
             return (
                 UiSnapshot {
+                    context: None,
                     state: ov.state,
                     source: ov.source,
                     transient_until_ms: Some(ov.until_ms),

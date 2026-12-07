@@ -136,6 +136,10 @@ fn versions_and_labels_match_schema_and_validation() {
         ("1.1", Some("a\\b".to_string()), false),
         ("1.1", Some("a\u{2066}b".to_string()), false),
         ("1.1", Some("a\u{85}b".to_string()), false),
+        ("1.2", None, true),
+        ("1.2", Some("project".to_string()), true),
+        ("1.2", Some("a/b".to_string()), false),
+        ("1.3", None, false),
     ] {
         value["schema_version"] = version.into();
         value.as_object_mut().unwrap().remove("session_label");
@@ -160,7 +164,7 @@ fn explicit_null_label_is_rejected_by_rust_and_schema() {
             .unwrap(),
     )
     .unwrap();
-    for version in ["1.0", "1.1"] {
+    for version in ["1.0", "1.1", "1.2"] {
         value["schema_version"] = version.into();
         value["session_label"] = serde_json::Value::Null;
         assert!(!validator.is_valid(&value), "schema: {version}");
@@ -169,4 +173,153 @@ fn explicit_null_label_is_rejected_by_rust_and_schema() {
             "Rust: {version}"
         );
     }
+}
+
+#[test]
+fn hints_require_eligible_v12_event() {
+    use serde_json::json;
+    use u2ac_event_protocol::event::{validate, AgentEvent};
+
+    let validator = jsonschema::validator_for(&schema()).unwrap();
+    let base = json!({
+        "event_id": "00000000-0000-4000-8000-000000000012",
+        "provider": "claude",
+        "host_id": "local",
+        "session_id": "1111111111111111",
+        "turn_id": null,
+        "tool_call_id": null,
+        "occurred_at": "2026-01-01T00:00:00Z"
+    });
+    let assert_contract = |version: &str, label: Option<&str>, kind: &str, payload, expected| {
+        let mut value = base.clone();
+        value["schema_version"] = version.into();
+        value["event"] = kind.into();
+        value["payload"] = payload;
+        if let Some(label) = label {
+            value["session_label"] = label.into();
+        }
+        let decoded = serde_json::from_value::<AgentEvent>(value.clone());
+        assert_eq!(
+            decoded.is_ok_and(|event| validate(&event).is_ok()),
+            expected,
+            "Rust: {value}"
+        );
+        assert_eq!(validator.is_valid(&value), expected, "schema: {value}");
+    };
+
+    assert_contract(
+        "1.0",
+        None,
+        "turn.started",
+        json!({"tool_category":null}),
+        true,
+    );
+    assert_contract(
+        "1.1",
+        Some("repo"),
+        "turn.started",
+        json!({"tool_category":null,"topic":"bug"}),
+        false,
+    );
+    assert_contract(
+        "1.2",
+        Some("repo"),
+        "turn.started",
+        json!({"tool_category":null,"topic":"bug","keywords":["thanks"]}),
+        true,
+    );
+    assert_contract(
+        "1.2",
+        None,
+        "tool.started",
+        json!({"tool_category":"shell","tool_kind":"review"}),
+        true,
+    );
+    assert_contract(
+        "1.2",
+        None,
+        "tool.completed",
+        json!({"tool_category":"shell","tool_kind":"review"}),
+        false,
+    );
+    assert_contract(
+        "1.2",
+        None,
+        "tool.started",
+        json!({"tool_category":"read","tool_kind":"review"}),
+        false,
+    );
+    assert_contract(
+        "1.2",
+        None,
+        "turn.started",
+        json!({"tool_category":null,"keywords":["help","thanks","cute","morning"]}),
+        false,
+    );
+    assert_contract(
+        "1.2",
+        None,
+        "turn.started",
+        json!({"tool_category":null,"keywords":["thanks","thanks"]}),
+        false,
+    );
+    assert_contract(
+        "1.2",
+        None,
+        "turn.started",
+        json!({"tool_category":null,"topic":null}),
+        false,
+    );
+    assert_contract(
+        "1.2",
+        None,
+        "turn.started",
+        json!({"tool_category":null,"topic":"raw prompt"}),
+        false,
+    );
+    assert_contract(
+        "1.2",
+        None,
+        "turn.started",
+        json!({"tool_category":null,"keywords":["help","thanks","ojisan"]}),
+        true,
+    );
+    assert_contract(
+        "1.2",
+        None,
+        "turn.completed",
+        json!({"tool_category":null,"keywords":["thanks"]}),
+        false,
+    );
+    assert_contract(
+        "1.2",
+        None,
+        "tool.started",
+        json!({"tool_category":"shell","topic":"bug","tool_kind":"review"}),
+        false,
+    );
+    assert_contract(
+        "1.2",
+        None,
+        "tool.started",
+        json!({"tool_category":"shell","tool_kind":null}),
+        false,
+    );
+    assert_contract(
+        "1.0",
+        None,
+        "tool.started",
+        json!({"tool_category":"shell","tool_kind":"review"}),
+        false,
+    );
+    for version in ["1.0", "1.1", "1.2"] {
+        assert_contract(
+            version,
+            None,
+            "turn.started",
+            json!({"tool_category":null,"keywords":[]}),
+            false,
+        );
+    }
+    assert_contract("1.2", None, "turn.started", json!({"topic":"bug"}), false);
 }

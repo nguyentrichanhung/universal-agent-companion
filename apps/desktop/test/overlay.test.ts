@@ -567,7 +567,7 @@ const speechPack = {
     zones: [{ id: 'head', x0: 0, y0: 0, x1: 1, y1: 1, poses: [] }],
   },
 };
-const greeting = { text: 'Em đây, chị!', duration_ms: 3220 };
+const greeting = { text: 'Em đây, chị!', durationMs: 3220 };
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -797,7 +797,7 @@ it.each(['false', 'error'])('rejected_show_leaves_greeting_available (%s)', asyn
     if (failure === 'error') throw new Error('show failed');
     return false;
   } });
-  expect(invoke).toHaveBeenCalledWith('show_bubble', { text: 'Em đây, chị!', duration_ms: 3220 });
+  expect(invoke).toHaveBeenCalledWith('show_bubble', { text: 'Em đây, chị!', durationMs: 3220 });
   expect(overlay.react).not.toHaveBeenCalled();
   await advance(1000);
   expect(overlay.calls('show_bubble')).toEqual([['show_bubble', greeting], ['show_bubble', greeting]]);

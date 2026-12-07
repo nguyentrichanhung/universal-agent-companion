@@ -1,4 +1,6 @@
 mod bubble;
+#[path = "extended/desktop.rs"]
+mod extended_desktop;
 #[path = "growth/commands.rs"]
 mod growth_commands;
 mod keyboard;
@@ -71,6 +73,7 @@ struct Shell {
     avatar_visible: AtomicBool,
     bubble: bubble::Bubble,
     speech_tray: bubble::SpeechTray,
+    extended: extended_desktop::Extended,
     #[cfg(target_os = "linux")]
     resize_position: Mutex<Option<(tauri::PhysicalSize<u32>, PhysicalPosition<i32>)>>,
 }
@@ -279,7 +282,9 @@ fn get_snapshot(
     shell: tauri::State<'_, Shell>,
 ) -> Result<UiSnapshot, &'static str> {
     require_window(&window, "main")?;
-    Ok(shell.presentation.lock().unwrap().1.clone())
+    Ok(extended_desktop::snapshot_readback(
+        shell.presentation.lock().unwrap().1.clone(),
+    ))
 }
 
 #[tauri::command]
@@ -322,7 +327,12 @@ fn set_avatar_visibility(
         x11_drag::cancel();
         let _ = keyboard::release(window);
         let _ = shell.bubble.hard_hide();
-        window.hide()?;
+        // Revoke forecast permission before the native window can disappear.
+        extended_desktop::set_visibility(app, false);
+        if let Err(error) = window.hide() {
+            extended_desktop::set_visibility(app, shell.avatar_visible.load(Ordering::Relaxed));
+            return Err(error);
+        }
     }
     sync_avatar_visibility(app, visible);
     Ok(())
@@ -343,6 +353,7 @@ fn sync_avatar_visibility(app: &AppHandle, visible: bool) {
         changed
     };
     if visibility_changed {
+        extended_desktop::set_visibility(app, visible);
         let _ = app.emit_to("main", AVATAR_VISIBLE_EVENT, visible);
     }
     sync_notices(app);
@@ -359,7 +370,7 @@ fn get_pack_view(
 
 #[tauri::command]
 fn get_prefs(window: WebviewWindow, shell: tauri::State<'_, Shell>) -> Result<Prefs, &'static str> {
-    require_avatar_or_preview(&window)?;
+    require_avatar_or_preview(&window).or_else(|_| require_window(&window, notebook::LABEL))?;
     Ok(shell.settings.lock().unwrap().prefs.clone())
 }
 
@@ -1111,17 +1122,16 @@ fn register_snapshot_view(
 ) -> Result<PackView, &'static str> {
     let version = PACK_VERSION.fetch_add(1, Ordering::Relaxed);
     let urls = pack
-        .files
-        .iter()
+        .asset_files()
         .map(|path| {
             window
                 .convert_file_src(path, None)
-                .map(|url| (path.clone(), packs::versioned(&url, version)))
+                .map(|url| (path.clone(), packs::asset_url(path, url, version)))
         })
         .collect::<tauri::Result<HashMap<_, _>>>()
         .map_err(|_| ASSET_ERROR)?;
     let scope = window.app_handle().asset_protocol_scope();
-    for path in &pack.files {
+    for path in urls.keys() {
         scope.allow_file(path).map_err(|_| ASSET_ERROR)?;
     }
     // Do not revoke old grants: the outgoing view may still be decoding an image.
@@ -1522,6 +1532,7 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
         pack.selected_id(),
     )?;
     let speech_tray = bubble::SpeechTray::new(app.handle())?;
+    let extended = extended_desktop::Extended::new(app.handle(), prefs)?;
     let menu = Menu::with_items(
         app,
         &[
@@ -1535,6 +1546,7 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
             &size_menu,
             &character_tray.menu,
             &speech_tray.menu,
+            &extended.menu,
             &status,
             &quit,
         ],
@@ -1554,6 +1566,7 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
         avatar_visible: AtomicBool::new(false),
         bubble: bubble::Bubble::default(),
         speech_tray,
+        extended,
         #[cfg(target_os = "linux")]
         resize_position: Mutex::new(None),
     });
@@ -1608,6 +1621,7 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
                 app.exit(0);
             }
             id if id == IMPORT_PACK || id.starts_with(PACK_ITEM_PREFIX) => pack_menu_event(app, id),
+            id if extended_desktop::tray_event(app, id) => (),
             id => bubble::SpeechTray::handle_event(app, id),
         })
         .build(app)?;
@@ -1616,7 +1630,16 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
     set_avatar_visibility(app.handle(), &main, true)?;
     let (status_tx, statuses) = mpsc::channel();
     let (control_tx, controls) = mpsc::channel();
-    ingress::spawn_with_control(ingress::socket_path(), inbox, status_tx, Some(control_tx));
+    let bound_app = app.handle().clone();
+    ingress::spawn_with_owned_socket(
+        ingress::socket_path(),
+        inbox,
+        status_tx,
+        Some(control_tx),
+        move |socket| {
+            extended_desktop::on_bound(&bound_app, socket);
+        },
+    );
     let handle = app.handle().clone();
     let mut next_idle_sample_ms = 0;
     thread::spawn(move || loop {
@@ -1635,7 +1658,7 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
         }
         let ingress_status = statuses.try_iter().last();
         let status_changed = ingress_status.is_some();
-        let (snapshot, presentation_changed, notices, update, warning_changed) = {
+        let (snapshot, presentation_changed, notices, update, warning_changed, hook_stamp) = {
             let state = handle.state::<Mutex<GrowthService>>();
             let mut growth = state.lock().unwrap();
             if growth.exiting {
@@ -1643,7 +1666,7 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
             }
             let monotonic_ms = shell.now();
             let wall = local_time();
-            let (snapshot, changed, notices) = {
+            let (snapshot, changed, notices, hook_stamp) = {
                 let mut presentation = shell.presentation.lock().unwrap();
                 if let Some(incoming) = ingress_status {
                     presentation.0.on_status(incoming);
@@ -1662,7 +1685,12 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
                 if let Some(snapshot) = &snapshot {
                     presentation.1 = snapshot.clone();
                 }
-                (snapshot, changed, presentation.0.notices(shell.now()))
+                (
+                    snapshot,
+                    changed,
+                    presentation.0.notices(shell.now()),
+                    presentation.0.hook_stamp(),
+                )
             };
             growth.advance(
                 wall,
@@ -1677,6 +1705,7 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
                 notices,
                 growth.take_update(),
                 warning_before != growth.save_warning,
+                hook_stamp,
             )
         };
         if status_changed || warning_changed {
@@ -1689,18 +1718,29 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
             }
             let app = handle.clone();
             let _ = handle.run_on_main_thread(move || {
-                if let Some(snapshot) = snapshot {
+                let shell = app.state::<Shell>();
+                let queued_features = shell
+                    .presentation
+                    .lock()
+                    .unwrap()
+                    .0
+                    .queued_hook_features(hook_stamp);
+                if let Some(mut snapshot) = snapshot {
+                    extended_desktop::mask_snapshot(&mut snapshot, queued_features);
                     if bubble::attention(&snapshot) {
                         let _ = app.state::<Shell>().bubble.hard_hide();
                     }
                     let _ = app.emit_to("main", SNAPSHOT_EVENT, snapshot);
                 }
-                if let Some(update) = update {
+                if let Some(mut update) = update {
                     // A reset/import or pack replacement may have run while this was queued.
                     let state = app.state::<Mutex<GrowthService>>();
-                    if !state.lock().unwrap().is_current_publication(&update) {
+                    let growth = state.lock().unwrap();
+                    if !growth.is_current_publication(&update) {
                         return;
                     }
+                    growth.filter_outdated_update(&mut update, !queued_features.prompt_topics);
+                    drop(growth);
                     publish_growth(&app, &update);
                 }
             });
@@ -1716,6 +1756,7 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
             let app = handle.clone();
             let _ = handle.run_on_main_thread(move || observe_growth_idle(&app));
         }
+        extended_desktop::weather_tick(&handle);
         shell.settings.lock().unwrap().save_if_due(false);
     });
     Ok(())
@@ -1817,6 +1858,11 @@ fn main() -> tauri::Result<()> {
             bubble::get_avatar_visible,
             bubble::set_bubble_system_motion,
             bubble::try_dialogue,
+            extended_desktop::set_extended_feature,
+            extended_desktop::search_weather_city,
+            extended_desktop::select_weather_city,
+            extended_desktop::set_voice_volume,
+            extended_desktop::get_weather,
             growth_commands::get_growth_summary,
             growth_commands::growth_event,
             growth_commands::get_growth_notebook,
@@ -1836,6 +1882,8 @@ fn main() -> tauri::Result<()> {
                 || {
                     if notebook::open_notebook(app).is_err() {
                         eprintln!("Không mở được Sổ tay");
+                    } else {
+                        extended_desktop::set_notebook_open(app, true);
                     }
                 },
                 |id| {
@@ -1851,6 +1899,7 @@ fn main() -> tauri::Result<()> {
                     WindowEvent::CloseRequested { .. } | WindowEvent::Destroyed
                 )
             {
+                extended_desktop::set_notebook_open(window.app_handle(), false);
                 window
                     .state::<Mutex<GrowthService>>()
                     .lock()
@@ -1909,6 +1958,7 @@ fn main() -> tauri::Result<()> {
                     let state = app.state::<Mutex<GrowthService>>();
                     let mut growth = state.lock().unwrap();
                     growth.exiting = true;
+                    extended_desktop::shutdown(&shell);
                     growth.advance(local_time(), shell.now(), false);
                     growth.flush(shell.now(), true);
                 }
@@ -2584,4 +2634,36 @@ mod tests {
         settings.save_if_due(true);
         assert_eq!(fs::read(path).unwrap(), original);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn extended_command_guards_and_volume() {
+    use extended_desktop::{authorize, volume_prefs};
+    for command in [
+        "set_extended_feature",
+        "search_weather_city",
+        "select_weather_city",
+        "set_voice_volume",
+        "get_weather",
+    ] {
+        for label in ["main", "notebook", "preview", "bubble", "notice"] {
+            assert_eq!(
+                authorize(label, command).is_ok(),
+                label
+                    == if command == "get_weather" {
+                        "main"
+                    } else {
+                        "notebook"
+                    }
+            );
+        }
+    }
+    assert_eq!(
+        volume_prefs("notebook", &Prefs::default(), 101)
+            .unwrap()
+            .voice_volume,
+        100
+    );
+    assert!(volume_prefs("main", &Prefs::default(), 101).is_err());
 }

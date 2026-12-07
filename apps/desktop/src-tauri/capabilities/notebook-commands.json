@@ -6,6 +6,11 @@
   ],
   "permissions": [
     "allow-get-growth-notebook",
+    "allow-get-prefs",
+    "allow-set-extended-feature",
+    "allow-search-weather-city",
+    "allow-select-weather-city",
+    "allow-set-voice-volume",
     "allow-signin",
     "allow-claim-quest",
     "allow-set-growth-nickname",

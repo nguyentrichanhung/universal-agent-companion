@@ -208,6 +208,7 @@ pub enum GrowthAction {
     Drag,
     Dock,
     Prompt,
+    KeywordPrompt { thanks: bool },
     Tool(ToolCategory),
     Success,
     Failure,
@@ -445,6 +446,8 @@ pub struct GrowthData {
     pub pats: u64,
     pub feeds: u64,
     pub prompts: u64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub keyword_count: u64,
     pub tools_by_category: ToolsByCategory,
     pub code_edits: u64,
     pub successes: u64,
@@ -498,6 +501,10 @@ fn checked_nickname(nickname: &str) -> Result<&str, &'static str> {
     }
 }
 
+fn is_zero(value: &u64) -> bool {
+    *value == 0
+}
+
 impl GrowthData {
     /// `now` comes from the runtime clock, and `rng` must sample in `[0, 1)`.
     pub fn new(now: GrowthTime, rng: &mut impl FnMut() -> f64) -> Self {
@@ -516,6 +523,7 @@ impl GrowthData {
             pats: 0,
             feeds: 0,
             prompts: 0,
+            keyword_count: 0,
             tools_by_category: ToolsByCategory::default(),
             code_edits: 0,
             successes: 0,
@@ -822,7 +830,14 @@ impl GrowthData {
             }
             Drag => (),
             Dock => trigger = AchievementTrigger::Dock,
-            Prompt => {
+            Prompt | KeywordPrompt { .. } => {
+                if let KeywordPrompt { thanks } = action {
+                    increment(&mut self.keyword_count);
+                    if thanks {
+                        self.delta(6, 20, 0.0);
+                    }
+                    trigger = AchievementTrigger::Keyword { thanks };
+                }
                 increment(&mut self.prompts);
                 self.progress(QuestId::Messages5, today);
             }

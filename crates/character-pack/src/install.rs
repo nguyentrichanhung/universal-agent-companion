@@ -1,6 +1,7 @@
 use crate::{
+    dialogue::{self, MAX_DIALOGUE_BYTES},
     manifest::{load_manifest, PackManifest},
-    validate_dir, PackError, ValidPack, MAX_FILE_BYTES,
+    validate_dir, voice, PackError, ValidPack, MAX_FILE_BYTES,
 };
 use std::{
     collections::BTreeSet,
@@ -96,9 +97,16 @@ pub fn install_pack_then<T>(
             })?;
         }
         if let Some(dialogue) = &manifest.dialogue {
-            copy_asset(&source, Path::new(&dialogue.file), &staging, 512 * 1024).map_err(|_| {
-                file_error(Path::new(&dialogue.file), "không chép được thoại an toàn")
-            })?;
+            let path = Path::new(&dialogue.file);
+            let error = |_| file_error(path, "không chép được thoại an toàn");
+            copy_asset(&source, path, &staging, MAX_DIALOGUE_BYTES).map_err(error)?;
+            // Read the staged dialogue so the copied clips match the metadata we publish.
+            let staged_source = Source::open(&staging).map_err(error)?;
+            let parsed =
+                dialogue::load(&staged_source, path).map_err(|reason| file_error(path, &reason))?;
+            let clips = voice::voice_paths(&parsed)?;
+            copy_clips(&source, clips.iter().map(PathBuf::as_path), &staging)
+                .map_err(|e| vec![e])?;
         }
         let pack = validate_dir(&staging)?;
         let target = characters.join(&pack.manifest.id);
@@ -377,13 +385,23 @@ fn read_manifest(source: &Source) -> Result<(PackManifest, String), PackError> {
 /// Validate the copy so a source edit cannot leave a broken snapshot ready to use.
 pub fn copy_pack_snapshot(pack: &ValidPack, destination: &Path) -> io::Result<ValidPack> {
     let source = Source::open(&pack.dir)?;
+    let dialogue = pack.manifest.dialogue.as_ref().map(|d| Path::new(&d.file));
+    let mut clips = Vec::new();
     for path in &pack.files {
         let asset = path.strip_prefix(&pack.dir).map_err(io::Error::other)?;
-        copy_asset(&source, asset, destination, MAX_FILE_BYTES)?;
+        if asset.extension().is_some_and(|ext| ext == "mp3") {
+            clips.push(asset);
+        } else {
+            let max = if Some(asset) == dialogue {
+                MAX_DIALOGUE_BYTES
+            } else {
+                MAX_FILE_BYTES
+            };
+            copy_asset(&source, asset, destination, max)?;
+        }
     }
-    if let Some(dialogue) = &pack.manifest.dialogue {
-        copy_asset(&source, Path::new(&dialogue.file), destination, 512 * 1024)?;
-    }
+    copy_clips(&source, clips, destination)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
     fs::write(
         destination.join("manifest.json"),
         serde_json::to_vec(&pack.manifest).map_err(io::Error::other)?,
@@ -392,14 +410,43 @@ pub fn copy_pack_snapshot(pack: &ValidPack, destination: &Path) -> io::Result<Va
 }
 
 fn copy_asset(source: &Source, asset: &Path, staging: &Path, max_bytes: u64) -> io::Result<()> {
-    let file = source.open_file(asset)?;
-    let dest = staging.join(asset);
-    fs::create_dir_all(dest.parent().unwrap_or(staging))?;
-    let mut output = File::create(&dest)?;
-    if io::copy(&mut file.take(max_bytes + 1), &mut output)? > max_bytes {
-        return Err(unsafe_file());
+    copy_open_file(source.open_file(asset)?, &staging.join(asset), max_bytes).map(|_| ())
+}
+
+fn copy_clips<'a>(
+    source: &Source,
+    paths: impl IntoIterator<Item = &'a Path>,
+    staging: &Path,
+) -> Result<(), PackError> {
+    let mut remaining = voice::MAX_VOICE_BYTES;
+    for path in paths {
+        let bad_clip = |_| PackError::File(path.into(), voice::BAD_CLIP.into());
+        let over_budget = || PackError::File("voice".into(), voice::VOICE_LIMIT.into());
+        let (file, len) = voice::open_clip(source, path).map_err(bad_clip)?;
+        if len > remaining {
+            return Err(over_budget());
+        }
+        let copied = copy_open_file(
+            file,
+            &staging.join(path),
+            remaining.min(voice::MAX_CLIP_BYTES),
+        )
+        .map_err(bad_clip)?;
+        remaining -= copied;
     }
     Ok(())
+}
+
+fn copy_open_file(file: File, dest: &Path, max_bytes: u64) -> io::Result<u64> {
+    if let Some(parent) = dest.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let mut output = File::create(dest)?;
+    let copied = io::copy(&mut file.take(max_bytes + 1), &mut output)?;
+    if copied > max_bytes {
+        return Err(unsafe_file());
+    }
+    Ok(copied)
 }
 
 pub(crate) struct Source {

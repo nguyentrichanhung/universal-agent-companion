@@ -46,11 +46,100 @@ pub enum ToolCategory {
     Subagent,
     Other,
 }
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Topic {
+    Code,
+    Bug,
+    Deploy,
+    Data,
+    Write,
+    Research,
+    General,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ToolKind {
+    Review,
+    Deploy,
+    Debug,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Keyword {
+    Thanks,
+    Tired,
+    Hungry,
+    Goodnight,
+    Cheer,
+    Help,
+    Praise,
+    Hug,
+    Cute,
+    Morning,
+    Worker,
+    Slack,
+    Ddl,
+    Cake,
+    Crazy,
+    Flag,
+    Bugtalk,
+    Kyun,
+    Omg,
+    Doge,
+    Sike,
+    Worship,
+    Peace,
+    Doubt,
+    Wakuwaku,
+    Smilepain,
+    Ojisan,
+    Deploy,
+    Meeting,
+    Review,
+}
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Payload {
     #[serde(deserialize_with = "Option::deserialize")]
     pub tool_category: Option<ToolCategory>,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub topic: Option<Topic>,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_keywords",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub keywords: Vec<Keyword>,
+    #[serde(
+        default,
+        deserialize_with = "deserialize_present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub tool_kind: Option<ToolKind>,
+}
+
+impl Payload {
+    fn has_hints(&self) -> bool {
+        self.topic.is_some() || !self.keywords.is_empty() || self.tool_kind.is_some()
+    }
+
+    fn hints_fit(&self, event: EventKind) -> bool {
+        ((self.topic.is_none() && self.keywords.is_empty()) || event == EventKind::TurnStarted)
+            && (self.tool_kind.is_none()
+                || (event == EventKind::ToolStarted
+                    && self.tool_category == Some(ToolCategory::Shell)))
+            && self.keywords.len() <= 3
+            && self
+                .keywords
+                .iter()
+                .enumerate()
+                .all(|(i, keyword)| !self.keywords[..i].contains(keyword))
+    }
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -70,16 +159,51 @@ pub struct AgentEvent {
     /// Last component of the session's working directory (schema 1.1); never a full path.
     #[serde(
         default,
-        deserialize_with = "deserialize_label",
+        deserialize_with = "deserialize_present",
         skip_serializing_if = "Option::is_none"
     )]
     pub session_label: Option<String>,
 }
 
-fn deserialize_label<'de, D: serde::Deserializer<'de>>(
+impl AgentEvent {
+    /// Add eligible hints to a legacy event, leaving it unchanged if none can be attached.
+    pub fn with_hints(
+        mut self,
+        topic: Option<Topic>,
+        keywords: Vec<Keyword>,
+        tool_kind: Option<ToolKind>,
+    ) -> Self {
+        let payload = Payload {
+            tool_category: self.payload.tool_category,
+            topic,
+            keywords,
+            tool_kind,
+        };
+        if matches!(self.schema_version.as_str(), "1.0" | "1.1")
+            && payload.has_hints()
+            && payload.hints_fit(self.event)
+        {
+            self.payload = payload;
+            self.schema_version = "1.2".into();
+        }
+        self
+    }
+}
+
+fn deserialize_present<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(
     deserializer: D,
-) -> Result<Option<String>, D::Error> {
-    String::deserialize(deserializer).map(Some)
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(deserializer).map(Some)
+}
+
+fn deserialize_keywords<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<Keyword>, D::Error> {
+    let keywords = Vec::deserialize(deserializer)?;
+    if keywords.is_empty() {
+        return Err(serde::de::Error::custom("keywords must not be empty"));
+    }
+    Ok(keywords)
 }
 
 pub fn label_char_ok(c: char) -> bool {
@@ -104,14 +228,19 @@ pub fn validate(event: &AgentEvent) -> Result<(), String> {
     let fields = [
         (
             "schema_version",
-            matches!(event.schema_version.as_str(), "1.0" | "1.1"),
+            matches!(event.schema_version.as_str(), "1.0" | "1.1" | "1.2"),
         ),
         (
             "session_label",
             event
                 .session_label
                 .as_deref()
-                .is_none_or(|label| event.schema_version == "1.1" && label_ok(label)),
+                .is_none_or(|label| event.schema_version != "1.0" && label_ok(label)),
+        ),
+        (
+            "payload hints",
+            !event.payload.has_hints()
+                || (event.schema_version == "1.2" && event.payload.hints_fit(event.event)),
         ),
         (
             "event_id",

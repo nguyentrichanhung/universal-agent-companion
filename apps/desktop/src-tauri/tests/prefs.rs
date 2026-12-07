@@ -143,3 +143,115 @@ fn prefs_save_preserves_pack_selected_since_load() {
     assert_eq!(restarted.active_pack.as_deref(), Some("rose-chibi"));
     assert_eq!(restarted.x, Some(42));
 }
+
+#[test]
+fn old_prefs_and_first_consent() {
+    use u2ac_desktop::{
+        extended::{Consent, ConsentRequest},
+        prefs::{Feature, FeatureFlags},
+    };
+    let dir = TestDir::new();
+    let path = dir.path().join("prefs.json");
+    fs::write(&path, r#"{"scale":1.5,"active_pack":"rose"}"#).unwrap();
+    let mut prefs = load(&path).unwrap();
+    assert_eq!(prefs.features, FeatureFlags::default());
+    assert_eq!(prefs.feature_consents, prefs.features);
+    assert_eq!(prefs.voice_volume, 60);
+    let mut consent = Consent::default();
+    let before = fs::read(&path).unwrap();
+    let ConsentRequest::Confirm(ticket) = consent.request(&prefs, Feature::Voice, true) else {
+        panic!()
+    };
+    assert!(!consent.finish(Feature::Voice, ticket, false));
+    assert_eq!(fs::read(&path).unwrap(), before);
+    assert!(!prefs.features.voice);
+    let ConsentRequest::Confirm(ticket) = consent.request(&prefs, Feature::Voice, true) else {
+        panic!()
+    };
+    assert_eq!(
+        consent.request(&prefs, Feature::Voice, true),
+        ConsentRequest::Pending
+    );
+    assert_eq!(
+        consent.request(&prefs, Feature::Voice, false),
+        ConsentRequest::Apply
+    );
+    assert!(!consent.finish(Feature::Voice, ticket, true));
+    let ConsentRequest::Confirm(ticket) = consent.request(&prefs, Feature::Voice, true) else {
+        panic!()
+    };
+    assert!(consent.finish(Feature::Voice, ticket, true));
+    prefs.set_feature(Feature::Voice, true);
+    save(&path, &prefs).unwrap();
+    prefs.set_feature(Feature::Voice, false);
+    save(&path, &prefs).unwrap();
+    prefs = load(&path).unwrap();
+    assert_eq!(
+        consent.request(&prefs, Feature::Voice, true),
+        ConsentRequest::Apply
+    );
+    assert_eq!(
+        consent.request(&prefs, Feature::Weather, true),
+        ConsentRequest::Confirm(ticket + 1)
+    );
+    assert!(!prefs.features.voice && prefs.feature_consents.voice);
+    assert!(!prefs.features.weather && !prefs.feature_consents.weather);
+    assert_eq!(prefs.active_pack.as_deref(), Some("rose"));
+}
+
+#[test]
+fn stored_feature_flags_require_consent_and_volume_is_clamped() {
+    let dir = TestDir::new();
+    let path = dir.path().join("prefs.json");
+    for (volume, clamped) in [(101, 100), (999, 100), (-1, 0)] {
+        fs::write(
+            &path,
+            format!(r#"{{"features":{{"prompt_topics":true}},"voice_volume":{volume}}}"#),
+        )
+        .unwrap();
+        let prefs = load(&path).unwrap();
+        assert!(prefs.features.prompt_topics);
+        assert!(!prefs.hook_features().prompt_topics);
+        assert_eq!(prefs.voice_volume, clamped);
+    }
+}
+
+#[test]
+fn stale_weather_search_cannot_be_selected() {
+    use u2ac_desktop::{
+        extended::CitySearches,
+        weather::{CityCandidate, WeatherCity},
+    };
+    let mut searches = CitySearches::default();
+    let mut prefs = Prefs::default();
+    let prior = WeatherCity::new("Prior".into(), 0., 0.);
+    prefs.weather_city = prior.clone();
+    let result = CityCandidate {
+        city: WeatherCity::new("Hà Nội".into(), 21.027, 105.834).unwrap(),
+        admin1: None,
+        country: None,
+    };
+    let mut transport_calls = 0;
+    let mut start = |_| {
+        transport_calls += 1;
+    };
+    assert!(searches.begin(false, &mut start).is_none());
+    let stale_id = searches.begin(true, &mut start).unwrap().0;
+    let next = searches.begin(true, &mut start).unwrap().0;
+    assert!(searches.finish(stale_id, vec![result.clone()]).is_none());
+    assert!(searches.select_candidate(stale_id, 0).is_none());
+    assert_eq!(prefs.weather_city, prior);
+    searches.invalidate(); // disable
+    assert!(searches.finish(next, vec![result.clone()]).is_none());
+    let next = searches.begin(true, &mut start).unwrap().0;
+    searches.finish(next, vec![result.clone()]).unwrap();
+    searches.invalidate(); // notebook close
+    assert!(searches.select_candidate(next, 0).is_none());
+    assert_eq!(prefs.weather_city, prior);
+    let next = searches.begin(true, &mut start).unwrap().0;
+    searches.finish(next, vec![result.clone()]).unwrap();
+    assert!(searches.select_candidate(next, 1).is_none());
+    assert_eq!(searches.select_candidate(next, 0), Some(result.city));
+    assert!(searches.select_candidate(next, 0).is_none());
+    assert_eq!(transport_calls, 4);
+}

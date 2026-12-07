@@ -1,4 +1,5 @@
-import type { Dialogue, GrowthContext, GrowthSpeechKey, PackView, PresentationState, Reaction, SpeechMode, UiSnapshot } from './types';
+import { busyStates as busy, needsAttention } from './extended';
+import type { Dialogue, ExtendedSpeechKey, GrowthContext, GrowthSpeechKey, PackView, PresentationState, Reaction, SpeechMode, Topic, UiSnapshot } from './types';
 
 export interface SpeechPrefs { mode: SpeechMode; address: string | null }
 export type SpeechEvent =
@@ -7,7 +8,7 @@ export type SpeechEvent =
   | { type: 'click.burst' }
   | { type: 'menu'; id: string }
   | { type: 'drag.start' | 'drag.drop' | 'dock.enter' };
-export interface SpeechLine { key: string; text: string; pose?: string; durationMs: number }
+export interface SpeechLine { key: string; text: string; pose?: string; durationMs: number; audioUrl?: string }
 export interface SpeechOffer extends SpeechLine { offerId: number }
 
 type PickInput = {
@@ -20,6 +21,7 @@ type PickInput = {
 };
 type Mode = Exclude<SpeechMode, 'silent'>;
 type Clock = 'idle' | 'work';
+type WorkKindRun = { key: ExtendedSpeechKey; category?: UiSnapshot['tool_category']; id?: string; spent?: boolean };
 type Window = { at: number };
 type Run = { since: number; spent?: boolean };
 type Candidate = { key: string; care?: boolean; commit?: (at: number) => void };
@@ -27,18 +29,16 @@ type Reservation = Candidate & { id: number; sourceText: string };
 
 const minute = 60_000;
 const awayMs = 3 * minute;
+const speechGapMs = 6000;
 const freshMs = 10_000;
 const restful = new Set<PresentationState>(['idle', 'greet', 'sleeping']);
-const busy = new Set<PresentationState>([
-  'processing', 'planning', 'working', 'coding', 'reading', 'searching', 'terminal', 'testing', 'multi_agent',
-]);
 const windows = {
   chatty: { idle: [5 * minute, 8 * minute], work: [15_000, 40_000] },
   quiet: { idle: [12 * minute, 20 * minute], work: [90_000, 240_000] },
 } as const;
 
 export function speechBlocked(snap: UiSnapshot): boolean {
-  return snap.state === 'waiting' || snap.state === 'error' || snap.state === 'disconnected';
+  return needsAttention(snap.state);
 }
 
 const pad = (n: number) => String(n).padStart(2, '0');
@@ -72,10 +72,14 @@ export class SpeechDirector {
   private offerId = 0;
   private readonly history = new Map<string, string[]>();
   private readonly spokenDates = new Set<string>();
+  // A spent run may return after a newer overlapping tool stops winning.
+  private readonly spentToolRuns = new Set<string>();
   private lastSpoken = -Infinity;
   private lastCare = -Infinity;
 
   private prefs?: SpeechPrefs;
+  private clock?: Pick<PickInput, 'localTime' | 'nowMs'>;
+  private workKind?: WorkKindRun;
   private state?: PresentationState;
   private activitySeq?: number;
   private clicks: number[] = [];
@@ -118,6 +122,8 @@ export class SpeechDirector {
 
   pause(): void {
     this.pending = undefined;
+    this.clock = undefined;
+    this.workKind = undefined;
     this.state = undefined;
     this.activitySeq = undefined;
     this.clicks = [];
@@ -139,6 +145,7 @@ export class SpeechDirector {
     if (prefs.mode !== this.prefs?.mode || prefs.address !== this.prefs?.address) this.pending = undefined;
     if (prefs.mode !== this.prefs?.mode) this.schedule.idle = this.schedule.work = undefined;
     this.prefs = { ...prefs };
+    this.clock = { localTime, nowMs };
 
     const hour = localTime.getHours();
     const night = overnight(localTime);
@@ -148,7 +155,7 @@ export class SpeechDirector {
 
     const careReady = prefs.mode !== 'silent' && nowMs - this.lastCare >= 15 * minute;
     const lateNight = night && careReady ? this.dated('care.late-night', `night:${night}`, true) : undefined;
-    const choose = (...candidates: (Candidate | undefined)[]) => this.reserve(dialogue, prefs, !!night, candidates);
+    const choose = (...candidates: (Candidate | undefined)[]) => this.reserve(dialogue, prefs, !!night, candidates, snapshot.context?.topic);
     // A committed egg cue is a direct response, independent of the burst IPC reply.
     if (event?.type === 'growth.egg') return this.growthRequest === event.type ? choose({ key: event.type }) : null;
     if (event?.type === 'click' || event?.type === 'click.burst' || event?.type === 'menu') {
@@ -161,7 +168,7 @@ export class SpeechDirector {
         burst ? { key: 'click.burst' } : undefined,
         busyClick ? { key: 'click.busy' } : undefined, event.zone ? { key: `click.${event.zone}` } : undefined);
     }
-    if (prefs.mode === 'silent' || nowMs - this.lastSpoken < 6000) return null;
+    if (prefs.mode === 'silent' || nowMs - this.lastSpoken < speechGapMs) return null;
     if (night) return this.endEdge?.night === night ? choose(lateNight) : null;
 
     const key = this.growthRequest;
@@ -187,7 +194,21 @@ export class SpeechDirector {
       const greeting = (this.idleSample ?? 0) < awayMs ? this.dated(`greet.${period}`, `greet:${day}:${period}`) : undefined;
       return choose(...beforeWork, ...festivals, greeting, this.scheduled('idle.chat', 'idle', nowMs, prefs.mode));
     }
-    return choose(...beforeWork, once('work.start', this.startEdge, nowMs, 0), ...this.workCandidates(snapshot, nowMs, prefs.mode));
+    return choose(...beforeWork, ...this.toolTransition(snapshot, prefs.mode),
+      once('work.start', this.startEdge, nowMs, 0), ...this.workCandidates(snapshot, nowMs, prefs.mode));
+  }
+
+  /** Reserves a one-shot cue; the caller settles it just like a regular offer. */
+  extended(key: ExtendedSpeechKey, snapshot: UiSnapshot, now: number): SpeechOffer | null {
+    const { prefs, clock } = this;
+    const dialogue = this.view?.dialogue;
+    if (!dialogue || !prefs || !clock || this.pending || prefs.mode === 'silent' ||
+        snapshot.source !== 'live' || speechBlocked(snapshot) || now - this.lastSpoken < speechGapMs) return null;
+    if (inSpeechQuietHours(new Date(clock.localTime.getTime() + now - clock.nowMs))) return null;
+    const candidate = key.startsWith('work.kind.')
+      ? this.toolTransition(snapshot, prefs.mode).find((entry) => entry.key === key)
+      : { key };
+    return this.reserve(dialogue, prefs, false, [candidate]);
   }
 
   settle(offerId: number, displayedAtMs: number | null): boolean {
@@ -206,10 +227,17 @@ export class SpeechDirector {
   }
 
   private observe({ snapshot, nowMs, prefs, idleSampleMs }: PickInput, night: string | undefined): void {
-    const { state, activity_seq } = snapshot;
+    const { state, activity_seq, context } = snapshot;
     const wasBusy = this.state !== undefined && busy.has(this.state);
     const isBusy = busy.has(state);
     const terminal = state === 'completed' || state === 'interrupted';
+    const kind = isBusy ? context?.tool_kind : undefined;
+    const category = context?.tool_category ?? snapshot.tool_category;
+    const runId = context?.tool_run_id;
+    if (!kind) this.workKind = undefined;
+    else if (this.workKind?.key !== `work.kind.${kind}` || this.workKind.category !== category || this.workKind.id !== runId) {
+      this.workKind = { key: `work.kind.${kind}`, category, id: runId };
+    }
     if (state !== this.state) {
       this.startEdge = isBusy && this.state && restful.has(this.state) ? { since: nowMs } : undefined;
       this.endEdge = terminal && this.state !== undefined ? { night: state === 'completed' ? night : undefined } : undefined;
@@ -251,7 +279,24 @@ export class SpeechDirector {
     return burst;
   }
 
-  private workCandidates({ state, tool_category }: UiSnapshot, now: number, mode: Mode): (Candidate | undefined)[] {
+  private toolTransition({ state, context, tool_category }: UiSnapshot, mode: Mode): Candidate[] {
+    const run = this.workKind;
+    const category = context?.tool_category ?? tool_category;
+    if (!busy.has(state) || !run || run.spent || run.key !== `work.kind.${context?.tool_kind}` ||
+        run.category !== category || run.id !== context?.tool_run_id ||
+        (run.id !== undefined && this.spentToolRuns.has(run.id))) return [];
+    const window = this.schedule.work;
+    const edge = this.startEdge;
+    const commit = (at: number) => {
+      if (run.id === undefined) run.spent = true;
+      else this.spentToolRuns.add(run.id);
+      if (edge) edge.spent = true;
+      if (window && this.schedule.work === window) this.schedule.work = this.nextWindow('work', at, mode);
+    };
+    return [{ key: run.key, commit }, ...(category ? [{ key: `work.tool.${category}`, commit }] : [])];
+  }
+
+  private workCandidates({ state, tool_category, context }: UiSnapshot, now: number, mode: Mode): (Candidate | undefined)[] {
     if (state === 'completed' || state === 'interrupted') {
       const edge = this.endEdge;
       const candidate = this.scheduled(state === 'completed' ? 'work.success' : 'work.failure', 'work', now, mode);
@@ -262,7 +307,8 @@ export class SpeechDirector {
       } }];
     }
     if (!busy.has(state)) return [];
-    const tool = tool_category && this.scheduled(`work.tool.${tool_category}`, 'work', now, mode);
+    const category = context?.tool_category ?? tool_category;
+    const tool = category && this.scheduled(`work.tool.${category}`, 'work', now, mode);
     const fallback = state === 'multi_agent' ? 'work.multi' : state === 'processing' || state === 'planning' ? 'work.thinking' : undefined;
     return [tool, fallback ? this.scheduled(fallback, 'work', now, mode) : undefined];
   }
@@ -286,12 +332,14 @@ export class SpeechDirector {
     return { key, care, commit: () => { this.spokenDates.add(dateId); } };
   }
 
-  private reserve(dialogue: Dialogue, prefs: SpeechPrefs, night: boolean, candidates: (Candidate | undefined)[]): SpeechOffer | null {
+  private reserve(dialogue: Dialogue, prefs: SpeechPrefs, night: boolean, candidates: (Candidate | undefined)[], topic?: Topic): SpeechOffer | null {
     for (const candidate of candidates) {
       if (!candidate) continue;
       const lines = dialogue.lines[candidate.key];
       const growth = this.growth;
+      const workTopic = candidate.key === 'work.thinking' || candidate.key.startsWith('work.tool.') ? topic : undefined;
       const eligible = (lines ?? []).filter(({ when }) => !when || (
+        (when.topic === undefined || when.topic === workTopic) &&
         (when.night === undefined || when.night === night) &&
         (when.mood === undefined || when.mood === growth?.mood) &&
         (when.bond_min === undefined || (growth !== undefined && growth.level >= when.bond_min)) &&
@@ -302,11 +350,13 @@ export class SpeechDirector {
         if (candidate.key === this.growthRequest && this.dropIneligibleGrowth) this.clearGrowthRequest();
         continue;
       }
+      const matched = workTopic ? eligible.filter(({ line }) => line.when?.topic === workTopic) : [];
+      const tier = matched.length ? matched : eligible;
       const history = this.history.get(candidate.key) ?? [];
-      const fresh = new Set(eligible.map(({ normalized }) => normalized)).size > 10
-        ? eligible.filter(({ normalized }) => !history.includes(normalized)) : [];
-      const notLast = eligible.filter(({ normalized }) => normalized !== history[0]);
-      const nonRepeating = fresh.length ? fresh : notLast.length ? notLast : eligible;
+      const fresh = new Set(tier.map(({ normalized }) => normalized)).size > 10
+        ? tier.filter(({ normalized }) => !history.includes(normalized)) : [];
+      const notLast = tier.filter(({ normalized }) => normalized !== history[0]);
+      const nonRepeating = fresh.length ? fresh : notLast.length ? notLast : tier;
       const conditioned = nonRepeating.filter(({ line }) => line.when);
       const pool = conditioned.length ? conditioned : nonRepeating;
       const { line, normalized } = pool[this.index(pool.length)];
@@ -321,7 +371,9 @@ export class SpeechDirector {
       const offerId = ++this.offerId;
       this.pending = { ...candidate, id: offerId, sourceText: normalized };
       if (candidate.key === this.growthRequest) this.clearGrowthRequest();
-      return { offerId, key: candidate.key, text, ...(line.pose !== undefined && { pose: line.pose }), durationMs };
+      const audioUrl = address === 'anh' || address === 'chị' ? line.audio?.[address] : undefined;
+      return { offerId, key: candidate.key, text, ...(line.pose !== undefined && { pose: line.pose }), durationMs,
+        ...(audioUrl !== undefined && { audioUrl }) };
     }
     return null;
   }
