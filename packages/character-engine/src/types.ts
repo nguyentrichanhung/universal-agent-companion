@@ -6,6 +6,7 @@ export type PresentationState =
 export type Animation = 'none' | 'breathe-soft' | 'sway-soft' | 'hop-soft' | 'react-soft';
 export type Topic = 'code' | 'bug' | 'deploy' | 'data' | 'write' | 'research' | 'general';
 export type Keyword = 'thanks' | 'tired' | 'hungry' | 'goodnight' | 'cheer' | 'help' | 'praise' | 'hug' | 'cute' | 'morning' | 'worker' | 'slack' | 'ddl' | 'cake' | 'crazy' | 'flag' | 'bugtalk' | 'kyun' | 'omg' | 'doge' | 'sike' | 'worship' | 'peace' | 'doubt' | 'wakuwaku' | 'smilepain' | 'ojisan' | 'deploy' | 'meeting' | 'review';
+export type WeatherKind = 'sunny' | 'cloudy' | 'rain' | 'snow' | 'thunder' | 'fog' | 'hot' | 'cold' | 'wind';
 export type ToolKind = 'review' | 'deploy' | 'debug';
 export type ToolCategory = 'read' | 'code_edit' | 'search' | 'shell' | 'test' | 'mcp' | 'subagent' | 'other';
 export interface KeywordCue { event_id: string; ids: Keyword[] }
@@ -58,10 +59,13 @@ export interface GrowthContext {
 export type GrowthSpeechKey =
   | 'growth.levelup' | 'growth.achievement' | 'growth.signin' | 'growth.quest' | 'growth.hungry' | 'growth.egg'
   | 'game.win' | 'game.draw' | 'game.lose' | 'game.start';
+export type ExtendedSpeechKey = `keyword.${Keyword}` | `weather.${WeatherKind}` | `work.kind.${ToolKind}`;
+export type DialogueAudio = Record<'anh' | 'chị', string>;
 export interface DialogueLine {
   text: string;
   pose?: string;
-  when?: { night?: boolean; mood?: GrowthContext['mood']; bond_min?: number; satiety_below?: number };
+  audio?: DialogueAudio;
+  when?: { topic?: Topic; night?: boolean; mood?: GrowthContext['mood']; bond_min?: number; satiety_below?: number };
 }
 export interface ResolvedPose { asset_url: string; animation: Animation }
 export interface Zone { id: string; x0: number; y0: number; x1: number; y1: number; poses: string[] }
@@ -73,6 +77,9 @@ export type Effect = 'hearts' | 'anger' | 'sparkle';
 export type ReactionKind = 'zone' | 'busy' | 'burst' | 'menu';
 export interface Reaction { kind: ReactionKind; effect: Effect | null }
 export interface Interactions {
+  keyword_poses?: Partial<Record<Keyword, string>>;
+  tool_kind_poses?: Partial<Record<ToolKind, string>>;
+  weather_poses?: Partial<Record<WeatherKind, string[]>>;
   bond?: { '3'?: { idle: string[] }; '5'?: { title: string }; '7'?: { egg: string } };
   growth_poses?: Partial<Record<'levelup' | 'achievement' | 'hungry' | 'game_win' | 'game_lose', string>>;
   games?: { memory_faces?: string[] };

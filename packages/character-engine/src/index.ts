@@ -6,3 +6,4 @@ export * from './cache';
 export * from './director';
 export * from './speech';
 export * from './effects';
+export { ExtendedCues, weatherEffect, type WeatherEffect } from './extended';
