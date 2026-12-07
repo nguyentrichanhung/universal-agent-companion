@@ -19,6 +19,7 @@ beforeEach(() => {
 afterEach(() => {
   intervals.splice(0).forEach(clearInterval);
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 it('retires the previous pose and shows the error badge when decoding fails', async () => {
@@ -94,7 +95,7 @@ async function setupSwitch(reducedMotion: boolean, holdDecode = false) {
   vi.stubGlobal('Image', ImageStub);
   vi.stubGlobal('document', {
     querySelectorAll: () => layers,
-    querySelector: (id: string) => id === '#badge' ? { hidden: true, dataset: {}, setAttribute() {} } : {},
+    querySelector: (id: string) => id === '#badge' ? { hidden: true, dataset: {}, setAttribute() {} } : id === '#fx' ? { replaceChildren() {} } : {},
     addEventListener() {},
     documentElement: { classList: { toggle() {} } },
   });
@@ -157,24 +158,47 @@ it('settles the looping idle pose', async () => {
   } finally { vi.unstubAllGlobals(); }
 });
 
-async function setupInteractive(failDrag = true) {
+async function setupInteractive(failDrag = true, reducedMotion = false, systemReducedMotion = false) {
   vi.resetModules();
   vi.mocked(invoke).mockReset();
-  class ImageStub {
+  class ImageStub extends EventTarget {
     src = '';
     hidden = true;
     className = '';
+    properties = new Map<string, string>();
+    style = { setProperty: (key: string, value: string) => this.properties.set(key, value) };
+    classList = {
+      add: (...names: string[]) => { this.className = [...new Set([...this.className.split(' '), ...names])].join(' '); },
+      remove: (...names: string[]) => { this.className = this.className.split(' ').filter((name) => !names.includes(name)).join(' '); },
+      contains: (name: string) => this.className.split(' ').includes(name),
+    };
     getAttribute() { return this.src; }
     async decode() {}
   }
   const layers = [new ImageStub(), new ImageStub()];
   const handlers: Record<string, (event: Record<string, unknown>) => void> = {};
+  const particles: SvgStub[] = [];
+  class SvgStub extends EventTarget {
+    style = { setProperty() {} };
+    classList = { add() {} };
+    setAttribute() {}
+    append() {}
+    remove() { const index = particles.indexOf(this); if (index >= 0) particles.splice(index, 1); }
+  }
+  const fx = {
+    get childElementCount() { return particles.length; },
+    get firstElementChild() { return particles[0]; },
+    append: (particle: SvgStub) => particles.push(particle),
+    replaceChildren: () => { particles.length = 0; },
+  };
+  vi.stubGlobal('matchMedia', () => ({ matches: systemReducedMotion, addEventListener() {} }));
   vi.stubGlobal('Image', ImageStub);
   vi.stubGlobal('innerWidth', 320);
   vi.stubGlobal('innerHeight', 320);
   vi.stubGlobal('document', {
     querySelectorAll: () => layers,
-    querySelector: (id: string) => id === '#badge' ? { hidden: true, dataset: {}, setAttribute() {} } : {},
+    querySelector: (id: string) => id === '#badge' ? { hidden: true, dataset: {}, setAttribute() {} } : id === '#fx' ? fx : {},
+    createElementNS: () => new SvgStub(),
     addEventListener(name: string, handler: (event: Record<string, unknown>) => void) { handlers[name] = handler; },
     documentElement: { classList: { toggle() {} } },
   });
@@ -192,10 +216,10 @@ async function setupInteractive(failDrag = true) {
   const interactive = {
     ...view,
     poses: { r: { asset_url: 'r.png', animation: 'react-soft' }, m: { asset_url: 'm.png', animation: 'react-soft' }, d: { asset_url: 'd.png', animation: 'react-soft' } },
-    interactions: { ...view.interactions, drag: 'd', zones: [{ id: 'head', x0: 0, y0: 0, x1: 1, y1: 0.5, poses: ['r'] }], menu: [{ id: 'feed', label: 'Cho ăn', poses: ['m'] }] },
+    interactions: { ...view.interactions, drag: 'd', burst: ['r'], zones: [{ id: 'head', x0: 0, y0: 0, x1: 1, y1: 0.5, poses: ['r'] }], menu: [{ id: 'feed', label: 'Cho ăn', poses: ['m'] }] },
   };
   vi.mocked(invoke).mockImplementation(async (cmd) => {
-    if (cmd === 'get_prefs') return { reduced_motion: false };
+    if (cmd === 'get_prefs') return { reduced_motion: reducedMotion, scale: 1, docked: null, keyboard_mode: false };
     if (cmd === 'get_snapshot') return snapshot;
     if (cmd === 'get_pack_view') return interactive;
     if (cmd === 'start_drag' && failDrag) throw new Error('no drag');
@@ -204,7 +228,7 @@ async function setupInteractive(failDrag = true) {
   await import('../src/overlay');
   await vi.waitFor(() => expect(layers.some((layer) => !layer.hidden && layer.src === view.states.idle.asset_url)).toBe(true));
   const shown = () => layers.filter((layer) => !layer.hidden).map((layer) => layer.src);
-  return { handlers, menuHandlers, moveHandlers, shown };
+  return { handlers, menuHandlers, moveHandlers, shown, particles, visible: () => layers.find((image) => !image.hidden)! };
 }
 
 it('click_on_head_shows_zone_pose', async () => {
@@ -236,6 +260,7 @@ it('failed_drag_returns_to_state_pose', async () => {
     await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith('start_drag'));
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(shown()).toEqual([view.states.idle.asset_url]);
+    expect(invoke).not.toHaveBeenCalledWith('dock_on_drop');
   } finally { vi.unstubAllGlobals(); }
 });
 
@@ -365,4 +390,96 @@ it('glow_only_for_live_busy_states', async () => {
       expect(glow.hidden, state).toBe(true);
     }
   } finally { vi.unstubAllGlobals(); }
+});
+
+function startDrag(handlers: Awaited<ReturnType<typeof setupInteractive>>['handlers']) {
+  handlers.pointerdown({ button: 0, clientX: 100, clientY: 100 });
+  handlers.pointermove({ buttons: 1, clientX: 120, clientY: 120 });
+}
+
+it.each([[true, false], [false, true]])('reduced_motion_spawns_no_particles (pref %s, system %s)', async (pref, system) => {
+  const { handlers, particles, visible, shown, moveHandlers } = await setupInteractive(false, pref, system);
+  for (let i = 0; i < 3; i++) handlers.click({ clientX: 160, clientY: 40 });
+  await vi.waitFor(() => expect(shown()).toEqual(['r.png']));
+  expect(particles).toHaveLength(0);
+  expect(visible().classList.contains('anim-spin-soft')).toBe(false);
+  startDrag(handlers);
+  await vi.waitFor(() => expect(shown()).toEqual(['d.png']));
+  const now = vi.spyOn(performance, 'now').mockReturnValue(100);
+  moveHandlers.forEach((handler) => handler({ payload: { x: 40, y: 5 } }));
+  now.mockReturnValue(150);
+  moveHandlers.forEach((handler) => handler({ payload: { x: 90, y: 5 } }));
+  expect(visible().properties.has('--tilt')).toBe(false);
+  handlers.pointerup({});
+  await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith('dock_on_drop'));
+  expect(visible().classList.contains('anim-hop-soft')).toBe(false);
+});
+
+it('particles_capped_at_30', async () => {
+  const { handlers, particles } = await setupInteractive();
+  handlers.click({ clientX: 160, clientY: 40 });
+  const oldest = particles[0];
+  for (let i = 0; i < 12; i++) handlers.click({ clientX: 160, clientY: 40 });
+  expect(particles).toHaveLength(30);
+  expect(particles).not.toContain(oldest);
+  particles[0].dispatchEvent(new Event('animationend'));
+  expect(particles).toHaveLength(29);
+});
+
+it('hidden_window_clears_particles', async () => {
+  const { handlers, particles } = await setupInteractive();
+  handlers.click({ clientX: 160, clientY: 40 });
+  expect(particles.length).toBeGreaterThan(0);
+  Object.assign(document, { hidden: true });
+  handlers.visibilitychange({});
+  expect(particles).toHaveLength(0);
+});
+
+it('burst_spins_the_visible_layer', async () => {
+  const { handlers, visible, shown } = await setupInteractive();
+  for (let i = 0; i < 3; i++) handlers.click({ clientX: 160, clientY: 40 });
+  await vi.waitFor(() => expect(shown()).toEqual(['r.png']));
+  expect(visible().classList.contains('anim-spin-soft')).toBe(true);
+  handlers.animationend({ target: visible(), animationName: 'spin-soft' });
+  expect(visible().classList.contains('anim-spin-soft')).toBe(false);
+});
+
+it('drop_calls_dock_on_drop_once', async () => {
+  const { handlers, shown, visible } = await setupInteractive(false);
+  startDrag(handlers);
+  await vi.waitFor(() => expect(shown()).toEqual(['d.png']));
+  handlers.pointerup({});
+  handlers.pointercancel({});
+  await vi.waitFor(() => expect(shown()).toEqual([view.states.idle.asset_url]));
+  expect(visible().classList.contains('anim-hop-soft')).toBe(true);
+  expect(vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === 'dock_on_drop')).toHaveLength(1);
+});
+
+it('own_moves_do_not_retrigger_drop', async () => {
+  const { handlers, moveHandlers, shown } = await setupInteractive(false);
+  const move = (x: number) => moveHandlers.forEach((handler) => handler({ payload: { x, y: 0 } }));
+  move(1);
+  expect(invoke).not.toHaveBeenCalledWith('dock_on_drop');
+  startDrag(handlers);
+  await vi.waitFor(() => expect(shown()).toEqual(['d.png']));
+  move(2);
+  await vi.waitFor(() => expect(shown()).toEqual([view.states.idle.asset_url]), { timeout: 1500 });
+  expect(vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === 'dock_on_drop')).toHaveLength(1);
+  move(3);
+  move(4);
+  await new Promise((resolve) => setTimeout(resolve, 650));
+  expect(vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === 'dock_on_drop')).toHaveLength(1);
+});
+
+it('window_moves_tilt_against_the_drag_and_release_resets_it', async () => {
+  const { handlers, moveHandlers, shown, visible } = await setupInteractive(false);
+  startDrag(handlers);
+  await vi.waitFor(() => expect(shown()).toEqual(['d.png']));
+  const now = vi.spyOn(performance, 'now').mockReturnValue(100);
+  moveHandlers.forEach((handler) => handler({ payload: { x: 40, y: 5 } }));
+  now.mockReturnValue(150);
+  moveHandlers.forEach((handler) => handler({ payload: { x: 90, y: 5 } }));
+  expect(visible().properties.get('--tilt')).toBe('-8deg');
+  handlers.pointerup({});
+  expect(visible().properties.get('--tilt')).toBe('0deg');
 });
