@@ -1,7 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import { LruCache, PoseDirector, SnapshotGate } from '@u2ac/character-engine';
-import type { PackView, UiSnapshot } from '@u2ac/character-engine';
+import { LruCache, MAX_PARTICLES, particleBurst, PoseDirector, SnapshotGate, tiltFor } from '@u2ac/character-engine';
+import type { PackView, Reaction, Shape, UiSnapshot } from '@u2ac/character-engine';
 import { watchPack, watchPrefs } from './ipc';
 import { modeLabel, showBusyGlow } from './label';
 import { createSwapper } from './swap';
@@ -10,6 +10,7 @@ import './style.css';
 
 const layers = [...document.querySelectorAll('img')];
 const badge = document.querySelector<HTMLElement>('#badge')!;
+const fx = document.querySelector<HTMLElement>('#fx')!;
 const mode = document.querySelector<HTMLElement>('#mode')!;
 const glow = document.querySelector<HTMLElement>('#glow')!;
 const status = document.querySelector<HTMLElement>('#overlay-status')!;
@@ -26,14 +27,21 @@ let currentAnimation = '';
 let popTimer: ReturnType<typeof setTimeout> | undefined;
 let snapshot: UiSnapshot | undefined;
 let pack: PackView | undefined;
-let reducedMotion = false;
+const systemMotion = globalThis.matchMedia?.('(prefers-reduced-motion: reduce)');
+let prefersReducedMotion = false;
+let reducedMotion = systemMotion?.matches ?? false;
 let scale = 1;
 const director = new PoseDirector();
 const swapper = createSwapper({ squashMs: 90, popMs: 180, safetyMs: 1600, reduced: () => reducedMotion || !!globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches });
-const DRAG_MAX_MS = 10_000;
+const HOP_FALLBACK_MS = 750;
 let dragTimer: ReturnType<typeof setTimeout> | undefined;
 let dragging = false;
-// A native window drag swallows pointerup; treat a pause in window moves as the drop.
+interface NativeDrag { start: Promise<unknown>; drop?: 'ready-to-hop' | 'hopping' | 'ready-to-dock' }
+let nativeDrag: NativeDrag | undefined;
+let lastMove: { x: number; time: number } | undefined;
+let tilt = 0;
+let tiltIdle: ReturnType<typeof setTimeout> | undefined;
+// The window manager can swallow pointerup. Check the native button after a quiet interval.
 const DRAG_QUIET_MS = 600;
 
 function preload(asset: string): Promise<HTMLImageElement> {
@@ -78,6 +86,7 @@ function render() {
     showBadge(pose.badge);
     visible.className = animation;
     currentAnimation = animation;
+    syncBodyEffect(visible);
     return;
   }
   const next = layers[1 - active];
@@ -96,6 +105,7 @@ function render() {
       showBadge(pose.badge);
       status.hidden = true;
       active = 1 - active;
+      syncBodyEffect(next);
     };
     if (pose.badge) { swapper.cancel(); land(); return; }
     swapper.request(land, () => { visible.className = 'anim-squash'; }, () => {
@@ -137,7 +147,11 @@ function update(next: UiSnapshot) {
 
 async function init() {
   await listen<UiSnapshot>('u2ac://snapshot', ({ payload }) => update(payload));
-  await watchPrefs((prefs) => { reducedMotion = prefs.reduced_motion; scale = prefs.scale; render(); });
+  await watchPrefs((prefs) => {
+    prefersReducedMotion = prefs.reduced_motion;
+    scale = prefs.scale;
+    updateMotion();
+  });
   await watchPack((result) => {
     cache = new LruCache<Promise<HTMLImageElement> | undefined>(2);
     pack = 'states' in result ? result : undefined;
@@ -145,8 +159,13 @@ async function init() {
     if (!pack) showStatus('Không có ảnh nhân vật');
     render();
   });
-  await listen('tauri://move', () => { if (dragging) setDragging(true, DRAG_QUIET_MS); });
-  await listen<string>('u2ac://pose-menu', ({ payload }) => { director.menu(payload, Date.now()); render(); });
+  await listen<{ x: number }>('tauri://move', ({ payload }) => onWindowMove(payload.x));
+  await listen<string>('u2ac://pose-menu', ({ payload }) => {
+    const [x, y] = menuOrigin;
+    menuOrigin = [0.5, 0.5];
+    showReaction(director.menu(payload, Date.now()), x, y);
+    render();
+  });
   update(await invoke<UiSnapshot>('get_snapshot'));
   tick(!document.hidden);
   render();
@@ -162,52 +181,257 @@ function tick(on: boolean) {
 // Invalidate pending swaps and stop all CSS animations while the WebView is hidden.
 document.addEventListener('visibilitychange', () => {
   document.documentElement.classList.toggle('hidden-window', document.hidden);
+  if (document.hidden) clearEffects();
   tick(!document.hidden);
   render();
 });
 document.documentElement.classList.toggle('hidden-window', document.hidden);
+systemMotion?.addEventListener('change', updateMotion);
 // WebKitGTK keeps stale pixels in transparent areas (docs/upstream/webkitgtk-transparent-ghost.md);
 // an opaque backdrop is repainted on every swap, so no ghost can show through it.
 document.documentElement.classList.toggle('opaque-backdrop', /Linux/.test(navigator.userAgent));
-void init().catch(() => showStatus('Không tải được nhân vật'));
 
 // Wait for motion before dragging so a stationary press still emits a click.
 let press: [number, number] | undefined;
 let dragged = false;
+let menuOrigin: [number, number] = [0.5, 0.5];
 document.addEventListener('pointerdown', (event) => {
   if (event.button === 0) {
+    // A fresh press proves the previous drag released, but blocks its drop while held.
     press = [event.clientX, event.clientY];
+    setDragging(false);
     dragged = false;
   }
 });
 document.addEventListener('pointermove', (event) => {
-  if (dragging && !(event.buttons & 1)) setDragging(false);
-  if (press && (event.buttons & 1) && Math.hypot(event.clientX - press[0], event.clientY - press[1]) >= 4) {
+  if (!(event.buttons & 1)) {
+    releasePress();
+    setDragging(false);
+    return;
+  }
+  if (press && Math.hypot(event.clientX - press[0], event.clientY - press[1]) >= 4) {
     press = undefined;
     dragged = true;
+    clearNativeDrag();
+    const drag = { start: invoke('start_drag') };
+    nativeDrag = drag;
     setDragging(true);
-    void invoke('start_drag').catch(() => setDragging(false));
+    void drag.start.catch(() => {
+      if (nativeDrag !== drag) return;
+      clearNativeDrag();
+      setDragging(false);
+    });
   }
 });
-document.addEventListener('pointerup', () => { press = undefined; setDragging(false); });
-document.addEventListener('pointercancel', () => { press = undefined; setDragging(false); });
+document.addEventListener('pointerup', (event) => {
+  if (event.button !== 0) return;
+  releasePress();
+  setDragging(false);
+});
+document.addEventListener('pointercancel', cancelPress);
 document.addEventListener('click', (event) => {
   if (dragged) return;
   void invoke('report_click').catch(() => {});
   // The square canvas fills the square window (object-fit: contain), so window coords are canvas coords.
-  director.click(event.clientX / innerWidth, event.clientY / innerHeight, Date.now());
+  const x = event.clientX / innerWidth;
+  const y = event.clientY / innerHeight;
+  showReaction(director.click(x, y, Date.now()), x, y);
   render();
 });
 document.addEventListener('contextmenu', (event) => {
   event.preventDefault();
+  if (Number.isFinite(event.clientX) && Number.isFinite(event.clientY)) {
+    menuOrigin = [event.clientX / innerWidth, event.clientY / innerHeight];
+  }
   void invoke('show_pose_menu').catch(() => {});
 });
-globalThis.addEventListener?.('blur', () => setDragging(false));
+globalThis.addEventListener?.('blur', cancelPress);
 
-function setDragging(on: boolean, endAfterMs = DRAG_MAX_MS) {
+function releasePress() {
+  press = undefined;
+  advanceDrop();
+}
+
+function cancelPress() {
+  if (!press) return; // An active native drag still tracks its own release.
+  // Losing the stream doesn't prove release; discard the blocked drop instead of snapping.
+  press = undefined;
+  clearNativeDrag();
+}
+
+function clearNativeDrag() {
   clearTimeout(dragTimer);
+  if (nativeDrag?.drop === 'hopping' && bodyEffect?.name === 'hop-soft') clearBodyEffect();
+  nativeDrag = undefined;
+}
+
+function setDragging(on: boolean) {
+  if (dragging === on) return;
+  clearTimeout(dragTimer);
+  dragTimer = undefined;
   dragging = on;
-  if (on) dragTimer = setTimeout(() => setDragging(false), endAfterMs);
   director.setDragging(on);
+  if (on) {
+    checkReleaseAfterQuiet();
+  } else {
+    lastMove = undefined;
+    clearTimeout(tiltIdle);
+    setTilt(0);
+    if (nativeDrag) queueDrop(nativeDrag);
+  }
   render();
 }
+
+function checkReleaseAfterQuiet() {
+  const drag = nativeDrag;
+  if (!drag) return;
+  clearTimeout(dragTimer);
+  const timer = setTimeout(() => {
+    const current = () => dragging && nativeDrag === drag && dragTimer === timer;
+    void drag.start.then(async () => {
+      if (!current()) return;
+      const held = await invoke<boolean>('drag_button_held').catch(() => false);
+      if (!current()) return;
+      if (held) checkReleaseAfterQuiet();
+      else setDragging(false);
+    }).catch(() => {});
+  }, DRAG_QUIET_MS);
+  dragTimer = timer;
+}
+
+function queueDrop(drag: NativeDrag) {
+  void drag.start.then(() => {
+    if (nativeDrag !== drag) return;
+    drag.drop = 'ready-to-hop';
+    advanceDrop();
+  }).catch(() => {});
+}
+
+function advanceDrop() {
+  const drag = nativeDrag;
+  if (!drag || press) return; // The current press might still become a new native drag.
+  if (drag.drop === 'ready-to-hop' && !reducedMotion && !document.hidden && !layers[active].hidden) {
+    playBodyEffect('hop-soft');
+    drag.drop = 'hopping';
+    dragTimer = setTimeout(() => finishHop(drag), HOP_FALLBACK_MS);
+    return;
+  }
+  if (drag.drop === 'ready-to-hop' || drag.drop === 'ready-to-dock') {
+    clearNativeDrag(); // Consume before invoking: a snap can itself emit move events.
+    void invoke('dock_on_drop').catch(() => {});
+  }
+}
+
+function finishHop(drag = nativeDrag) {
+  if (!drag || nativeDrag !== drag || drag.drop !== 'hopping') return;
+  clearTimeout(dragTimer);
+  if (bodyEffect?.name === 'hop-soft') clearBodyEffect();
+  drag.drop = 'ready-to-dock';
+  advanceDrop();
+}
+
+function onWindowMove(x: number) {
+  if (!dragging) return;
+  checkReleaseAfterQuiet();
+  if (reducedMotion || document.hidden) return;
+  const time = performance.now();
+  if (lastMove && time > lastMove.time) setTilt(tiltFor((x - lastMove.x) * 1000 / (time - lastMove.time)));
+  lastMove = { x, time };
+  clearTimeout(tiltIdle);
+  tiltIdle = setTimeout(() => { lastMove = undefined; setTilt(0); }, 120);
+}
+
+function setTilt(degrees: number) {
+  if (tilt === degrees) return;
+  tilt = degrees;
+  for (const layer of layers) layer.style.setProperty('--tilt', `${tilt}deg`);
+}
+
+const svgNs = 'http://www.w3.org/2000/svg';
+const particleArt: Record<Shape, [color: string, path: string]> = {
+  heart: ['#e6798f', 'M12 21 3 12C-3 5 6-2 12 5c6-7 15 0 9 7Z'],
+  star: ['#e8b64c', 'm12 1 3.4 7 7.6 1.1-5.5 5.4 1.3 7.6-6.8-3.6-6.8 3.6 1.3-7.6L1 9.1l7.6-1.1Z'],
+  note: ['#c78aa0', 'M10 4 21 1v7l-8 2v8c0 5-10 6-10 1 0-3 4-5 7-4Z'],
+  sparkle: ['#e8b64c', 'M12 0q1 11 12 12-11 1-12 12Q11 13 0 12 11 11 12 0Z'],
+  anger: ['#d9534f', 'M3 4h7l-2 5-5 2V8l3-1H3Zm18 0v3h-3l3 1v3l-5-2-2-5Zm-18 9 5 2 2 5H3v-3h3l-3-1Zm18 0v3l-3 1h3v3h-7l2-5Z'],
+};
+
+function showReaction(reaction: Reaction | undefined, x: number, y: number) {
+  if (!reaction || reducedMotion || document.hidden) return;
+  if (reaction.kind === 'burst') playBodyEffect('spin-soft');
+  for (const particle of particleBurst(reaction, Math.random)) {
+    const node = document.createElementNS(svgNs, 'svg');
+    node.setAttribute('viewBox', '0 0 24 24');
+    const path = document.createElementNS(svgNs, 'path');
+    const [color, data] = particleArt[particle.shape];
+    path.setAttribute('fill', color);
+    path.setAttribute('d', data);
+    node.append(path);
+    node.classList.add(reaction.kind === 'burst' ? 'particle-burst' : 'particle-rise');
+    node.style.setProperty('--x', `${x * 100}%`);
+    node.style.setProperty('--y', `${y * 100}%`);
+    node.style.setProperty('--dx', `${particle.dx * 100}vw`);
+    node.style.setProperty('--dy', `${particle.dy * 100}vh`);
+    node.style.setProperty('--particle-size', `${particle.scale * 7}vw`);
+    node.style.setProperty('--particle-delay', `${particle.delayMs}ms`);
+    node.addEventListener('animationend', () => node.remove(), { once: true });
+    if (fx.childElementCount >= MAX_PARTICLES) fx.firstElementChild?.remove();
+    fx.append(node);
+  }
+}
+
+type BodyAnimation = 'spin-soft' | 'hop-soft';
+let bodyEffect: { name: BodyAnimation; time: number; layer?: HTMLImageElement } | undefined;
+
+function clearBodyEffect() {
+  bodyEffect?.layer?.classList.remove('body-effect', `anim-${bodyEffect.name}`);
+  bodyEffect = undefined;
+}
+
+function playBodyEffect(name: BodyAnimation) {
+  if (reducedMotion || document.hidden) return;
+  const layer = layers[active];
+  const restart = layer.classList.contains(`anim-${name}`);
+  clearBodyEffect();
+  if (restart) {
+    layer.classList.remove(`anim-${name}`);
+    void layer.offsetWidth;
+  }
+  bodyEffect = { name, time: performance.now() };
+  syncBodyEffect(layer);
+}
+
+function syncBodyEffect(layer: HTMLImageElement) {
+  if (!bodyEffect || layer.hidden) return;
+  if (bodyEffect.layer !== layer) {
+    bodyEffect.layer?.classList.remove('body-effect', `anim-${bodyEffect.name}`);
+    bodyEffect.layer = layer;
+    // Continue the same one-shot when a new pose replaces the visible layer.
+    layer.style.setProperty('--body-effect-delay', `${bodyEffect.time - performance.now()}ms`);
+  }
+  layer.classList.add('body-effect', `anim-${bodyEffect.name}`);
+}
+
+document.addEventListener('animationend', (event) => {
+  if (event.target !== bodyEffect?.layer || event.animationName !== bodyEffect?.name) return;
+  clearBodyEffect();
+  if (event.animationName === 'hop-soft') finishHop();
+});
+
+function clearEffects() {
+  fx.replaceChildren();
+  clearBodyEffect();
+  finishHop();
+  clearTimeout(tiltIdle);
+  lastMove = undefined;
+  setTilt(0);
+}
+
+function updateMotion() {
+  reducedMotion = prefersReducedMotion || (systemMotion?.matches ?? false);
+  document.documentElement.classList.toggle('reduced-motion', reducedMotion);
+  if (reducedMotion) clearEffects();
+  render();
+}
+
+void init().catch(() => showStatus('Không tải được nhân vật'));
