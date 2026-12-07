@@ -1,27 +1,47 @@
 # Rose offline voice renderer
 
-The owner must approve an audition before bulk generation. Use the existing
-`/home/workspace/omnivoice/.venv/bin/python`; do not call deployed APIs or use
-voice references. Choose 2–3 instructions for audition, each in its own output
-directory. Example (replace the instruction with the candidate):
+Rose uses OmniVoice's main clone voice (voice ID 3). The owner must approve
+an audition before bulk generation. Use the existing OmniVoice virtualenv and
+cached model, not a deployed API. This Bash example reads the UTF-8 transcript
+from the database in read-only mode and passes it through a file descriptor;
+neither the transcript nor the reference audio is copied into the repo.
 
-```sh
+```bash
 export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 CUBLAS_WORKSPACE_CONFIG=:4096:8
 PY=/home/workspace/omnivoice/.venv/bin/python
-$PY tools/voice/render-dialogue.py --dialogue characters/rose-chibi/dialogue.vi.json \
-  --out /tmp/rose-audition-a --model k2-fsa/OmniVoice \
+rose_transcript() {
+  "$PY" - <<'PYTHON'
+import sqlite3
+import sys
+
+with sqlite3.connect('file:/home/workspace/omnivoice/data/app.db?mode=ro', uri=True) as db:
+    text, = db.execute('SELECT ref_text FROM voices WHERE id = 3').fetchone()
+sys.stdout.buffer.write(text.encode('utf-8'))
+PYTHON
+}
+"$PY" tools/voice/render-dialogue.py --dialogue characters/rose-chibi/dialogue.vi.json \
+  --out /tmp/rose-clone-audition --model k2-fsa/OmniVoice \
   --revision 3fc979d1cd72492cd679c5ac2611e0d7ac047ba1 \
-  --instruct 'REPLACE WITH CANDIDATE INSTRUCTION' --seed 17 --samples 10
+  --ref-audio /home/workspace/omnivoice/data/voices/3/ref.wav \
+  --ref-text-file <(rose_transcript) --seed 17 --samples 10
 ```
 
-`index.json` maps the ten selected lines and both addresses to clips. After
-approval, use the **approved** instruction and seed, and set `--out` to the
-dialogue's parent, without `--samples`. Run the same command with `--check`
-to validate references, sizes and codec without loading the model. Check proves
-filename input identity and media validity, not audio fidelity. Never approve
-or generate the corpus based solely on the example instruction above.
+`index.json` maps the ten selected lines and both addresses to clips. Before
+sharing the audition, render twice into fresh directories and compare the MP3
+SHA-256 hashes. After approval, use the approved reference and seed, set
+`--out` to the dialogue's parent, and omit `--samples`. Repeat that bulk command
+with `--check` to recompute expected filenames and validate sizes and codec
+without loading the model. A changed reference audio or transcript fails the
+check against old clips. The check does not verify audio fidelity.
 
-The v1 recipe uses OmniVoice 0.2.1 generation defaults, Vietnamese, speed 1.0,
+Supply exactly one voice source: `--ref-audio PATH` and `--ref-text-file PATH`
+together for a clone, or `--instruct TEXT` alone for a designed voice. The clone
+recipe (`rose-voice-clone-v1`) preprocesses a reusable OmniVoice prompt and
+keys clips on the SHA-256 of the original audio bytes and exact UTF-8 transcript,
+not reference paths or raw contents. Designed voices retain `rose-voice-v1`.
+Both keys include the full model revision, seed and runtime stamp.
+
+Both recipes use OmniVoice 0.2.1 generation defaults, Vietnamese, speed 1.0,
 text normalization, CUDA float16, deterministic algorithms, and the exact
 FFmpeg arguments in the script. The host finding recorded torch 2.14.0 and
 transformers 5.17.0; the CLI records their installed distribution versions,
