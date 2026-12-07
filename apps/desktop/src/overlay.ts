@@ -73,7 +73,10 @@ function render() {
   swapper.cancel();
   clearTimeout(popTimer);
   const current = layers[active];
-  if (current.className === 'anim-squash' || current.className === 'anim-pop') current.className = currentAnimation;
+  if (/^anim-(squash|pop)\b/.test(current.className)) {
+    current.className = currentAnimation;
+    syncBodyEffect(current);
+  }
   if (document.hidden || !snapshot) return;
   const pose = pack ? director.pick(new Date(), reducedMotion) : undefined;
   const modeText = modeLabel(snapshot.source, snapshot.state, scale);
@@ -88,6 +91,7 @@ function render() {
       root.style.setProperty('--inset', String(pose.inset));
     } else delete root.dataset.dock;
   };
+  const attention = pose.state === 'waiting' || pose.state === 'error' || pose.state === 'disconnected' ? pose.state : null;
   const settle = pose.settle && pose.animation !== 'none' ? ' anim-settle' : '';
   const animation = `anim-${pose.animation}${settle}`;
   const visible = layers[active];
@@ -99,6 +103,10 @@ function render() {
     currentAnimation = animation;
     syncBodyEffect(visible);
     return;
+  }
+  if (attention) {
+    place();
+    showBadge(attention);
   }
   const next = layers[1 - active];
   void preload(pose.asset).catch(() => {}).then(async () => {
@@ -118,8 +126,11 @@ function render() {
       active = 1 - active;
       syncBodyEffect(next);
     };
-    if (pose.badge || pose.reason === 'drag' || pose.reason === 'reaction' || nativeDrag) { swapper.cancel(); land(); return; }
-    swapper.request(land, () => { visible.className = 'anim-squash'; }, () => {
+    if (attention) { land(); return; }
+    swapper.request(land, () => {
+      visible.className = 'anim-squash';
+      syncBodyEffect(visible);
+    }, () => {
       if (generation !== request) return;
       next.className = 'anim-pop';
       syncBodyEffect(next);
@@ -129,7 +140,7 @@ function render() {
     if (generation !== request) return;
     swapper.cancel();
     visible.hidden = true;
-    showBadge('error');
+    showBadge(attention ?? 'error');
     const message = 'Không hiển thị được ảnh nhân vật';
     showStatus(message);
     console.error(message);

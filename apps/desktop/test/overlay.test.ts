@@ -60,7 +60,8 @@ it('retires the previous pose and shows the error badge when decoding fails', as
     await import('../src/overlay');
     await vi.waitFor(() => expect(layers.some((layer) => !layer.hidden && layer.src === view.states.completed.asset_url)).toBe(true));
     update({ payload: { ...previous, seq: 2, state: 'error' } });
-    await vi.waitFor(() => expect(badge).toMatchObject({ hidden: false, dataset: { kind: 'error' } }));
+    await vi.waitFor(() => expect(status.hidden).toBe(false));
+    expect(badge).toMatchObject({ hidden: false, dataset: { kind: 'error' } });
     expect(layers.every((layer) => layer.hidden)).toBe(true);
     expect(error).toHaveBeenCalled();
   } finally {
@@ -248,13 +249,17 @@ it('click_on_head_shows_zone_pose', async () => {
 
 it('contextmenu_invokes_show_pose_menu_and_menu_event_reacts', async () => {
   try {
-    const { handlers, menuHandlers, shown } = await setupInteractive();
+    const { handlers, menuHandlers, shown, visible } = await setupInteractive();
     const event = { preventDefault: vi.fn() };
     handlers.contextmenu(event);
     expect(event.preventDefault).toHaveBeenCalled();
     expect(invoke).toHaveBeenCalledWith('show_pose_menu');
     menuHandlers.forEach((handler) => handler({ payload: 'feed' }));
+    await vi.waitFor(() => expect(visible().classList.contains('anim-squash')).toBe(true), { interval: 5 });
+    expect(shown()).toEqual([view.states.idle.asset_url]);
     await vi.waitFor(() => expect(shown()).toEqual(['m.png']));
+    expect(visible().classList.contains('anim-pop')).toBe(true);
+    await vi.waitFor(() => expect(visible().classList.contains('anim-react-soft')).toBe(true));
   } finally { vi.unstubAllGlobals(); }
 });
 
@@ -312,22 +317,25 @@ it('pointer_move_without_button_ends_drag', async () => {
   } finally { vi.unstubAllGlobals(); }
 });
 
-async function setupMode(source: UiSnapshot['source'], state: UiSnapshot['state'], scale: number, distinctWaiting = false) {
+async function setupMode(source: UiSnapshot['source'], state: UiSnapshot['state'], scale: number, distinctWaiting = false, docked?: { state: UiSnapshot['state']; decode: () => Promise<void> }) {
   vi.resetModules();
   class ImageStub {
     src = ''; hidden = true; className = '';
     getAttribute() { return this.src; }
-    async decode() {}
+    async decode() { if (docked && this.src === 'attention.png') await docked.decode(); }
   }
   const layers = [new ImageStub(), new ImageStub()];
   const mode = { hidden: true, textContent: '' };
   const glow = { hidden: true };
+  const badge = { hidden: true, dataset: {}, setAttribute() {} };
+  const status = { hidden: true };
+  const root = { classList: { toggle() {} }, dataset: {} as Record<string, string>, style: { setProperty() {} } };
   vi.stubGlobal('Image', ImageStub);
   vi.stubGlobal('document', {
     querySelectorAll: () => layers,
-    querySelector: (id: string) => id === '#mode' ? mode : id === '#glow' ? glow : id === '#badge' ? { hidden: true, dataset: {}, setAttribute() {} } : {},
+    querySelector: (id: string) => id === '#mode' ? mode : id === '#glow' ? glow : id === '#badge' ? badge : id === '#overlay-status' ? status : {},
     addEventListener() {},
-    documentElement: { classList: { toggle() {} }, dataset: {}, style: { setProperty() {} } },
+    documentElement: root,
   });
   const snapshot: UiSnapshot = { schema_version: '1.0', state, seq: 1, active_sessions: 0, pending_approvals: 0, connection: 'listening', source, transient_until_ms: null };
   let update!: (event: { payload: UiSnapshot }) => void;
@@ -338,14 +346,20 @@ async function setupMode(source: UiSnapshot['source'], state: UiSnapshot['state'
     return () => {};
   });
   vi.mocked(invoke).mockImplementation(async (cmd) => {
-    if (cmd === 'get_prefs') return { reduced_motion: false, scale, docked: null, keyboard_mode: false };
+    if (cmd === 'get_prefs') return { reduced_motion: false, scale, docked: docked ? 'left' : null, keyboard_mode: false };
     if (cmd === 'get_snapshot') return snapshot;
-    return distinctWaiting ? { ...view, states: { ...view.states, waiting: { ...view.states.waiting, asset_url: 'waiting.png' } } } : view;
+    if (docked) return {
+      ...view,
+      states: { ...view.states, [docked.state]: { ...view.states.idle, from_state: docked.state, asset_url: 'attention.png' } },
+      poses: { peek: { asset_url: 'peek.png', animation: 'none' } },
+      interactions: { ...view.interactions, dock: { left: { pose: 'peek', inset: 0.25 } } },
+    };
+    return distinctWaiting ? { ...view, states: { ...view.states, waiting: { ...view.states.waiting, from_state: 'waiting', asset_url: 'waiting.png' } } } : view;
   });
   await import('../src/overlay');
   await vi.waitFor(() => expect(layers.some((layer) => !layer.hidden)).toBe(true));
   let seq = 1;
-  return { layers, mode, glow, update: (next: Partial<UiSnapshot>) => update({ payload: { ...snapshot, ...next, seq: ++seq } }), prefs: (nextScale: number) => prefs({ payload: { reduced_motion: false, scale: nextScale, docked: null, keyboard_mode: false } }) };
+  return { layers, mode, glow, root, badge, status, update: (next: Partial<UiSnapshot>) => update({ payload: { ...snapshot, ...next, seq: ++seq } }), prefs: (nextScale: number) => prefs({ payload: { reduced_motion: false, scale: nextScale, docked: null, keyboard_mode: false } }) };
 }
 
 it('label_preview_beats_busy', async () => {
@@ -428,13 +442,40 @@ it('non_dock_pose_clears_data_dock', async () => {
 
 it('attention_pose_lands_without_waiting_for_squash', async () => {
   try {
-    const { layers, update } = await setupMode('live', 'idle', 1, true);
+    const { layers, update, badge } = await setupMode('live', 'idle', 1, true);
     update({ state: 'waiting' });
+    expect(badge).toMatchObject({ hidden: false, dataset: { kind: 'waiting' } });
     await new Promise((resolve) => setTimeout(resolve, 30));
     expect(layers.filter((layer) => !layer.hidden).map((layer) => layer.src)).toEqual(['waiting.png']);
+    expect(badge.hidden).toBe(true); // The dedicated art now carries the cue.
   } finally { vi.unstubAllGlobals(); }
 });
 
+
+it.each(['waiting', 'error', 'disconnected'] as const)('unpeeks and shows %s while attention art decodes and if it fails', async (state) => {
+  let reject!: (reason: Error) => void;
+  const pending = new Promise<void>((_, fail) => { reject = fail; });
+  let decoding = false;
+  const { layers, update, root, badge, status } = await setupMode('live', 'idle', 1, true, {
+    decode: () => { decoding = true; return pending; },
+    state,
+  });
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  expect(root.dataset.dock).toBe('left');
+  update({ state });
+  try {
+    expect(root.dataset.dock).toBeUndefined();
+    expect(badge).toMatchObject({ hidden: false, dataset: { kind: state } });
+    expect(status.hidden).toBe(true);
+    await vi.waitFor(() => expect(decoding).toBe(true));
+    expect(layers.some((layer) => !layer.hidden && layer.src === 'peek.png')).toBe(true);
+  } finally {
+    reject(new Error('decode failed'));
+    await vi.waitFor(() => expect(status.hidden).toBe(false));
+  }
+  expect(layers.every((layer) => layer.hidden)).toBe(true);
+  expect(badge).toMatchObject({ hidden: false, dataset: { kind: state } });
+});
 
 it.each(['squash', 'pop'])('restores the visible pose when %s is superseded by a slow decode', async (phase) => {
   try {
@@ -608,6 +649,8 @@ it('quick_click_after_a_swallowed_release_still_docks_once', async () => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
   startDrag(handlers);
   await vi.advanceTimersByTimeAsync(0);
+  expect(visible().classList.contains('anim-squash')).toBe(true);
+  await vi.advanceTimersByTimeAsync(90);
   expect(shown()).toEqual(['d.png']);
 
   // The window manager swallowed the first release. The next press is a click, not a drag.
@@ -616,7 +659,11 @@ it('quick_click_after_a_swallowed_release_still_docks_once', async () => {
   handlers.pointerup(click);
   handlers.click(click);
   await vi.advanceTimersByTimeAsync(0);
+  expect(visible().classList.contains('anim-squash')).toBe(true);
+  expect(visible().classList.contains('anim-hop-soft')).toBe(true);
+  await vi.advanceTimersByTimeAsync(90);
   expect(shown()).toEqual(['r.png']);
+  expect(visible().classList.contains('anim-pop')).toBe(true);
   expect(visible().classList.contains('anim-hop-soft')).toBe(true);
   expect(invoke).not.toHaveBeenCalledWith('dock_on_drop');
   handlers.animationend({ target: visible(), animationName: 'hop-soft' });
@@ -634,7 +681,7 @@ it.each(['delivered', 'swallowed'])('stale_start_response_cannot_dock_during_a_n
   if (release === 'delivered') handlers.pointerup({ button: 0 });
   startDrag(handlers);
   resolveStart();
-  await vi.advanceTimersByTimeAsync(0);
+  await vi.advanceTimersByTimeAsync(90);
   expect(invoke).not.toHaveBeenCalledWith('dock_on_drop');
   expect(shown()).toEqual(['d.png']);
   expect(visible().classList.contains('anim-hop-soft')).toBe(false);
@@ -669,7 +716,7 @@ it.each([
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
   const calls = (command: string) => vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === command);
   startDrag(handlers);
-  await vi.advanceTimersByTimeAsync(0);
+  await vi.advanceTimersByTimeAsync(90);
   expect(shown()).toEqual(['d.png']);
 
   // The first release was swallowed. Hold the next press well past the hop fallback.
@@ -678,7 +725,7 @@ it.each([
   expect(calls('dock_on_drop')).toHaveLength(0);
   if (next === 'drag') {
     handlers.pointermove({ buttons: 1, clientX: 120, clientY: 120 });
-    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(90);
     expect(shown()).toEqual(['d.png']);
     expect(calls('dock_on_drop')).toHaveLength(0);
   }
