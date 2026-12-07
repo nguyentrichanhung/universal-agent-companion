@@ -43,7 +43,20 @@ export interface Dialogue {
   address: { default: string; choices: string[] };
   lines: Record<string, DialogueLine[]>;
 }
-export interface DialogueLine { text: string; pose?: string; when?: { night: boolean } }
+export interface GrowthContext {
+  mood: 'low' | 'mid' | 'high';
+  level: number;
+  satiety: number;
+  nickname?: string;
+}
+export type GrowthSpeechKey =
+  | 'growth.levelup' | 'growth.achievement' | 'growth.signin' | 'growth.quest' | 'growth.hungry' | 'growth.egg'
+  | 'game.win' | 'game.draw' | 'game.lose' | 'game.start';
+export interface DialogueLine {
+  text: string;
+  pose?: string;
+  when?: { night?: boolean; mood?: GrowthContext['mood']; bond_min?: number; satiety_below?: number };
+}
 export interface ResolvedPose { asset_url: string; animation: Animation }
 export interface Zone { id: string; x0: number; y0: number; x1: number; y1: number; poses: string[] }
 export type DockSide = 'left' | 'right' | 'bottom';
