@@ -4,6 +4,8 @@ export type PresentationState =
   | 'error' | 'interrupted' | 'sleeping' | 'multi_agent' | 'unknown' | 'disconnected';
 
 export type Animation = 'none' | 'breathe-soft' | 'sway-soft' | 'hop-soft' | 'react-soft';
+export type SpeechMode = 'chatty' | 'quiet' | 'silent';
+export type ToolCategory = 'read' | 'code_edit' | 'search' | 'shell' | 'test' | 'mcp' | 'subagent' | 'other';
 export interface UiSnapshot {
   schema_version: '1.0';
   state: PresentationState;
@@ -13,6 +15,8 @@ export interface UiSnapshot {
   source: 'live' | 'preview' | 'demo';
   transient_until_ms: number | null;
   seq: number;
+  tool_category?: ToolCategory;
+  activity_seq?: number;
 }
 export interface ResolvedState {
   asset_url: string;
@@ -32,7 +36,14 @@ export interface PackView {
   poses: Record<string, ResolvedPose>;
   interactions: Interactions;
   warnings: string[];
+  dialogue?: Dialogue;
 }
+export interface Dialogue {
+  schema_version: '1.0';
+  address: { default: string; choices: string[] };
+  lines: Record<string, DialogueLine[]>;
+}
+export interface DialogueLine { text: string; pose?: string; when?: { night: boolean } }
 export interface ResolvedPose { asset_url: string; animation: Animation }
 export interface Zone { id: string; x0: number; y0: number; x1: number; y1: number; poses: string[] }
 export type DockSide = 'left' | 'right' | 'bottom';

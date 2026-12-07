@@ -91,8 +91,13 @@ pub fn install_pack_then<T>(
             .map(|(_, asset)| Path::new(asset))
             .collect();
         for asset in assets {
-            copy_asset(&source, asset, &staging).map_err(|_| {
+            copy_asset(&source, asset, &staging, MAX_FILE_BYTES).map_err(|_| {
                 file_error(asset, "không chép được ảnh an toàn hoặc ảnh vượt quá 4 MiB")
+            })?;
+        }
+        if let Some(dialogue) = &manifest.dialogue {
+            copy_asset(&source, Path::new(&dialogue.file), &staging, 512 * 1024).map_err(|_| {
+                file_error(Path::new(&dialogue.file), "không chép được thoại an toàn")
             })?;
         }
         let pack = validate_dir(&staging)?;
@@ -374,7 +379,10 @@ pub fn copy_pack_snapshot(pack: &ValidPack, destination: &Path) -> io::Result<Va
     let source = Source::open(&pack.dir)?;
     for path in &pack.files {
         let asset = path.strip_prefix(&pack.dir).map_err(io::Error::other)?;
-        copy_asset(&source, asset, destination)?;
+        copy_asset(&source, asset, destination, MAX_FILE_BYTES)?;
+    }
+    if let Some(dialogue) = &pack.manifest.dialogue {
+        copy_asset(&source, Path::new(&dialogue.file), destination, 512 * 1024)?;
     }
     fs::write(
         destination.join("manifest.json"),
@@ -383,18 +391,18 @@ pub fn copy_pack_snapshot(pack: &ValidPack, destination: &Path) -> io::Result<Va
     validate_dir(destination).map_err(|_| io::ErrorKind::InvalidData.into())
 }
 
-fn copy_asset(source: &Source, asset: &Path, staging: &Path) -> io::Result<()> {
+fn copy_asset(source: &Source, asset: &Path, staging: &Path, max_bytes: u64) -> io::Result<()> {
     let file = source.open_file(asset)?;
     let dest = staging.join(asset);
     fs::create_dir_all(dest.parent().unwrap_or(staging))?;
     let mut output = File::create(&dest)?;
-    if io::copy(&mut file.take(MAX_FILE_BYTES + 1), &mut output)? > MAX_FILE_BYTES {
+    if io::copy(&mut file.take(max_bytes + 1), &mut output)? > max_bytes {
         return Err(unsafe_file());
     }
     Ok(())
 }
 
-struct Source {
+pub(crate) struct Source {
     #[cfg(unix)]
     root: File,
     #[cfg(not(unix))]
@@ -402,7 +410,7 @@ struct Source {
 }
 
 impl Source {
-    fn open(path: &Path) -> io::Result<Self> {
+    pub(crate) fn open(path: &Path) -> io::Result<Self> {
         #[cfg(unix)]
         let root = {
             use rustix::fs::{open, Mode, OFlags};
@@ -418,7 +426,7 @@ impl Source {
         Ok(Self { root })
     }
 
-    fn open_file(&self, path: &Path) -> io::Result<File> {
+    pub(crate) fn open_file(&self, path: &Path) -> io::Result<File> {
         #[cfg(unix)]
         let mut parent: Option<File> = None;
         #[cfg(not(unix))]

@@ -9,3 +9,5 @@ pub mod runtime;
 #[cfg(test)]
 #[path = "../tests/common/mod.rs"]
 mod test_dir;
+
+pub mod user_idle;

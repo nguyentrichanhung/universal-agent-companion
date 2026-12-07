@@ -531,6 +531,9 @@
       "minLength": 1,
       "maxLength": 24,
       "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f\\u202a-\\u202e\\u2066-\\u2069]+$"
+    },
+    "dialogue": {
+      "$ref": "#/$defs/dialogue"
     }
   },
   "$defs": {
@@ -586,6 +589,88 @@
           ]
         }
       }
+    },
+    "dialogue": {
+      "type": "object",
+      "required": [
+        "schema_version",
+        "address",
+        "lines"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "schema_version": {
+          "const": "1.0"
+        },
+        "address": {
+          "type": "object",
+          "required": [
+            "default",
+            "choices"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "default": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 48,
+              "$ref": "#/$defs/dialogueString"
+            },
+            "choices": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 48,
+                "$ref": "#/$defs/dialogueString"
+              }
+            }
+          }
+        },
+        "lines": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/dialogueLine"
+            }
+          }
+        }
+      }
+    },
+    "dialogueLine": {
+      "type": "object",
+      "required": [
+        "text"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "text": {
+          "type": "string",
+          "maxLength": 140,
+          "minLength": 1,
+          "$ref": "#/$defs/dialogueString"
+        },
+        "pose": {
+          "type": "string"
+        },
+        "when": {
+          "type": "object",
+          "required": [
+            "night"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "night": {
+              "type": "boolean"
+            }
+          }
+        }
+      }
+    },
+    "dialogueString": {
+      "type": "string",
+      "pattern": "^(?=[\\s\\S]*[^\\u0009-\\u000d\\u0020\\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000])[^\\u0000-\\u001f\\u007f-\\u009f/\\\\\\u061c\\u200e\\u200f\\u2028-\\u202e\\u2066-\\u2069]*$"
     }
   }
 }

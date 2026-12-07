@@ -32,6 +32,9 @@ fn main() -> ExitCode {
     match validate_dir(Path::new(&args[2])) {
         Ok(pack) => {
             if args[1] == "validate" {
+                for warning in &pack.warnings {
+                    eprintln!("{warning}");
+                }
                 println!(
                     "Hợp lệ: {} {}, {} trạng thái có pose riêng",
                     pack.manifest.name,

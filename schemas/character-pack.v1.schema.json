@@ -522,6 +522,24 @@
       "minLength": 1,
       "maxLength": 24,
       "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f\\u202a-\\u202e\\u2066-\\u2069]+$"
+    },
+    "dialogue": {
+      "type": "object",
+      "required": [
+        "file",
+        "lang"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "file": {
+          "type": "string",
+          "pattern": "^(?!/)(?!.*\\.\\.)(?!.*[:\\\\]).+\\.json$"
+        },
+        "lang": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9-]+$"
+        }
+      }
     }
   },
   "$comment": "The canvas must be square; validate equality in the loader."
