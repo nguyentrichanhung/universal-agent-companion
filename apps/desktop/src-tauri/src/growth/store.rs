@@ -173,8 +173,15 @@ impl GrowthStore {
 struct Disk {
     path: PathBuf,
     dir: File,
-    _lock: File,
+    lock: File,
     pending_quarantine: Option<u64>,
+}
+
+impl Drop for Disk {
+    fn drop(&mut self) {
+        // A concurrent fork can keep the lock descriptor alive after we close ours.
+        let _ = self.lock.unlock();
+    }
 }
 
 impl Disk {
@@ -201,7 +208,7 @@ impl Disk {
         Ok(Self {
             path,
             dir,
-            _lock: lock,
+            lock,
             pending_quarantine: None,
         })
     }
@@ -430,6 +437,21 @@ mod tests {
         let mut legacy = GrowthStore::open(Some(root), now(), &mut || 0.5);
         legacy.data_mut().nickname = "Mây".into();
         legacy.flush(0, true).unwrap();
+    }
+
+    #[test]
+    fn store_releases_lock_even_if_a_child_still_has_the_descriptor() {
+        let dir = TestDir::new();
+        let disk = Disk::open(dir.path()).unwrap();
+        // Model a concurrent fork that has not yet closed its inherited descriptor.
+        let inherited = disk.lock.try_clone().unwrap();
+        assert!(
+            matches!(Disk::open(dir.path()), Err(err) if err.kind() == io::ErrorKind::WouldBlock)
+        );
+        drop(disk);
+        let reopened = Disk::open(dir.path());
+        drop(inherited);
+        assert!(reopened.is_ok(), "{:?}", reopened.err());
     }
 
     #[test]
