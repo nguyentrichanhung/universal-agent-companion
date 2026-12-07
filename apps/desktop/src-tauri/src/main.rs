@@ -606,6 +606,45 @@ fn start_drag(window: WebviewWindow) -> Result<(), &'static str> {
     result.map_err(|_| "Không kéo được cửa sổ")
 }
 
+// A stationary native drag looks the same as a release to the webview. Read only
+// the primary button, and only when checking the end of an active drag.
+#[tauri::command]
+fn drag_button_held(window: WebviewWindow) -> Result<bool, &'static str> {
+    require_window(&window, "main")?;
+    Ok(primary_button_held())
+}
+
+#[cfg(target_os = "linux")]
+fn primary_button_held() -> bool {
+    use gtk::gdk::{prelude::SeatExt, Display, ModifierType};
+    let Some(display) = Display::default() else {
+        return false;
+    };
+    let Some(pointer) = display.default_seat().and_then(|seat| seat.pointer()) else {
+        return false;
+    };
+    display.default_screen().root_window().is_some_and(|root| {
+        root.device_position(&pointer)
+            .3
+            .contains(ModifierType::BUTTON1_MASK)
+    })
+}
+
+#[cfg(target_os = "macos")]
+fn primary_button_held() -> bool {
+    #[link(name = "CoreGraphics", kind = "framework")]
+    extern "C" {
+        fn CGEventSourceButtonState(state_id: i32, button: u32) -> bool;
+    }
+    // SAFETY: Both arguments are valid CoreGraphics enum values; no pointers are involved.
+    unsafe { CGEventSourceButtonState(0, 0) } // CombinedSessionState, Left
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn primary_button_held() -> bool {
+    false
+}
+
 const POSE_MENU_PREFIX: &str = "pose-menu:";
 
 #[tauri::command]
@@ -1312,6 +1351,7 @@ fn main() -> tauri::Result<()> {
             play_demo,
             set_reduced_motion,
             start_drag,
+            drag_button_held,
             dock_on_drop,
             report_click,
             show_pose_menu

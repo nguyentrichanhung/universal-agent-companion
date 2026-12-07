@@ -18,6 +18,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   intervals.splice(0).forEach(clearInterval);
+  vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
@@ -223,6 +224,7 @@ async function setupInteractive(failDrag = true, reducedMotion = false, systemRe
     if (cmd === 'get_snapshot') return snapshot;
     if (cmd === 'get_pack_view') return interactive;
     if (cmd === 'start_drag' && failDrag) throw new Error('no drag');
+    if (cmd === 'drag_button_held') return false;
     return undefined;
   });
   await import('../src/overlay');
@@ -282,7 +284,7 @@ it('hidden_window_stops_the_tick', async () => {
 
 it('native_drag_ends_when_window_stops_moving', async () => {
   try {
-    const { handlers, moveHandlers, shown } = await setupInteractive(false);
+    const { handlers, moveHandlers, shown, visible } = await setupInteractive(false);
     handlers.pointerdown({ button: 0, clientX: 100, clientY: 100 });
     handlers.pointermove({ buttons: 1, clientX: 120, clientY: 120 });
     await vi.waitFor(() => expect(shown()).toEqual(['d.png']));
@@ -290,17 +292,19 @@ it('native_drag_ends_when_window_stops_moving', async () => {
     await new Promise((resolve) => setTimeout(resolve, 300));
     expect(shown()).toEqual(['d.png']);
     await vi.waitFor(() => expect(shown()).toEqual([view.states.idle.asset_url]), { timeout: 1500 });
+    handlers.animationend({ target: visible(), animationName: 'hop-soft' });
   } finally { vi.unstubAllGlobals(); }
 });
 
 it('pointer_move_without_button_ends_drag', async () => {
   try {
-    const { handlers, shown } = await setupInteractive(false);
+    const { handlers, shown, visible } = await setupInteractive(false);
     handlers.pointerdown({ button: 0, clientX: 100, clientY: 100 });
     handlers.pointermove({ buttons: 1, clientX: 120, clientY: 120 });
     await vi.waitFor(() => expect(shown()).toEqual(['d.png']));
     handlers.pointermove({ buttons: 0, clientX: 130, clientY: 130 });
     await vi.waitFor(() => expect(shown()).toEqual([view.states.idle.asset_url]));
+    handlers.animationend({ target: visible(), animationName: 'hop-soft' });
   } finally { vi.unstubAllGlobals(); }
 });
 
@@ -410,7 +414,7 @@ it.each([[true, false], [false, true]])('reduced_motion_spawns_no_particles (pre
   now.mockReturnValue(150);
   moveHandlers.forEach((handler) => handler({ payload: { x: 90, y: 5 } }));
   expect(visible().properties.has('--tilt')).toBe(false);
-  handlers.pointerup({});
+  handlers.pointerup({ button: 0 });
   await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith('dock_on_drop'));
   expect(visible().classList.contains('anim-hop-soft')).toBe(false);
 });
@@ -448,15 +452,18 @@ it('drop_calls_dock_on_drop_once', async () => {
   const { handlers, shown, visible } = await setupInteractive(false);
   startDrag(handlers);
   await vi.waitFor(() => expect(shown()).toEqual(['d.png']));
-  handlers.pointerup({});
+  handlers.pointerup({ button: 0 });
   handlers.pointercancel({});
   await vi.waitFor(() => expect(shown()).toEqual([view.states.idle.asset_url]));
   expect(visible().classList.contains('anim-hop-soft')).toBe(true);
+  expect(invoke).not.toHaveBeenCalledWith('dock_on_drop');
+  handlers.animationend({ target: visible(), animationName: 'hop-soft' });
+  handlers.animationend({ target: visible(), animationName: 'hop-soft' });
   expect(vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === 'dock_on_drop')).toHaveLength(1);
 });
 
 it('own_moves_do_not_retrigger_drop', async () => {
-  const { handlers, moveHandlers, shown } = await setupInteractive(false);
+  const { handlers, moveHandlers, shown, visible } = await setupInteractive(false);
   const move = (x: number) => moveHandlers.forEach((handler) => handler({ payload: { x, y: 0 } }));
   move(1);
   expect(invoke).not.toHaveBeenCalledWith('dock_on_drop');
@@ -464,6 +471,7 @@ it('own_moves_do_not_retrigger_drop', async () => {
   await vi.waitFor(() => expect(shown()).toEqual(['d.png']));
   move(2);
   await vi.waitFor(() => expect(shown()).toEqual([view.states.idle.asset_url]), { timeout: 1500 });
+  handlers.animationend({ target: visible(), animationName: 'hop-soft' });
   expect(vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === 'dock_on_drop')).toHaveLength(1);
   move(3);
   move(4);
@@ -480,6 +488,69 @@ it('window_moves_tilt_against_the_drag_and_release_resets_it', async () => {
   now.mockReturnValue(150);
   moveHandlers.forEach((handler) => handler({ payload: { x: 90, y: 5 } }));
   expect(visible().properties.get('--tilt')).toBe('-8deg');
-  handlers.pointerup({});
+  handlers.pointerup({ button: 0 });
   expect(visible().properties.get('--tilt')).toBe('0deg');
+  await vi.waitFor(() => expect(shown()).toEqual([view.states.idle.asset_url]));
+  handlers.animationend({ target: visible(), animationName: 'hop-soft' });
+});
+
+
+it('a_native_drag_pauses_and_resumes_without_docking_until_release', async () => {
+  const { handlers, moveHandlers, shown, visible } = await setupInteractive(false);
+  let held = true;
+  vi.mocked(invoke).mockImplementation(async (cmd) => cmd === 'drag_button_held' ? held : undefined);
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  startDrag(handlers);
+  const move = (x: number) => moveHandlers.forEach((handler) => handler({ payload: { x, y: 0 } }));
+  move(1);
+  handlers.pointercancel({}); // Native ownership can cancel the webview pointer stream, not the drag.
+  await vi.advanceTimersByTimeAsync(1250);
+  expect(invoke).toHaveBeenCalledWith('drag_button_held');
+  expect(invoke).not.toHaveBeenCalledWith('dock_on_drop');
+  expect(shown()).toEqual(['d.png']);
+  move(2);
+  held = false;
+  await vi.advanceTimersByTimeAsync(600);
+  expect(shown()).toEqual([view.states.idle.asset_url]);
+  expect(invoke).not.toHaveBeenCalledWith('dock_on_drop');
+  handlers.animationend({ target: visible(), animationName: 'hop-soft' });
+  expect(vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === 'dock_on_drop')).toHaveLength(1);
+});
+
+it('stale_start_response_cannot_dock_during_a_newer_drag', async () => {
+  const { handlers, shown, visible } = await setupInteractive(false);
+  let resolveStart!: () => void;
+  const pending = new Promise<void>((resolve) => { resolveStart = resolve; });
+  vi.mocked(invoke).mockImplementationOnce(() => pending);
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  startDrag(handlers);
+  handlers.pointerup({ button: 0 });
+  startDrag(handlers);
+  resolveStart();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(invoke).not.toHaveBeenCalledWith('dock_on_drop');
+  expect(shown()).toEqual(['d.png']);
+  expect(visible().classList.contains('anim-hop-soft')).toBe(false);
+  handlers.pointerup({ button: 0 });
+  await vi.advanceTimersByTimeAsync(0);
+  handlers.animationend({ target: visible(), animationName: 'hop-soft' });
+  expect(vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === 'dock_on_drop')).toHaveLength(1);
+});
+
+it.each(['hidden', 'interrupted'])('docks once if the pending hop is %s', async (reason) => {
+  const { handlers, visible } = await setupInteractive(false);
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  startDrag(handlers);
+  handlers.pointerup({ button: 0 });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(visible().classList.contains('anim-hop-soft')).toBe(true);
+  expect(invoke).not.toHaveBeenCalledWith('dock_on_drop');
+  if (reason === 'hidden') {
+    Object.assign(document, { hidden: true });
+    handlers.visibilitychange({});
+    expect(invoke).toHaveBeenCalledWith('dock_on_drop');
+  }
+  await vi.advanceTimersByTimeAsync(800);
+  expect(visible().classList.contains('anim-hop-soft')).toBe(false);
+  expect(vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === 'dock_on_drop')).toHaveLength(1);
 });

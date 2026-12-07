@@ -29,14 +29,15 @@ let prefersReducedMotion = false;
 let reducedMotion = systemMotion?.matches ?? false;
 let scale = 1;
 const director = new PoseDirector();
-const DRAG_MAX_MS = 10_000;
+const HOP_FALLBACK_MS = 750;
 let dragTimer: ReturnType<typeof setTimeout> | undefined;
 let dragging = false;
-let nativeDrag: Promise<unknown> | undefined;
+interface NativeDrag { start: Promise<unknown>; finishHop?: () => void }
+let nativeDrag: NativeDrag | undefined;
 let lastMove: { x: number; time: number } | undefined;
 let tilt = 0;
 let tiltIdle: ReturnType<typeof setTimeout> | undefined;
-// A native window drag swallows pointerup; treat a pause in window moves as the drop.
+// The window manager can swallow pointerup. Check the native button after a quiet interval.
 const DRAG_QUIET_MS = 600;
 
 function preload(asset: string): Promise<HTMLImageElement> {
@@ -166,6 +167,11 @@ let dragged = false;
 let menuOrigin: [number, number] = [0.5, 0.5];
 document.addEventListener('pointerdown', (event) => {
   if (event.button === 0) {
+    // A fresh primary press proves the previous native gesture has ended.
+    if (dragging) {
+      clearNativeDrag();
+      setDragging(false);
+    }
     press = [event.clientX, event.clientY];
     dragged = false;
   }
@@ -175,19 +181,24 @@ document.addEventListener('pointermove', (event) => {
   if (press && (event.buttons & 1) && Math.hypot(event.clientX - press[0], event.clientY - press[1]) >= 4) {
     press = undefined;
     dragged = true;
-    if (dragging) return;
-    const start = invoke('start_drag');
-    nativeDrag = start;
+    clearNativeDrag();
+    const drag = { start: invoke('start_drag') };
+    nativeDrag = drag;
     setDragging(true);
-    void start.catch(() => {
-      if (nativeDrag !== start) return;
-      nativeDrag = undefined;
+    void drag.start.catch(() => {
+      if (nativeDrag !== drag) return;
+      clearNativeDrag();
       setDragging(false);
     });
   }
 });
-document.addEventListener('pointerup', () => { press = undefined; setDragging(false); });
-document.addEventListener('pointercancel', () => { press = undefined; setDragging(false); });
+document.addEventListener('pointerup', (event) => {
+  if (event.button !== 0) return;
+  press = undefined;
+  setDragging(false);
+});
+// Losing the webview pointer stream does not mean the native drag released.
+document.addEventListener('pointercancel', () => { press = undefined; });
 document.addEventListener('click', (event) => {
   if (dragged) return;
   void invoke('report_click').catch(() => {});
@@ -204,31 +215,69 @@ document.addEventListener('contextmenu', (event) => {
   }
   void invoke('show_pose_menu').catch(() => {});
 });
-globalThis.addEventListener?.('blur', () => setDragging(false));
+globalThis.addEventListener?.('blur', () => { press = undefined; });
 
-function setDragging(on: boolean, endAfterMs = DRAG_MAX_MS) {
-  const wasDragging = dragging;
+function clearNativeDrag() {
   clearTimeout(dragTimer);
+  if (nativeDrag?.finishHop && bodyEffect?.name === 'hop-soft') clearBodyEffect();
+  nativeDrag = undefined;
+}
+
+function setDragging(on: boolean) {
+  if (dragging === on) return;
+  clearTimeout(dragTimer);
+  dragTimer = undefined;
   dragging = on;
-  if (on) dragTimer = setTimeout(() => setDragging(false), endAfterMs);
   director.setDragging(on);
-  if (wasDragging && !on) {
+  if (on) {
+    checkReleaseAfterQuiet();
+  } else {
     lastMove = undefined;
     clearTimeout(tiltIdle);
     setTilt(0);
-    const start = nativeDrag;
-    nativeDrag = undefined; // A dock snap can emit more move events; the drop is already consumed.
-    void start?.then(() => {
-      playBodyEffect('hop-soft');
-      return invoke('dock_on_drop');
-    }).catch(() => {});
+    if (nativeDrag) queueDrop(nativeDrag);
   }
   render();
 }
 
+function checkReleaseAfterQuiet() {
+  const drag = nativeDrag;
+  if (!drag) return;
+  clearTimeout(dragTimer);
+  const timer = setTimeout(() => {
+    const current = () => dragging && nativeDrag === drag && dragTimer === timer;
+    void drag.start.then(async () => {
+      if (!current()) return;
+      const held = await invoke<boolean>('drag_button_held').catch(() => false);
+      if (!current()) return;
+      if (held) checkReleaseAfterQuiet();
+      else setDragging(false);
+    }).catch(() => {});
+  }, DRAG_QUIET_MS);
+  dragTimer = timer;
+}
+
+function queueDrop(drag: NativeDrag) {
+  void drag.start.then(() => {
+    if (nativeDrag !== drag) return;
+    const dock = () => {
+      if (nativeDrag !== drag) return;
+      clearNativeDrag(); // Consume before invoking: a snap can itself emit move events.
+      void invoke('dock_on_drop').catch(() => {});
+    };
+    if (reducedMotion || document.hidden || layers[active].hidden) {
+      dock();
+    } else {
+      playBodyEffect('hop-soft');
+      drag.finishHop = dock;
+      dragTimer = setTimeout(dock, HOP_FALLBACK_MS);
+    }
+  }).catch(() => {});
+}
+
 function onWindowMove(x: number) {
   if (!dragging) return;
-  setDragging(true, DRAG_QUIET_MS);
+  checkReleaseAfterQuiet();
   if (reducedMotion || document.hidden) return;
   const time = performance.now();
   if (lastMove && time > lastMove.time) setTilt(tiltFor((x - lastMove.x) * 1000 / (time - lastMove.time)));
@@ -309,12 +358,15 @@ function syncBodyEffect(layer: HTMLImageElement) {
 }
 
 document.addEventListener('animationend', (event) => {
-  if (bodyEffect && event.target === bodyEffect.layer && event.animationName === bodyEffect.name) clearBodyEffect();
+  if (event.target !== bodyEffect?.layer || event.animationName !== bodyEffect?.name) return;
+  clearBodyEffect();
+  if (event.animationName === 'hop-soft') nativeDrag?.finishHop?.();
 });
 
 function clearEffects() {
   fx.replaceChildren();
   clearBodyEffect();
+  nativeDrag?.finishHop?.();
   clearTimeout(tiltIdle);
   lastMove = undefined;
   setTilt(0);
