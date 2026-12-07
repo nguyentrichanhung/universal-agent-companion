@@ -1,7 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import { LruCache, PoseDirector, SnapshotGate, SpeechDirector, speechBlocked, zoneAt } from '@u2ac/character-engine';
-import type { PackView, SpeechEvent, SpeechOffer, SpeechPrefs, UiSnapshot } from '@u2ac/character-engine';
+import { LruCache, MAX_PARTICLES, particleBurst, PoseDirector, SnapshotGate, SpeechDirector, speechBlocked, tiltFor, zoneAt } from '@u2ac/character-engine';
+import type { PackView, Reaction, Shape, SpeechEvent, SpeechOffer, SpeechPrefs, UiSnapshot } from '@u2ac/character-engine';
 import { watchPack, watchPrefs, watchValue } from './ipc';
 import type { DockSide } from './ipc';
 import { modeLabel, showBusyGlow } from './label';
@@ -11,6 +11,7 @@ import './style.css';
 
 const layers = [...document.querySelectorAll('img')];
 const badge = document.querySelector<HTMLElement>('#badge')!;
+const fx = document.querySelector<HTMLElement>('#fx')!;
 const mode = document.querySelector<HTMLElement>('#mode')!;
 const glow = document.querySelector<HTMLElement>('#glow')!;
 const status = document.querySelector<HTMLElement>('#overlay-status')!;
@@ -27,18 +28,26 @@ let currentAnimation = '';
 let popTimer: ReturnType<typeof setTimeout> | undefined;
 let snapshot: UiSnapshot | undefined;
 let pack: PackView | undefined;
-let reducedMotion = false;
+const systemMotion = globalThis.matchMedia?.('(prefers-reduced-motion: reduce)');
+let prefersReducedMotion = false;
+let reducedMotion = systemMotion?.matches ?? false;
 let scale = 1;
 let avatarVisible = false;
 let clickThrough = false;
 let keyboardMode = false;
 const director = new PoseDirector();
 const speech = createSpeechWiring();
-const swapper = createSwapper({ squashMs: 90, popMs: 180, safetyMs: 1600, reduced: () => reducedMotion || !!globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches });
-const DRAG_MAX_MS = 10_000;
+const swapper = createSwapper({ squashMs: 90, popMs: 180, safetyMs: 1600, reduced: () => reducedMotion });
+const HOP_FALLBACK_MS = 750;
 let dragTimer: ReturnType<typeof setTimeout> | undefined;
 let dragging = false;
-// A native window drag swallows pointerup; treat a pause in window moves as the drop.
+let dragId = 0;
+interface NativeDrag { start: Promise<unknown>; id: number; revision: number; drop?: 'ready-to-hop' | 'hopping' | 'ready-to-dock' }
+let nativeDrag: NativeDrag | undefined;
+let lastMove: { x: number; time: number } | undefined;
+let tilt = 0;
+let tiltIdle: ReturnType<typeof setTimeout> | undefined;
+// The window manager can swallow pointerup. Check the native button after a quiet interval.
 const DRAG_QUIET_MS = 600;
 
 function preload(asset: string): Promise<HTMLImageElement> {
@@ -83,6 +92,7 @@ function render() {
     showBadge(pose.badge);
     visible.className = animation;
     currentAnimation = animation;
+    syncBodyEffect(visible);
     return;
   }
   const next = layers[1 - active];
@@ -101,12 +111,14 @@ function render() {
       showBadge(pose.badge);
       status.hidden = true;
       active = 1 - active;
+      syncBodyEffect(next);
     };
-    if (pose.badge) { swapper.cancel(); land(); return; }
+    if (pose.badge || pose.reason === 'drag' || pose.reason === 'reaction' || nativeDrag) { swapper.cancel(); land(); return; }
     swapper.request(land, () => { visible.className = 'anim-squash'; }, () => {
       if (generation !== request) return;
       next.className = 'anim-pop';
-      popTimer = setTimeout(() => { next.className = animation; }, 180);
+      syncBodyEffect(next);
+      popTimer = setTimeout(() => { next.className = animation; syncBodyEffect(next); }, 180);
     });
   }).catch(() => {
     if (generation !== request) return;
@@ -146,13 +158,13 @@ function update(next: UiSnapshot) {
 async function init() {
   await listen<UiSnapshot>('u2ac://snapshot', ({ payload }) => update(payload));
   await watchPrefs((prefs) => {
-    reducedMotion = prefs.reduced_motion;
+    prefersReducedMotion = prefs.reduced_motion;
     scale = prefs.scale;
     clickThrough = prefs.click_through;
     keyboardMode = prefs.keyboard_mode;
     director.setDock(prefs.docked);
     speech.setPrefs({ mode: prefs.speech_mode, address: prefs.speech_address });
-    render();
+    updateMotion();
   });
   await watchPack((result) => {
     cache = new LruCache<Promise<HTMLImageElement> | undefined>(2);
@@ -167,9 +179,11 @@ async function init() {
     avatarVisible = visible;
     syncVisibility();
   });
-  await listen('tauri://move', () => { if (dragging) setDragging(true, DRAG_QUIET_MS); });
+  await listen<{ x: number }>('tauri://move', ({ payload }) => onWindowMove(payload.x));
   await listen<string>('u2ac://pose-menu', ({ payload }) => {
-    director.menu(payload, Date.now());
+    const [x, y] = menuOrigin;
+    menuOrigin = [0.5, 0.5];
+    showReaction(director.menu(payload, Date.now()), x, y);
     speech.update({ type: 'menu', id: payload });
     render();
   });
@@ -185,11 +199,13 @@ function syncVisibility() {
   clearInterval(ticker);
   ticker = visible ? setInterval(() => { speech.tick(); render(); }, 1000) : undefined;
   speech.update();
+  if (!visible) clearEffects();
   render();
 }
 
 document.addEventListener('visibilitychange', syncVisibility);
 document.documentElement.classList.toggle('hidden-window', !visibleWindow());
+systemMotion?.addEventListener('change', updateMotion);
 // WebKitGTK keeps stale pixels in transparent areas (docs/upstream/webkitgtk-transparent-ghost.md);
 // an opaque backdrop is repainted on every swap, so no ghost can show through it.
 document.documentElement.classList.toggle('opaque-backdrop', /Linux/.test(navigator.userAgent));
@@ -197,24 +213,43 @@ document.documentElement.classList.toggle('opaque-backdrop', /Linux/.test(naviga
 // Wait for motion before dragging so a stationary press still emits a click.
 let press: [number, number] | undefined;
 let dragged = false;
-let dragId = 0;
-let armedDrag: { started: boolean; revision: number } | undefined;
+let menuOrigin: [number, number] = [0.5, 0.5];
 document.addEventListener('pointerdown', (event) => {
-  if (event.button === 0 && !armedDrag) {
+  if (event.button === 0) {
+    // A fresh press proves the previous drag released, but blocks its drop while held.
     press = [event.clientX, event.clientY];
+    setDragging(false);
     dragged = false;
   }
 });
 document.addEventListener('pointermove', (event) => {
-  if (dragging && !(event.buttons & 1)) setDragging(false);
-  if (press && (event.buttons & 1) && Math.hypot(event.clientX - press[0], event.clientY - press[1]) >= 4) {
+  if (!(event.buttons & 1)) {
+    releasePress();
+    setDragging(false);
+    return;
+  }
+  if (press && Math.hypot(event.clientX - press[0], event.clientY - press[1]) >= 4) {
     press = undefined;
     dragged = true;
-    startDrag();
+    clearNativeDrag();
+    const drag = { start: invoke('start_drag'), id: ++dragId, revision: speech.revision() };
+    nativeDrag = drag;
+    setDragging(true);
+    void drag.start.then(() => {
+      if (nativeDrag === drag && drag.revision === speech.revision()) speech.update({ type: 'drag.start' });
+    }, () => {
+      if (nativeDrag !== drag) return;
+      clearNativeDrag();
+      setDragging(false);
+    });
   }
 });
-document.addEventListener('pointerup', () => { press = undefined; setDragging(false); });
-document.addEventListener('pointercancel', () => { press = undefined; setDragging(false); });
+document.addEventListener('pointerup', (event) => {
+  if (event.button !== 0) return;
+  releasePress();
+  setDragging(false);
+});
+document.addEventListener('pointercancel', cancelPress);
 document.addEventListener('click', (event) => {
   if (dragged) return;
   // The square canvas fills the square window (object-fit: contain).
@@ -229,50 +264,207 @@ document.addEventListener('keydown', (event) => {
 function pat(x: number, y: number) {
   void invoke('report_click').catch(() => {});
   const reaction = director.click(x, y, Date.now());
+  showReaction(reaction, x, y);
   const zone = pack && zoneAt(pack.interactions.zones, x, y);
   speech.update({ type: 'click', zone: zone?.id, reaction });
   render();
 }
 document.addEventListener('contextmenu', (event) => {
   event.preventDefault();
+  if (Number.isFinite(event.clientX) && Number.isFinite(event.clientY)) {
+    menuOrigin = [event.clientX / innerWidth, event.clientY / innerHeight];
+  }
   void invoke('show_pose_menu').catch(() => {});
 });
-globalThis.addEventListener?.('blur', () => setDragging(false));
+globalThis.addEventListener?.('blur', cancelPress);
 
-function startDrag() {
-  const drag = { started: false, revision: speech.revision() };
-  armedDrag = drag;
-  ++dragId;
-  setDragging(true);
-  void invoke('start_drag').then(() => {
-    drag.started = true;
-    if (drag.revision === speech.revision()) speech.update({ type: 'drag.start' });
-    // Native start can acknowledge after the pointer has already been released.
-    if (!dragging) finishDrag();
-  }, () => {
-    armedDrag = undefined;
-    setDragging(false);
-  });
+function releasePress() {
+  press = undefined;
+  advanceDrop();
 }
 
-function finishDrag() {
-  if (!armedDrag?.started) return;
-  const { revision } = armedDrag;
-  armedDrag = undefined;
-  const dropped = dragId;
-  if (revision === speech.revision()) speech.update({ type: 'drag.drop' });
-  void invoke<DockSide | null>('dock_on_drop').then((side) => {
-    if (side && dropped === dragId && revision === speech.revision()) speech.update({ type: 'dock.enter' });
+function cancelPress() {
+  if (!press) return; // An active native drag still tracks its own release.
+  // Losing the stream doesn't prove release; discard the blocked drop instead of snapping.
+  press = undefined;
+  clearNativeDrag();
+}
+
+function clearNativeDrag() {
+  clearTimeout(dragTimer);
+  if (nativeDrag?.drop === 'hopping' && bodyEffect?.name === 'hop-soft') clearBodyEffect();
+  nativeDrag = undefined;
+}
+
+function setDragging(on: boolean) {
+  if (dragging === on) return;
+  clearTimeout(dragTimer);
+  dragTimer = undefined;
+  dragging = on;
+  director.setDragging(on);
+  if (on) {
+    checkReleaseAfterQuiet();
+  } else {
+    lastMove = undefined;
+    clearTimeout(tiltIdle);
+    setTilt(0);
+    if (nativeDrag) queueDrop(nativeDrag);
+  }
+  render();
+}
+
+function checkReleaseAfterQuiet() {
+  const drag = nativeDrag;
+  if (!drag) return;
+  clearTimeout(dragTimer);
+  const timer = setTimeout(() => {
+    const current = () => dragging && nativeDrag === drag && dragTimer === timer;
+    void drag.start.then(async () => {
+      if (!current()) return;
+      const held = await invoke<boolean>('drag_button_held').catch(() => false);
+      if (!current()) return;
+      if (held) checkReleaseAfterQuiet();
+      else setDragging(false);
+    }).catch(() => {});
+  }, DRAG_QUIET_MS);
+  dragTimer = timer;
+}
+
+function queueDrop(drag: NativeDrag) {
+  void drag.start.then(() => {
+    if (nativeDrag !== drag) return;
+    if (drag.revision === speech.revision()) speech.update({ type: 'drag.drop' });
+    drag.drop = 'ready-to-hop';
+    advanceDrop();
   }).catch(() => {});
 }
 
-function setDragging(on: boolean, endAfterMs = DRAG_MAX_MS) {
+function advanceDrop() {
+  const drag = nativeDrag;
+  if (!drag || press) return; // The current press might still become a new native drag.
+  if (drag.drop === 'ready-to-hop' && !reducedMotion && visibleWindow() && !layers[active].hidden) {
+    playBodyEffect('hop-soft');
+    drag.drop = 'hopping';
+    dragTimer = setTimeout(() => finishHop(drag), HOP_FALLBACK_MS);
+    return;
+  }
+  if (drag.drop === 'ready-to-hop' || drag.drop === 'ready-to-dock') {
+    clearNativeDrag(); // Consume before invoking: a snap can itself emit move events.
+    void invoke<DockSide | null>('dock_on_drop').then((side) => {
+      if (side && drag.id === dragId && drag.revision === speech.revision()) speech.update({ type: 'dock.enter' });
+    }).catch(() => {});
+  }
+}
+
+function finishHop(drag = nativeDrag) {
+  if (!drag || nativeDrag !== drag || drag.drop !== 'hopping') return;
   clearTimeout(dragTimer);
-  if (on) dragTimer = setTimeout(() => setDragging(false), endAfterMs);
-  if (dragging === on) return;
-  dragging = on;
-  director.setDragging(on);
-  if (!on) finishDrag();
+  if (bodyEffect?.name === 'hop-soft') clearBodyEffect();
+  drag.drop = 'ready-to-dock';
+  advanceDrop();
+}
+
+function onWindowMove(x: number) {
+  if (!dragging) return;
+  checkReleaseAfterQuiet();
+  if (reducedMotion || !visibleWindow()) return;
+  const time = performance.now();
+  if (lastMove && time > lastMove.time) setTilt(tiltFor((x - lastMove.x) * 1000 / (time - lastMove.time)));
+  lastMove = { x, time };
+  clearTimeout(tiltIdle);
+  tiltIdle = setTimeout(() => { lastMove = undefined; setTilt(0); }, 120);
+}
+
+function setTilt(degrees: number) {
+  if (tilt === degrees) return;
+  tilt = degrees;
+  for (const layer of layers) layer.style.setProperty('--tilt', `${tilt}deg`);
+}
+
+const svgNs = 'http://www.w3.org/2000/svg';
+const particleArt: Record<Shape, [color: string, path: string]> = {
+  heart: ['#e6798f', 'M12 21 3 12C-3 5 6-2 12 5c6-7 15 0 9 7Z'],
+  star: ['#e8b64c', 'm12 1 3.4 7 7.6 1.1-5.5 5.4 1.3 7.6-6.8-3.6-6.8 3.6 1.3-7.6L1 9.1l7.6-1.1Z'],
+  note: ['#c78aa0', 'M10 4 21 1v7l-8 2v8c0 5-10 6-10 1 0-3 4-5 7-4Z'],
+  sparkle: ['#e8b64c', 'M12 0q1 11 12 12-11 1-12 12Q11 13 0 12 11 11 12 0Z'],
+  anger: ['#d9534f', 'M3 4h7l-2 5-5 2V8l3-1H3Zm18 0v3h-3l3 1v3l-5-2-2-5Zm-18 9 5 2 2 5H3v-3h3l-3-1Zm18 0v3l-3 1h3v3h-7l2-5Z'],
+};
+
+function showReaction(reaction: Reaction | undefined, x: number, y: number) {
+  if (!reaction || reducedMotion || !visibleWindow()) return;
+  if (reaction.kind === 'burst') playBodyEffect('spin-soft');
+  for (const particle of particleBurst(reaction, Math.random)) {
+    const node = document.createElementNS(svgNs, 'svg');
+    node.setAttribute('viewBox', '0 0 24 24');
+    const path = document.createElementNS(svgNs, 'path');
+    const [color, data] = particleArt[particle.shape];
+    path.setAttribute('fill', color);
+    path.setAttribute('d', data);
+    node.append(path);
+    node.classList.add(reaction.kind === 'burst' ? 'particle-burst' : 'particle-rise');
+    node.style.setProperty('--x', `${x * 100}%`);
+    node.style.setProperty('--y', `${y * 100}%`);
+    node.style.setProperty('--dx', `${particle.dx * 100}vw`);
+    node.style.setProperty('--dy', `${particle.dy * 100}vh`);
+    node.style.setProperty('--particle-size', `${particle.scale * 7}vw`);
+    node.style.setProperty('--particle-delay', `${particle.delayMs}ms`);
+    node.addEventListener('animationend', () => node.remove(), { once: true });
+    if (fx.childElementCount >= MAX_PARTICLES) fx.firstElementChild?.remove();
+    fx.append(node);
+  }
+}
+
+type BodyAnimation = 'spin-soft' | 'hop-soft';
+let bodyEffect: { name: BodyAnimation; time: number; layer?: HTMLImageElement } | undefined;
+
+function clearBodyEffect() {
+  bodyEffect?.layer?.classList.remove('body-effect', `anim-${bodyEffect.name}`);
+  bodyEffect = undefined;
+}
+
+function playBodyEffect(name: BodyAnimation) {
+  if (reducedMotion || !visibleWindow()) return;
+  const layer = layers[active];
+  const restart = layer.classList.contains(`anim-${name}`);
+  clearBodyEffect();
+  if (restart) {
+    layer.classList.remove(`anim-${name}`);
+    void layer.offsetWidth;
+  }
+  bodyEffect = { name, time: performance.now() };
+  syncBodyEffect(layer);
+}
+
+function syncBodyEffect(layer: HTMLImageElement) {
+  if (!bodyEffect || layer.hidden) return;
+  if (bodyEffect.layer !== layer) {
+    bodyEffect.layer?.classList.remove('body-effect', `anim-${bodyEffect.name}`);
+    bodyEffect.layer = layer;
+    // Continue the same one-shot when a new pose replaces the visible layer.
+    layer.style.setProperty('--body-effect-delay', `${bodyEffect.time - performance.now()}ms`);
+  }
+  layer.classList.add('body-effect', `anim-${bodyEffect.name}`);
+}
+
+document.addEventListener('animationend', (event) => {
+  if (event.target !== bodyEffect?.layer || event.animationName !== bodyEffect?.name) return;
+  clearBodyEffect();
+  if (event.animationName === 'hop-soft') finishHop();
+});
+
+function clearEffects() {
+  fx.replaceChildren();
+  clearBodyEffect();
+  finishHop();
+  clearTimeout(tiltIdle);
+  lastMove = undefined;
+  setTilt(0);
+}
+
+function updateMotion() {
+  reducedMotion = prefersReducedMotion || (systemMotion?.matches ?? false);
+  document.documentElement.classList.toggle('reduced-motion', reducedMotion);
+  if (reducedMotion) clearEffects();
   render();
 }
 
@@ -300,7 +492,7 @@ function createSpeechWiring() {
 
   function watchMotion() {
     if (desiredMotion !== undefined) return;
-    const media = globalThis.matchMedia?.('(prefers-reduced-motion: reduce)');
+    const media = systemMotion;
     const apply = (on: boolean) => {
       desiredMotion = on;
       motionReady = false;
