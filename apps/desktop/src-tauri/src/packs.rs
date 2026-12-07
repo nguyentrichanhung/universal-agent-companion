@@ -178,8 +178,14 @@ pub fn user_reasons(errors: &[PackError], max: usize) -> Vec<String> {
     reasons
 }
 
-pub fn versioned(url: &str, n: u64) -> String {
-    format!("{url}?v={n}")
+pub fn asset_url(path: &Path, url: String, version: u64) -> String {
+    // The bundled Linux media source treats a query as part of the filename.
+    // Voice clips already have unique URLs because each snapshot has its own path.
+    if path.extension().is_some_and(|ext| ext == "mp3") {
+        url
+    } else {
+        format!("{url}?v={version}")
+    }
 }
 
 pub fn revalidate(path: &Path) -> Result<ValidPack, Vec<String>> {
@@ -292,8 +298,21 @@ mod tests {
     #[test]
     fn asset_urls_change_on_each_load() {
         let url = "asset://localhost/a.png";
-        assert_eq!(versioned(url, 1), "asset://localhost/a.png?v=1");
-        assert_ne!(versioned(url, 1), versioned(url, 2));
+        let path = Path::new("a.png");
+        assert_eq!(
+            asset_url(path, url.into(), 1),
+            "asset://localhost/a.png?v=1"
+        );
+        assert_ne!(
+            asset_url(path, url.into(), 1),
+            asset_url(path, url.into(), 2)
+        );
+    }
+
+    #[test]
+    fn voice_asset_url_preserves_the_encoded_snapshot_path_without_a_query() {
+        let url = "asset://localhost/%2Fsnapshot%2Fvoice%2Fanh%2Fclip%20%231.mp3";
+        assert_eq!(asset_url(Path::new("clip #1.mp3"), url.into(), 1), url);
     }
 
     #[test]
@@ -327,7 +346,9 @@ mod tests {
     }
 
     fn file_view(pack: &ValidPack) -> PackView {
-        pack_view(pack, |path| versioned(path.to_str().unwrap(), 1))
+        pack_view(pack, |path| {
+            asset_url(path, path.to_str().unwrap().into(), 1)
+        })
     }
 
     #[test]

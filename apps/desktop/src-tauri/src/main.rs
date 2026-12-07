@@ -1128,7 +1128,7 @@ fn register_snapshot_view(
         .map(|path| {
             window
                 .convert_file_src(path, None)
-                .map(|url| (path.clone(), packs::versioned(&url, version)))
+                .map(|url| (path.clone(), packs::asset_url(path, url, version)))
         })
         .collect::<tauri::Result<HashMap<_, _>>>()
         .map_err(|_| ASSET_ERROR)?;

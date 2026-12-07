@@ -3,14 +3,14 @@
 Run date: 2026-12-07. Shared Ubuntu 22.04.5 x86-64 host, Linux
 `5.15.0-204-generic`, Xeon Gold 6230 (40 logical CPUs), 125 GiB RAM,
 WebKitGTK 4.1 `2.50.4`. Pre-Group-4 baseline `5d092dd`, candidate code
-`10869e4` plus this task's packaging change, U2AC `0.2.0`. Desktop smoke
+`10869e4` plus Task 12 and the audio URL fix, U2AC `0.2.0`. Desktop smoke
 checks used separate HOME/XDG/socket directories, private Xvfb and synthetic
 input. No real desktop, account, system packages or user profile changed. Packaging,
 wire checks and playback checks have separate results below.
 
 | Check | Result | Evidence / scope |
 |---|---|---|
-| Build, lint, unit and integration gate | Pass | 484 Rust tests (4 designated ignored), 307 workspace Vitest tests, 2 explicit desktop notice tests, 10 voice pytest tests (9 subtests); desktop TypeScript/Vite build and typechecks passed. |
+| Build, lint, unit and integration gate | Pass | 485 Rust tests (4 designated ignored), 307 workspace Vitest tests, 2 explicit desktop notice tests, 10 voice pytest tests (9 subtests); desktop TypeScript/Vite build and typechecks passed. |
 | Missing/truncated capture, exact `1.1` bytes, typed hint allowlist | Pass | `python3 -m unittest discover -s tools/perf -p 'test_hook_extended.py'`; missing/partial socket captures rejected, duplicate keys rejected, p95 boundary tested. |
 | Old hook → new app (`1.1`); new hook with missing flags → old app (`1.1`) | Pass (isolated ingress) | Actual binaries, private Unix sockets, desktop ingress status counters. See matrix command below. |
 | Both switches enabled, new hook → new app (`1.2`); old app rejects the same `1.2` | Pass (isolated ingress) | New app published true/true from seeded disposable prefs; status incremented on the new app and did not increment on the old app. |
@@ -21,9 +21,9 @@ wire checks and playback checks have separate results below.
 | Weather disabled, app and descendant network trace | Pass (private debug run); **pending owner** (installed release) | Full 600 s trace with WebKit descendants; zero traced Internet-family sockets/addresses. |
 | Ubuntu package dependency metadata | Pass (built artifact); **pending owner** (system install) | `dpkg-deb -f` verified the dependency in the rebuilt `.deb`; no system installation performed. |
 | Local mono MP3 + missing codec | Pass (standalone WebKitGTK); **pending owner** (fresh VM package-only baseline) | Synthetic 1 s/440 Hz MP3, 24 kHz mono 48 kb/s. Real WebKitGTK playback reached `ended`, zero player errors with a private null sink. With the MP3 decoders excluded from the test process's registry, two start requests produced one failure callback from the actual `createVoicePlayer`. The first standalone harness attempt failed with `NotAllowedError`; setting the WebKit website autoplay policy to Allow, as Wry does, fixed the probe. This is not a clean VM, not the Tauri asset protocol, and not proof of installed playback. |
-| Candidate `.deb` local MP3 (`asset://`) | **Fail** (extracted release); fresh install **pending owner after fix** | Bundled GStreamer asset source opens the `?v=1` query as part of the filename. No PCM reached the test sink. See reproduction below. |
+| Candidate `.deb` local MP3 (`asset://`) | Pass (extracted release); fresh install **pending owner** | Original fixture sent nonzero PCM through the bundled GStreamer asset source after the URL fix. See fix-round results below. |
 | macOS WKWebView local MP3 | **pending owner** | Not run; check with the same fixture, no added macOS dependency. |
-| Approved Rose voice on a freshly installed `.deb` | **Blocked** by Linux packaged playback; **pending owner after fix** | Asset commit is merged; this is a listening and UI gate, not a generation gate. |
+| Approved Rose voice on a freshly installed `.deb` | **pending owner** | The extracted release delivered PCM for five approved lines across both addresses; a fresh VM install and human listening/UI gate are still required. |
 
 ## Reproduce release checks
 
@@ -130,14 +130,14 @@ printf '%s\n' '{"hook_event_name":"UserPromptSubmit","session_id":"audio-fixture
   | "$HOOK" --provider claude
 ```
 
-Confirm the text bubble and single audible tone after the asset URL fix. Restart or wait out speech
+Confirm the text bubble and a single audible tone. Restart or wait out speech
 cooldown before retrying. In a throwaway VM copy without an MP3 decoder,
 trigger two eligible voiced bubbles; ensure the fixed failure message occurs
 only once and the text still shows. The standalone probe here used a
 process-only `GST_PLUGIN_SYSTEM_PATH_1_0` and fresh `GST_REGISTRY`, excluding
 `libgstmpg123`, `libgstlibav` and `libgstflump3dec`, not package removal.
 
-### Packaged Linux audio failure (release blocker)
+### Original packaged Linux audio failure (before fix round 1)
 
 Ran the extracted candidate executable under private Xvfb with the synthetic
 fixture and voice enabled in the test prefs. The synthetic prompt advanced to
@@ -164,11 +164,10 @@ strace -f -e openat gst-launch-1.0 -q uridecodebin "uri=$URI?v=1" ! audioconvert
 ```
 
 Without the query: `openat(…/tone.mp3)` succeeds, exit 0. With the query:
-`openat(…/tone.mp3?v=1) = -1 ENOENT`, exit 255. Follow-up for the desktop
-playback owner: use query-free URLs for audio in per-view unique snapshot
-paths, or use a plugin that handles the query; retain asset scope rules and
-retest before declaring the release ready. Task 12 changes only Debian
-dependency metadata in app code, not playback or URL generation.
+`openat(…/tone.mp3?v=1) = -1 ENOENT`, exit 255. The follow-up fix omits the
+query for voice URLs; each snapshot already has a unique directory. Image
+cache-busting and the asset allowlist are unchanged. See the fix-round
+results below.
 
 ### Live providers and weather (pending owner)
 
@@ -265,7 +264,7 @@ spec defines it as reduced cadence, not mute; the extended voice spec names
 synthetic fixture and accept a `work.success` text bubble without a clip;
 missing audio must not suppress the text.
 
-### Post-gate observation (2026-12-07)
+### Original post-gate observation (2026-12-07)
 
 The rebuilt `u2ac` `0.2.0` amd64 artifact was extracted, not installed into
 Ubuntu. Using its `u2ac-pack`, installed Rose Chibi `0.1.0` into a disposable
@@ -287,6 +286,52 @@ loaded and a synthetic work start made the player request an approved `anh`
 clip. The same versioned-asset pipeline failure occurred and the private
 sink recorded 152,268 samples, peak 0. No successful five-line audition,
 volume check or silence/lifecycle check can be claimed from a silent run.
-**Blocked** until the Linux asset playback issue is fixed; then **pending
-owner** to run the fresh VM installation and audition above. No reference
-recording or transcript was accessed for these checks.
+This was the pre-fix result. No reference recording or transcript was
+accessed for these checks.
+
+### Fix round 1: packaged playback retest (2026-12-07)
+
+Rebuilt and extracted `U2AC_0.2.0_amd64.deb`; `dpkg-deb -f` still lists
+`gstreamer1.0-plugins-good`. Ran its `u2ac-companion` and `u2ac-hook` in
+private profiles under Xvfb with consent and daytime set. For each
+synthetic `UserPromptSubmit`, checked the `GST_DEBUG` player log for one
+query-free `asset://` media load, and captured the private PulseAudio null
+sink monitor as 24 kHz mono signed 16-bit PCM. The original fixture went
+from peak **0** before the fix (152,244 samples and `Resource not found`)
+to peak **2,343** after the fix (229,274 samples and no file-open error).
+Some query-free fixture attempts opened the file but still captured
+silence, including a tag-free variant. The successful retry retained the
+original MP3 and used detailed GStreamer tracing; the cause of the
+intermittent silence was not established on this shared host. In a
+separate process-only decoder-rank probe, `mpg123audiodec` also played
+the same fixture (peak 2,342); this is not a package-only VM test.
+
+The rebuilt `u2ac-pack` also installed the full Rose Chibi `0.1.0` pack
+into a private data directory. The release app selected it from prefs and
+played an `anh` greeting (peak 13,349). For deterministic coverage, five
+disposable copies of the pack each kept one original `work.start` line,
+without changing its MP3s. The extracted release loaded one clip per
+prompt:
+
+| Line | Address | Peak (60%) |
+|---|---|---:|
+| `work.start` #1 | anh | 15,916 |
+| `work.start` #2 | chị | 15,981 |
+| `work.start` #3 | anh | 10,731 |
+| `work.start` #4 | chị | 11,018 |
+| `work.start` #5 | anh | 13,541 |
+
+On repeat with the same #1 clip, peak was 15,943 at 60%, 5,305 at 20%
+and 0 at 0%. Starting in **Im lặng** produced no media load and peak 0.
+Activating **Im lặng**, turning voice off from the tray, enabling
+click-through, closing the avatar window, and interrupting with demo mode
+each stopped an active clip. The monitor was silent from one second after
+each action, with no second clip load. With voice disabled from startup,
+the text bubble still appeared and no media loaded. A fixture line with
+no clip also showed a bubble with voice enabled and no media load.
+**Ít nói** still played the immediate `work.start` cue, as expected for reduced cadence
+rather than mute. The workspace gate also covers playback acknowledgement
+and keyed bubble-close handling.
+
+This is packaged WebKitGTK output evidence, not a human audition, a clean
+VM package-only baseline, or macOS validation. Those checks remain pending.
