@@ -118,11 +118,13 @@ impl Lifecycle {
         placement: Option<(Rect, Tail)>,
         mut payload: Payload,
         duration_ms: u64,
+        authorize_voice: impl FnOnce() -> Result<Option<u64>, &'static str>,
         publish: impl FnOnce(Rect, &Payload) -> Result<(), &'static str>,
     ) -> Result<Option<u64>, &'static str> {
         let Some((rect, tail)) = placement.filter(|_| ready) else {
             return Ok(None);
         };
+        payload.voice_id = authorize_voice()?;
         self.hard_hide();
         payload.tail = tail;
         publish(rect, &payload)?;
@@ -447,15 +449,15 @@ impl Bubble {
         notices: &NoticeList,
         text: String,
         duration_ms: u64,
-        voice_id: Option<u64>,
-    ) -> Result<bool, &'static str> {
+        authorize_voice: impl FnOnce() -> Result<Option<u64>, &'static str>,
+    ) -> Result<BubbleAck, &'static str> {
         let mut state = self.lifecycle.lock().unwrap();
         let window = self.window.lock().unwrap();
         let Some(native) = window.as_ref() else {
-            return Ok(false);
+            return Ok(BubbleAck::default());
         };
         if !native.ready.load(Ordering::Relaxed) {
-            return Ok(false);
+            return Ok(BubbleAck::default());
         }
         let payload = Payload {
             text,
@@ -463,51 +465,57 @@ impl Bubble {
             mini: prefs.scale <= 0.5,
             reduced_motion: self.reduced(prefs),
             visible: true,
-            voice_id,
+            voice_id: None,
         };
         let old = state.active.as_ref().map(|line| line.rect);
         let old_voice = state.voice_id();
-        let result = placement(main, prefs, notices).and_then(|(slot, scale)| {
-            state.show(true, slot, payload, duration_ms, |rect, payload| {
-                set_rect(&native.window, old, rect, scale)?;
-                native.window.show().map_err(|_| NATIVE_ERROR)?;
-                dispatch(&native.window, payload)
+        let (slot, scale) = placement(main, prefs, notices).inspect_err(|_| {
+            state.hard_hide();
+            let _ = hide_window(&native.window, old_voice);
+        })?;
+        let generation = state.show(
+            true,
+            slot,
+            payload,
+            duration_ms,
+            authorize_voice,
+            |rect, payload| {
+                let publish = || {
+                    set_rect(&native.window, old, rect, scale)?;
+                    native.window.show().map_err(|_| NATIVE_ERROR)?;
+                    dispatch(&native.window, payload)
+                };
+                publish().inspect_err(|_| {
+                    let _ = hide_window(&native.window, old_voice);
+                })
+            },
+        )?;
+        let Some(generation) = generation else {
+            if state.hard_hide() {
+                hide_window(&native.window, old_voice)?;
+            }
+            return Ok(BubbleAck::default());
+        };
+        stop_voice(&native.window, old_voice);
+        let line = state.line_mut(generation).expect("newly published line");
+        let voice_id = line.payload.voice_id;
+        if native
+            .timer
+            .send(Wake {
+                at: line.deadline,
+                generation,
+                finish_fade: false,
             })
-        });
-        match result {
-            Ok(Some(generation)) => {
-                stop_voice(&native.window, old_voice);
-                let at = state
-                    .line_mut(generation)
-                    .expect("newly published line")
-                    .deadline;
-                if native
-                    .timer
-                    .send(Wake {
-                        at,
-                        generation,
-                        finish_fade: false,
-                    })
-                    .is_ok()
-                {
-                    return Ok(true);
-                }
-                state.hard_hide();
-                let _ = hide_window(&native.window, voice_id);
-                Err(NATIVE_ERROR)
-            }
-            Ok(None) => {
-                if state.hard_hide() {
-                    hide_window(&native.window, old_voice)?;
-                }
-                Ok(false)
-            }
-            Err(error) => {
-                state.hard_hide();
-                let _ = hide_window(&native.window, old_voice);
-                Err(error)
-            }
+            .is_err()
+        {
+            state.hard_hide();
+            let _ = hide_window(&native.window, voice_id);
+            return Err(NATIVE_ERROR);
         }
+        Ok(BubbleAck {
+            displayed: true,
+            voice_authorized: voice_id.is_some(),
+        })
     }
 
     pub(super) fn sync(&self, main: &WebviewWindow, prefs: &Prefs, notices: &NoticeList) {
@@ -601,25 +609,18 @@ pub(super) struct BubbleAck {
     voice_authorized: bool,
 }
 
-fn present_line(
+fn authorize_voice(
     prefs: &Prefs,
     voice: Option<(u64, String)>,
     grant: impl FnOnce(&str) -> Result<(), &'static str>,
-    display: impl FnOnce(Option<u64>) -> Result<bool, &'static str>,
-) -> Result<BubbleAck, &'static str> {
+) -> Result<Option<u64>, &'static str> {
     // Native prefs may be newer than the overlay's; revoking voice must not discard text.
-    let voice_id = if let Some((id, url)) = voice.filter(|_| prefs.feature_enabled(Feature::Voice))
-    {
+    if let Some((id, url)) = voice.filter(|_| prefs.feature_enabled(Feature::Voice)) {
         grant(&url)?;
-        Some(id)
+        Ok(Some(id))
     } else {
-        None
-    };
-    let displayed = display(voice_id)?;
-    Ok(BubbleAck {
-        displayed,
-        voice_authorized: displayed && voice_id.is_some(),
-    })
+        Ok(None)
+    }
 }
 
 fn show_line(
@@ -645,28 +646,23 @@ fn show_line(
         }
         presentation.0.current_notices()
     };
-    present_line(
-        &prefs,
-        voice,
-        |url| {
-            let path = shell
-                .pack
-                .lock()
-                .unwrap()
-                .dialogue()
-                .and_then(|dialogue| packs::voice_clip_path(dialogue, url))
-                .ok_or(packs::ASSET_ERROR)?;
-            main.app_handle()
-                .asset_protocol_scope()
-                .allow_file(path)
-                .map_err(|_| packs::ASSET_ERROR)
-        },
-        |voice_id| {
-            shell
-                .bubble
-                .show(main, &prefs, &notices, line.0, line.1, voice_id)
-        },
-    )
+    shell
+        .bubble
+        .show(main, &prefs, &notices, line.0, line.1, || {
+            authorize_voice(&prefs, voice, |url| {
+                let path = shell
+                    .pack
+                    .lock()
+                    .unwrap()
+                    .dialogue()
+                    .and_then(|dialogue| packs::voice_clip_path(dialogue, url))
+                    .ok_or(packs::ASSET_ERROR)?;
+                main.app_handle()
+                    .asset_protocol_scope()
+                    .allow_file(path)
+                    .map_err(|_| packs::ASSET_ERROR)
+            })
+        })
 }
 
 #[tauri::command]
@@ -963,36 +959,56 @@ mod tests {
         let request = Some((42, "asset://voice.mp3".into()));
         prefs.set_feature(Feature::Voice, false);
         let mut state = Lifecycle::default();
-        let ack = present_line(
-            &prefs,
-            request,
-            |_| panic!("revoked voice must not grant access to the clip"),
-            |voice_id| {
-                let text = "Chào bạn!";
-                let mut payload = payload(text);
-                payload.voice_id = voice_id;
-                state
-                    .show(
-                        true,
-                        Some((rect(0, 0, 260, 96), Tail::Down)),
-                        payload,
-                        3000,
-                        |_, payload| {
-                            assert!(payload.visible);
-                            assert_eq!(payload.text, text);
-                            Ok(())
-                        },
-                    )
-                    .map(|generation| generation.is_some())
-            },
-        )
-        .unwrap();
+        let text = "Chào bạn!";
+        let generation = state
+            .show(
+                true,
+                Some((rect(0, 0, 260, 96), Tail::Down)),
+                payload(text),
+                3000,
+                || {
+                    authorize_voice(&prefs, request, |_| {
+                        panic!("revoked voice must not grant access to the clip")
+                    })
+                },
+                |_, payload| {
+                    assert!(payload.visible);
+                    assert_eq!(payload.text, text);
+                    Ok(())
+                },
+            )
+            .unwrap();
         assert!(
-            ack.displayed,
+            generation.is_some(),
             "voice revocation must not suppress the bubble"
         );
-        assert!(!ack.voice_authorized);
         assert_eq!(state.voice_id(), None);
+    }
+
+    #[test]
+    fn suppressed_bubble_does_not_grant_voice() {
+        let mut prefs = Prefs::default();
+        prefs.set_feature(Feature::Voice, true);
+        let slot = Some((rect(0, 0, 260, 96), Tail::Down));
+        for (ready, placement) in [(false, slot), (true, None)] {
+            let mut state = Lifecycle::default();
+            let generation = state
+                .show(
+                    ready,
+                    placement,
+                    payload("Chào bạn!"),
+                    3000,
+                    || {
+                        authorize_voice(&prefs, Some((42, "asset://voice.mp3".into())), |_| {
+                            panic!("suppressed bubble must not grant access to the clip")
+                        })
+                    },
+                    |_, _| panic!("suppressed show"),
+                )
+                .unwrap();
+            assert!(generation.is_none());
+            assert!(state.active.is_none());
+        }
     }
 
     #[test]
@@ -1075,6 +1091,7 @@ mod tests {
                 Some((slot, Tail::Down)),
                 payload("A"),
                 3000,
+                || Ok(None),
                 |_, _| Ok(()),
             )
             .unwrap()
@@ -1085,6 +1102,7 @@ mod tests {
                 Some((slot, Tail::Down)),
                 payload("B"),
                 3000,
+                || Ok(None),
                 |_, _| Ok(()),
             )
             .unwrap()
@@ -1106,7 +1124,14 @@ mod tests {
         let work = rect(-1900, 30, 1900, 650);
         let place = |notice| place_bubble(avatar, work, notice, (520, 192), 16, None);
         let line = state
-            .show(true, place(None), payload("A"), 3000, |_, _| Ok(()))
+            .show(
+                true,
+                place(None),
+                payload("A"),
+                3000,
+                || Ok(None),
+                |_, _| Ok(()),
+            )
             .unwrap()
             .unwrap();
         assert!(state.line_mut(line).is_some());
@@ -1131,6 +1156,7 @@ mod tests {
                 Some((rect, Tail::Down)),
                 payload("A"),
                 3000,
+                || Ok(None),
                 |_, _| Ok(()),
             )
             .unwrap()
@@ -1152,9 +1178,14 @@ mod tests {
         let slot = Some((rect(0, 0, 260, 96), Tail::Down));
         for (ready, placement) in [(false, slot), (true, None)] {
             assert!(state
-                .show(ready, placement, payload("A"), 3000, |_, _| panic!(
-                    "suppressed show"
-                ))
+                .show(
+                    ready,
+                    placement,
+                    payload("A"),
+                    3000,
+                    || Ok(None),
+                    |_, _| panic!("suppressed show")
+                )
                 .unwrap()
                 .is_none());
             assert!(state.active.is_none());
@@ -1164,7 +1195,14 @@ mod tests {
         assert!(ready.load(Ordering::Relaxed));
         assert!(state.active.is_none());
         assert!(state
-            .show(true, slot, payload("A"), 3000, |_, _| Err("native failure"))
+            .show(
+                true,
+                slot,
+                payload("A"),
+                3000,
+                || Ok(None),
+                |_, _| Err("native failure")
+            )
             .is_err());
         assert!(state.active.is_none());
     }
