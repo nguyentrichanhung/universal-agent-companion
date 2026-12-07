@@ -330,19 +330,30 @@ enum ResizeOutcome {
     Positioned,
 }
 
-fn resize_with_rollback<E>(
+fn safe_resize_position(old: Rect, target: (i32, i32), work: Rect) -> (i32, i32) {
+    resized_position(
+        Rect {
+            x: target.0,
+            y: target.1,
+            ..old
+        },
+        old.w,
+        old.h,
+        work,
+        None,
+    )
+}
+
+fn resize_safely<E>(
+    prepare: impl FnOnce() -> Result<(), E>,
     resize: impl FnOnce() -> Result<(), E>,
-    position: impl FnOnce() -> Result<(), E>,
-    rollback: impl FnOnce() -> Result<(), E>,
+    finish: impl FnOnce() -> Result<(), E>,
 ) -> ResizeOutcome {
-    if resize().is_err() {
+    if prepare().is_err() || resize().is_err() {
         return ResizeOutcome::Unchanged;
     }
-    if position().is_ok() {
-        return ResizeOutcome::Positioned;
-    }
-    if rollback().is_ok() {
-        ResizeOutcome::Unchanged
+    if finish().is_ok() {
+        ResizeOutcome::Positioned
     } else {
         ResizeOutcome::Resized
     }
@@ -357,7 +368,6 @@ fn apply_scale(app: &AppHandle, scale: f64) {
             .ok_or_else(|| tauri::Error::WindowNotFound)?;
         let old_pos = window.outer_position()?;
         let old_size = window.outer_size()?;
-        let old_inner_size = window.inner_size()?;
         let monitor = window
             .current_monitor()?
             .ok_or_else(|| tauri::Error::WindowNotFound)?;
@@ -374,27 +384,24 @@ fn apply_scale(app: &AppHandle, scale: f64) {
             return Ok(());
         }
         let docked = shell.settings.lock().unwrap().prefs.docked;
-        let (x, y) = resized_position(
-            Rect {
-                x: old_pos.x,
-                y: old_pos.y,
-                w: old_size.width,
-                h: old_size.height,
-            },
-            physical.width,
-            physical.height,
-            Rect {
-                x: area.position.x,
-                y: area.position.y,
-                w: area.size.width,
-                h: area.size.height,
-            },
-            docked,
-        );
-        let outcome = resize_with_rollback(
+        let old = Rect {
+            x: old_pos.x,
+            y: old_pos.y,
+            w: old_size.width,
+            h: old_size.height,
+        };
+        let work = Rect {
+            x: area.position.x,
+            y: area.position.y,
+            w: area.size.width,
+            h: area.size.height,
+        };
+        let target = resized_position(old, physical.width, physical.height, work, docked);
+        let safe = safe_resize_position(old, target, work);
+        let outcome = resize_safely(
+            || window.set_position(PhysicalPosition::new(safe.0, safe.1)),
             || window.set_size(logical),
-            || window.set_position(PhysicalPosition::new(x, y)),
-            || window.set_size(old_inner_size),
+            || window.set_position(PhysicalPosition::new(target.0, target.1)),
         );
         if outcome != ResizeOutcome::Positioned {
             eprintln!("Không đổi được vị trí hoặc kích cỡ cửa sổ");
@@ -1207,31 +1214,73 @@ mod tests {
     }
 
     #[test]
-    fn failed_position_rolls_back_size() {
-        use std::cell::RefCell;
-        let operations = RefCell::new(Vec::new());
-        let result = super::resize_with_rollback(
+    fn resize_near_right_edge_stays_inside_when_moves_fail() {
+        use super::{Rect, ResizeOutcome};
+        use std::cell::{Cell, RefCell};
+        let old = Rect {
+            x: 840,
+            y: 100,
+            w: 160,
+            h: 160,
+        };
+        let work = Rect {
+            x: 0,
+            y: 0,
+            w: 1000,
+            h: 800,
+        };
+        let target = super::resized_position(old, 320, 320, work, None);
+        let safe = super::safe_resize_position(old, target, work);
+        assert_eq!(safe.0, 680);
+        let x = Cell::new(old.x);
+        let width = Cell::new(old.w);
+        let calls = RefCell::new(Vec::new());
+        let outcome = super::resize_safely(
             || {
-                operations.borrow_mut().push("resize");
+                calls.borrow_mut().push("prepare");
+                x.set(safe.0);
                 Ok::<_, ()>(())
             },
             || {
-                operations.borrow_mut().push("position");
-                Err(())
-            },
-            || {
-                operations.borrow_mut().push("rollback");
+                calls.borrow_mut().push("resize");
+                width.set(320);
                 Ok(())
             },
+            || {
+                calls.borrow_mut().push("finish");
+                Err(())
+            },
         );
-        assert_eq!(result, super::ResizeOutcome::Unchanged);
-        assert_eq!(*operations.borrow(), ["resize", "position", "rollback"]);
+        assert_eq!(outcome, ResizeOutcome::Resized);
+        assert_eq!(*calls.borrow(), ["prepare", "resize", "finish"]);
+        assert!(x.get() + width.get() as i32 <= 1000);
+
+        let outcome = super::resize_safely(
+            || Err::<(), ()>(()),
+            || panic!("must not resize"),
+            || panic!("must not finish"),
+        );
+        assert_eq!(outcome, ResizeOutcome::Unchanged);
     }
 
     #[test]
-    fn failed_rollback_keeps_new_scale() {
-        let result = super::resize_with_rollback(|| Ok::<_, ()>(()), || Err(()), || Err(()));
-        assert_eq!(result, super::ResizeOutcome::Resized);
+    fn shrinking_uses_a_position_that_fits_old_and_new_sizes() {
+        use super::Rect;
+        let old = Rect {
+            x: 680,
+            y: 480,
+            w: 320,
+            h: 320,
+        };
+        let work = Rect {
+            x: 0,
+            y: 0,
+            w: 1000,
+            h: 800,
+        };
+        let target = super::resized_position(old, 160, 160, work, None);
+        assert_eq!(target, (760, 640));
+        assert_eq!(super::safe_resize_position(old, target, work), (680, 480));
     }
 
     #[cfg(target_os = "linux")]
