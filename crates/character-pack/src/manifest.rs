@@ -3,12 +3,24 @@ use std::collections::BTreeMap;
 use std::path::{Component, Path};
 use u2ac_event_protocol::presentation::PresentationState;
 
+fn present_option<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    T::deserialize(deserializer).map(Some)
+}
+
 #[derive(Debug, Deserialize, Serialize)]
 pub struct PackManifest {
     pub schema_version: String,
     pub id: String,
     pub name: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "present_option",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub display_name: Option<String>,
     pub version: String,
     pub canvas: Canvas,
@@ -45,7 +57,11 @@ pub struct MenuItem {
     pub label: String,
     pub poses: Vec<String>,
     pub effect: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "present_option",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub growth: Option<MenuGrowth>,
 }
 
@@ -60,11 +76,23 @@ pub enum MenuGrowth {
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Bond {
-    #[serde(rename = "3", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "3",
+        deserialize_with = "present_option",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub lv3: Option<BondIdle>,
-    #[serde(rename = "5", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "5",
+        deserialize_with = "present_option",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub lv5: Option<BondTitle>,
-    #[serde(rename = "7", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "7",
+        deserialize_with = "present_option",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub lv7: Option<BondEgg>,
 }
 impl Bond {
@@ -90,15 +118,30 @@ pub struct BondEgg {
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct GrowthPoses {
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        deserialize_with = "present_option",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub levelup: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        deserialize_with = "present_option",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub achievement: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        deserialize_with = "present_option",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub hungry: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        deserialize_with = "present_option",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub game_win: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        deserialize_with = "present_option",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub game_lose: Option<String>,
 }
 impl GrowthPoses {

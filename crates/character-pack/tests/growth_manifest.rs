@@ -95,3 +95,59 @@ fn view_passes_growth_and_omits_empty_metadata() {
         assert!(wire["interactions"].get(key).is_none());
     }
 }
+
+#[test]
+fn explicit_null_growth_fields_are_rejected() {
+    for path in [
+        "display_name",
+        "growth",
+        "3",
+        "5",
+        "7",
+        "levelup",
+        "achievement",
+        "hungry",
+        "game_win",
+        "game_lose",
+    ] {
+        let mut v = base();
+        match path {
+            "display_name" => v[path] = Value::Null,
+            "growth" => v["interactions"]["menu"][0][path] = Value::Null,
+            "3" | "5" | "7" => v["interactions"]["bond"][path] = Value::Null,
+            _ => v["interactions"]["growth_poses"][path] = Value::Null,
+        }
+        assert!(load(&v).is_err(), "accepted null at {path}");
+    }
+}
+
+#[test]
+fn growth_limits_and_nested_fields_are_validated() {
+    let mut v = base();
+    for title in ["", "x".repeat(25).as_str(), "bad\u{202e}"] {
+        v["interactions"]["bond"]["5"]["title"] = json!(title);
+        assert!(load(&v).unwrap_err().contains("bond.5.title"));
+    }
+    v["interactions"]["bond"]["5"]["title"] = json!("🌹".repeat(24));
+    assert!(load(&v).is_ok());
+    for field in ["levelup", "achievement", "hungry", "game_win", "game_lose"] {
+        let mut bad = v.clone();
+        bad["interactions"]["growth_poses"][field] = json!("unknown");
+        assert!(load(&bad)
+            .unwrap_err()
+            .contains(&format!("growth_poses.{field}")));
+    }
+    for field in ["bond", "growth_poses", "games"] {
+        let mut bad = v.clone();
+        bad["interactions"][field]["unknown"] = json!("bad");
+        assert!(load(&bad).is_err(), "{field}");
+    }
+    let faces: Vec<String> = (0..17).map(|n| format!("face{n}")).collect();
+    for face in &faces {
+        v["poses"][face] = json!({"asset":"poses/idle.png", "animation":"none"});
+    }
+    v["interactions"]["games"]["memory_faces"] = json!(&faces[..16]);
+    assert!(load(&v).is_ok());
+    v["interactions"]["games"]["memory_faces"] = json!(faces);
+    assert!(load(&v).unwrap_err().contains("games.memory_faces"));
+}
