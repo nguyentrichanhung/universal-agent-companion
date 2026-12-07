@@ -75,6 +75,7 @@ pub fn normalize(
         occurred_at: now_rfc3339.into(),
         payload: Payload {
             tool_category: get("tool_name").map(|name| tool_category(provider, name)),
+            ..Payload::default()
         },
         session_label: get("cwd").and_then(session_label),
     })

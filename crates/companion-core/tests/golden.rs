@@ -21,6 +21,7 @@ fn ev(n: u64, kind: E, tool: Option<u64>, category: Option<T>) -> AgentEvent {
         occurred_at: "2026-01-01T00:00:00Z".into(),
         payload: Payload {
             tool_category: category,
+            ..Payload::default()
         },
         session_label: None,
     }

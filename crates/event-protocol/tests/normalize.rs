@@ -243,3 +243,96 @@ fn session_label_sanitizes_hostile_names() {
     assert_eq!(session_label(html).as_deref(), Some(html));
     assert_eq!(session_label("/x/\u{202e}"), None);
 }
+
+#[test]
+fn hintless_normalization_is_legacy() {
+    let mut event = normalize(
+        Provider::Claude,
+        &serde_json::json!({"hook_event_name":"UserPromptSubmit","session_id":"abc","prompt":"thanks"}),
+        "2026-01-01T00:00:00Z",
+    )
+    .unwrap();
+    assert_eq!(event.schema_version, "1.1");
+    assert_eq!(
+        serde_json::to_string(&event.payload).unwrap(),
+        r#"{"tool_category":null}"#
+    );
+    event.event_id = "00000000-0000-4000-8000-000000000012".into();
+    assert_eq!(
+        serde_json::to_string(&event).unwrap(),
+        r#"{"schema_version":"1.1","event_id":"00000000-0000-4000-8000-000000000012","provider":"claude","host_id":"local","session_id":"ba7816bf8f01cfea","turn_id":null,"tool_call_id":null,"event":"turn.started","occurred_at":"2026-01-01T00:00:00Z","payload":{"tool_category":null}}"#
+    );
+}
+
+#[test]
+fn with_hints_upgrades_only_eligible_legacy_events() {
+    use u2ac_event_protocol::event::{validate, Keyword, ToolKind, Topic};
+
+    let turn = normalize(
+        Provider::Claude,
+        &fixture("claude", "user_prompt_submit"),
+        "2026-01-01T00:00:00Z",
+    )
+    .unwrap();
+    assert_eq!(turn.clone().with_hints(None, vec![], None), turn);
+    assert_eq!(
+        turn.clone()
+            .with_hints(None, vec![], Some(ToolKind::Review)),
+        turn
+    );
+    assert_eq!(
+        turn.clone()
+            .with_hints(None, vec![Keyword::Thanks; 2], None),
+        turn
+    );
+    assert_eq!(
+        turn.clone().with_hints(
+            None,
+            vec![
+                Keyword::Thanks,
+                Keyword::Help,
+                Keyword::Cute,
+                Keyword::Morning
+            ],
+            None
+        ),
+        turn
+    );
+
+    let hinted = turn.with_hints(Some(Topic::Bug), vec![Keyword::Help, Keyword::Thanks], None);
+    assert_eq!(hinted.schema_version, "1.2");
+    assert_eq!(
+        serde_json::to_string(&hinted.payload).unwrap(),
+        r#"{"tool_category":null,"topic":"bug","keywords":["help","thanks"]}"#
+    );
+    assert!(validate(&hinted).is_ok());
+    assert_eq!(
+        hinted.clone().with_hints(Some(Topic::Code), vec![], None),
+        hinted
+    );
+
+    let mut tool = normalize(
+        Provider::Claude,
+        &fixture("claude", "pre_tool_use"),
+        "2026-01-01T00:00:00Z",
+    )
+    .unwrap();
+    assert_eq!(
+        tool.clone().with_hints(Some(Topic::Bug), vec![], None),
+        tool
+    );
+    assert_eq!(
+        tool.clone()
+            .with_hints(Some(Topic::Bug), vec![], Some(ToolKind::Debug)),
+        tool
+    );
+    tool.schema_version = "1.0".into();
+    tool.session_label = None;
+    let hinted = tool.with_hints(None, vec![], Some(ToolKind::Deploy));
+    assert_eq!(hinted.schema_version, "1.2");
+    assert_eq!(
+        serde_json::to_string(&hinted.payload).unwrap(),
+        r#"{"tool_category":"shell","tool_kind":"deploy"}"#
+    );
+    assert!(validate(&hinted).is_ok());
+}
