@@ -23,9 +23,12 @@ fn dir() -> PathBuf {
     path
 }
 fn command(socket: &std::path::Path) -> Command {
+    provider_command(socket, "claude")
+}
+fn provider_command(socket: &std::path::Path, provider: &str) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_u2ac-hook"));
     command
-        .args(["--provider", "claude"])
+        .args(["--provider", provider])
         .env("U2AC_SOCKET", socket)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -33,7 +36,9 @@ fn command(socket: &std::path::Path) -> Command {
     command
 }
 fn hook(socket: &std::path::Path, input: &[u8]) -> std::process::Output {
-    let mut command = command(socket);
+    run_hook(command(socket), input)
+}
+fn run_hook(mut command: Command, input: &[u8]) -> std::process::Output {
     let mut child = command.spawn().unwrap();
     let mut stdin = child.stdin.take().unwrap();
     let input = input.to_vec();
@@ -44,6 +49,7 @@ fn hook(socket: &std::path::Path, input: &[u8]) -> std::process::Output {
     writer.join().unwrap();
     assert!(output.status.success());
     assert!(output.stdout.is_empty());
+    assert!(output.stderr.is_empty());
     output
 }
 /// Like the real listener/overlay: socket 0600, otherwise the hook refuses to send.
@@ -419,5 +425,120 @@ fn capture_omits_session_label_and_parent_path() {
     assert_eq!(event.session_label, None);
     assert!(!captured.contains("PRIVATE_PROJECT"));
     assert!(!captured.contains("SECRET_PARENT"));
+    fs::remove_dir_all(d).unwrap();
+}
+
+#[test]
+fn legacy_bytes_and_no_content() {
+    use u2ac_event_protocol::{
+        event::{Keyword, ToolKind, Topic},
+        features::{write_features, HookFeatures},
+    };
+    const CLAUDE_PROMPT: &[u8] =
+        include_bytes!("../../event-protocol/tests/data/claude/user_prompt_submit.json");
+    const CODEX_PROMPT: &[u8] =
+        include_bytes!("../../event-protocol/tests/data/codex/user_prompt_submit.json");
+    const CODEX_TOOL: &[u8] =
+        include_bytes!("../../event-protocol/tests/data/codex/pre_tool_use.json");
+    use std::hash::{BuildHasher, RandomState};
+    let prompt_tail = format!("synthetic-prompt-{:016x}", RandomState::new().hash_one(0));
+    let command_tail = format!("synthetic-command-{:016x}", RandomState::new().hash_one(0));
+    let d = dir();
+    let socket = d.join("socket");
+    let listener = bind_private(&socket);
+    listener.set_nonblocking(true).unwrap();
+    for flags in [
+        None,
+        Some(HookFeatures::default()),
+        Some(HookFeatures {
+            prompt_topics: true,
+            shell_kinds: true,
+        }),
+    ] {
+        if let Some(flags) = flags {
+            write_features(&socket, flags).unwrap();
+        }
+        for (provider, prompt_fixture, tool_fixture) in [
+            ("claude", CLAUDE_PROMPT, PAYLOAD),
+            ("codex", CODEX_PROMPT, CODEX_TOOL),
+        ] {
+            for (fixture, name, event_name, category, tool_id) in [
+                (
+                    prompt_fixture,
+                    "UserPromptSubmit",
+                    "turn.started",
+                    "null",
+                    "null",
+                ),
+                (
+                    tool_fixture,
+                    "PreToolUse",
+                    "tool.started",
+                    r#""shell""#,
+                    r#""d9bb7493e6062224""#,
+                ),
+                (
+                    tool_fixture,
+                    "PostToolUse",
+                    "tool.completed",
+                    r#""shell""#,
+                    r#""d9bb7493e6062224""#,
+                ),
+            ] {
+                let mut raw: serde_json::Value = serde_json::from_slice(fixture).unwrap();
+                raw["hook_event_name"] = name.into();
+                raw["prompt"] = format!("cảm ơn, deploy {prompt_tail}").into();
+                raw["tool_input"] =
+                    serde_json::json!({"command": format!("git diff {command_tail}")});
+                run_hook(
+                    provider_command(&socket, provider),
+                    &serde_json::to_vec(&raw).unwrap(),
+                );
+                let (mut stream, _) = listener.accept().expect("hook should deliver a line");
+                let mut line = String::new();
+                stream.read_to_string(&mut line).unwrap();
+                let event: AgentEvent = serde_json::from_str(&line).unwrap();
+                let on = flags.is_some_and(|flags| flags.prompt_topics);
+                if on && name == "UserPromptSubmit" {
+                    assert_eq!(event.schema_version, "1.2");
+                    assert_eq!(event.payload.topic, Some(Topic::Deploy));
+                    assert_eq!(event.payload.keywords, [Keyword::Thanks]);
+                    assert_eq!(event.payload.tool_kind, None);
+                } else if on && name == "PreToolUse" {
+                    assert_eq!(event.schema_version, "1.2");
+                    assert_eq!(event.payload.tool_kind, Some(ToolKind::Review));
+                    assert_eq!(event.payload.topic, None);
+                    assert!(event.payload.keywords.is_empty());
+                } else {
+                    let (id, time) = (&event.event_id, &event.occurred_at);
+                    let turn = if provider == "codex" {
+                        r#""0f22562dac571d0b""#
+                    } else {
+                        "null"
+                    };
+                    let expected = format!(
+                        concat!(
+                            r#"{{"schema_version":"1.1","event_id":"{0}","provider":"{1}","host_id":"local","session_id":"485e67c5a376c861","turn_id":{2},"tool_call_id":{3},"event":"{4}","occurred_at":"{5}","payload":{{"tool_category":{6}}},"session_label":"SECRET_PATH"}}"#,
+                            "\n"
+                        ),
+                        id, provider, turn, tool_id, event_name, time, category
+                    );
+                    assert_eq!(line.as_bytes(), expected.as_bytes());
+                }
+                for fragment in [
+                    &prompt_tail,
+                    &command_tail,
+                    "synthetic-prompt",
+                    "synthetic-command",
+                    "cảm ơn",
+                    "git diff",
+                ] {
+                    assert!(!line.contains(fragment));
+                }
+                assert_eq!(line.lines().count(), 1);
+                assert!(line.ends_with('\n'));
+            }
+        }
+    }
     fs::remove_dir_all(d).unwrap();
 }
