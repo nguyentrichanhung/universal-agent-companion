@@ -171,8 +171,16 @@ def make_encoder(profile):
         voice = {'instruct': profile.instruct}
     else:
         ref = profile.clone
-        prompt = model.create_voice_clone_prompt(str(ref.audio), ref.text, preprocess_prompt=True)
-        if hashlib.sha256(ref.audio.read_bytes()).hexdigest() != ref.audio_sha256:
+        # Do not chain errors that may contain the reference path or transcript.
+        try:
+            prompt = model.create_voice_clone_prompt(str(ref.audio), ref.text, preprocess_prompt=True)
+        except Exception:
+            raise RuntimeError('cannot prepare clone prompt; check the reference audio and transcript') from None
+        try:
+            audio_sha256 = hashlib.sha256(ref.audio.read_bytes()).hexdigest()
+        except OSError:
+            raise ValueError('cannot re-read --ref-audio after preparing the clone prompt') from None
+        if audio_sha256 != ref.audio_sha256:
             raise ValueError('reference audio changed while preparing the clone prompt')
         voice = {'voice_clone_prompt': prompt}
     def encode(text, profile, seed, path):

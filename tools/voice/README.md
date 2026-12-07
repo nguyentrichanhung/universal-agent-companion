@@ -2,19 +2,22 @@
 
 Rose uses OmniVoice's main clone voice (voice ID 3). The owner must approve
 an audition before bulk generation. Use the existing OmniVoice virtualenv and
-cached model, not a deployed API. This Bash example reads the UTF-8 transcript
-from the database in read-only mode and passes it through a file descriptor;
-neither the transcript nor the reference audio is copied into the repo.
+cached model, not a deployed API. Set `OMNIVOICE_HOME` to the OmniVoice project
+root and `ROSE_REF_AUDIO` to the local reference WAV for voice ID 3. This Bash
+example reads the UTF-8 transcript from the database in read-only mode and
+passes it through a file descriptor; neither reference is copied into the repo.
 
 ```bash
 export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 CUBLAS_WORKSPACE_CONFIG=:4096:8
-PY=/home/workspace/omnivoice/.venv/bin/python
+PY="${OMNIVOICE_HOME:?Set OMNIVOICE_HOME}/.venv/bin/python"
 rose_transcript() {
-  "$PY" - <<'PYTHON'
+  "$PY" - "$OMNIVOICE_HOME/data/app.db" <<'PYTHON'
+from pathlib import Path
 import sqlite3
 import sys
 
-with sqlite3.connect('file:/home/workspace/omnivoice/data/app.db?mode=ro', uri=True) as db:
+uri = Path(sys.argv[1]).resolve().as_uri() + '?mode=ro'
+with sqlite3.connect(uri, uri=True) as db:
     text, = db.execute('SELECT ref_text FROM voices WHERE id = 3').fetchone()
 sys.stdout.buffer.write(text.encode('utf-8'))
 PYTHON
@@ -22,7 +25,7 @@ PYTHON
 "$PY" tools/voice/render-dialogue.py --dialogue characters/rose-chibi/dialogue.vi.json \
   --out /tmp/rose-clone-audition --model k2-fsa/OmniVoice \
   --revision 3fc979d1cd72492cd679c5ac2611e0d7ac047ba1 \
-  --ref-audio /home/workspace/omnivoice/data/voices/3/ref.wav \
+  --ref-audio "${ROSE_REF_AUDIO:?Set ROSE_REF_AUDIO}" \
   --ref-text-file <(rose_transcript) --seed 17 --samples 10
 ```
 

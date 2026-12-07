@@ -2,6 +2,7 @@ import importlib.util
 import json
 import sys
 import tempfile
+import traceback
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -126,6 +127,37 @@ class RendererTests(unittest.TestCase):
             self.assertEqual(call.kwargs, dict(text=text, language='Vietnamese', speed=1.0,
                                                normalize_text=True, voice_clone_prompt=prompt))
         self.assertEqual(torch.manual_seed.call_count, 2)
+
+    def test_clone_preparation_errors_hide_reference_details(self):
+        audio = self.root / 'private-reference.wav'
+        transcript = 'Private reference transcript'
+        clone = r.CloneReference(audio, transcript, 'audio digest', 'text digest')
+        profile = r.VoiceProfile('model', 'a' * 40, None, 17, ('0.2.1', 't', 'x', 'f'), clone)
+        model = Mock(sampling_rate=24000)
+        modules = {'torch': Mock(), 'numpy': Mock(),
+                   'huggingface_hub': SimpleNamespace(snapshot_download=Mock(return_value='snapshot')),
+                   'omnivoice': SimpleNamespace(OmniVoice=Mock(**{'from_pretrained.return_value': model}))}
+
+        def backend_failure(*args, **kwargs):
+            raise ValueError(f'cannot process {audio}: {transcript}')
+
+        def remove_audio(*args, **kwargs):
+            audio.unlink()
+            return object()
+
+        with patch.dict(sys.modules, modules), patch.dict(r.os.environ):
+            for failure in (backend_failure, remove_audio):
+                with self.subTest(failure=failure.__name__):
+                    audio.write_bytes(b'test audio')
+                    model.create_voice_clone_prompt.side_effect = failure
+                    try:
+                        r.make_encoder(profile)
+                    except Exception:
+                        diagnostic = traceback.format_exc()
+                    else:
+                        self.fail('clone preparation succeeded with an unavailable reference')
+                    self.assertNotIn(str(audio), diagnostic)
+                    self.assertNotIn(transcript, diagnostic)
 
     def test_samples_leave_dialogue_unchanged(self):
         self.dialogue.write_text(json.dumps({'lines': {f'key{i}': [{'text': f'line {i} {{goi}}'}] for i in range(12)}}), encoding='utf-8'); original = self.dialogue.read_bytes(); out = self.root / 'samples'; r.render(self.dialogue, out, self.profile, self.encode, samples=10)
