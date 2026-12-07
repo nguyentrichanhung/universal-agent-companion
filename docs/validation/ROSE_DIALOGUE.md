@@ -11,7 +11,18 @@
 
 ## Automated gates
 
-Full gate exited 0 with Node 22.23.3: desktop build, `cargo fmt --check`, Clippy workspace/all targets with `-D warnings`, Rust workspace tests (384 passed, 2 ignored), `npm test` (180 passed), explicit notice Vitest (1 passed), and typecheck. Task 9 fixture, bubble generation/expiry, notice placement priority, caller validation, disconnected hold, X11 idle throttle/unsupported result, pack replacement, and reducer activity are covered by the merged tests. The Rose corpus checker passed; its Python unit suite passed 4/4 with `U2AC_PACK_CLI` set. Logs: `gate-node22.log`, `gate-node22.exit`, `pack-check.log`, `pack-unittest.log`.
+Full gate exited 0 with Node 22.23.3: desktop build, `cargo fmt --check`, Clippy workspace/all targets with `-D warnings`, Rust workspace tests (384 passed, 2 ignored), `npm test` (180 passed), explicit notice Vitest (1 passed), and typecheck. Task 9 fixture, bubble generation/expiry, notice placement priority, caller validation, disconnected hold, X11 idle throttle/unsupported result, pack replacement, and reducer activity are covered by the merged tests. The checker’s Python unit suite passed 4/4 with `U2AC_PACK_CLI` set (`pack-unittest.log`). Full gate logs: `gate-node22.{log,exit}` and the review rerun `r1-gate.{log,exit}`.
+
+The release corpus check was rerun separately against the checked-in Rose manifest and dialogue with a freshly built release `u2ac-pack`:
+
+```sh
+python3 tools/check-rose-dialogue.py \
+  schemas/examples/rose-chibi.manifest.v1.json \
+  characters/rose-chibi/dialogue.vi.json \
+  --pack-cli /home/workspace/u2ac-wt/target-g2/release/u2ac-pack
+```
+
+Result: **exit 0**, stdout 0 bytes, stderr 0 bytes (the checker is silent on success). `/tmp/u2ac-live-g2/release-corpus-r1.log` records the exact command, both input SHA-256 hashes and the checker’s own exit status.
 
 ## Smoke and acceptance
 
