@@ -104,10 +104,9 @@ function render() {
     syncBodyEffect(visible);
     return;
   }
-  if (attention) {
-    place();
-    showBadge(attention);
-  }
+  if (attention) place();
+  // The attention cue follows the new state even while the old art is visible.
+  showBadge(attention);
   const next = layers[1 - active];
   void preload(pose.asset).catch(() => {}).then(async () => {
     if (generation !== request) return;
