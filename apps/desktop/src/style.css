@@ -33,7 +33,22 @@
   transform-origin: 50% 92%;
   pointer-events: none;
 }
-.hidden-window img { animation: none !important; }
+.overlay img {
+  rotate: var(--tilt, 0deg);
+  transition: rotate 200ms ease-out;
+}
+.overlay img.body-effect { animation-delay: var(--body-effect-delay); animation-iteration-count: 1; }
+.overlay img.body-effect.anim-spin-soft { transform-origin: center; }
+.hidden-window img, .reduced-motion img { animation: none !important; transition: none; rotate: none; }
+#fx { position: absolute; inset: 0; overflow: hidden; pointer-events: none; z-index: 1; }
+.opaque-backdrop #fx { border-radius: inherit; }
+#fx svg {
+  position: absolute;
+  left: var(--x);
+  top: var(--y);
+  width: var(--particle-size);
+  height: var(--particle-size);
+}
 #mode, #overlay-status {
   background: #29252d;
   color: white;
@@ -43,6 +58,7 @@
 #mode { position: absolute; bottom: .5rem; left: .5rem; }
 #badge {
   position: absolute;
+  z-index: 2;
   bottom: .75rem;
   right: .75rem;
   display: grid;
