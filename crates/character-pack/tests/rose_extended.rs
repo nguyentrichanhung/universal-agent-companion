@@ -1,0 +1,85 @@
+use serde_json::Value;
+use u2ac_character_pack::manifest::PackManifest;
+use u2ac_event_protocol::event::ToolKind;
+
+#[test]
+fn rose_maps_and_lines_cover_extended_keys() {
+    let manifest: PackManifest = serde_json::from_str(include_str!(
+        "../../../schemas/examples/rose-chibi.manifest.v1.json"
+    ))
+    .unwrap();
+    let raw: Value = serde_json::from_str(include_str!(
+        "../../../schemas/examples/rose-chibi.manifest.v1.json"
+    ))
+    .unwrap();
+    let dialogue: Value = serde_json::from_str(include_str!(
+        "../../../characters/rose-chibi/dialogue.vi.json"
+    ))
+    .unwrap();
+    let i = manifest.interactions;
+    assert_eq!(i.keyword_poses.len(), 30);
+    assert_eq!(i.tool_kind_poses.len(), 3);
+    assert_eq!(i.weather_poses.len(), 9);
+    assert_eq!(i.tool_kind_poses[&ToolKind::Review], "work-review");
+    for (map, prefix) in [
+        ("keyword_poses", "keyword"),
+        ("tool_kind_poses", "work.kind"),
+        ("weather_poses", "weather"),
+    ] {
+        assert_eq!(
+            dialogue["lines"]
+                .as_object()
+                .unwrap()
+                .keys()
+                .filter(|k| k.starts_with(&format!("{prefix}.")))
+                .count(),
+            raw["interactions"][map].as_object().unwrap().len()
+        );
+        for (key, poses) in raw["interactions"][map].as_object().unwrap() {
+            assert!(!dialogue["lines"][format!("{prefix}.{key}")]
+                .as_array()
+                .unwrap()
+                .is_empty());
+            for pose in poses
+                .as_array()
+                .cloned()
+                .unwrap_or_else(|| vec![poses.clone()])
+            {
+                assert!(raw["poses"].get(pose.as_str().unwrap()).is_some());
+            }
+        }
+    }
+    for key in [
+        "work.thinking",
+        "work.tool.shell",
+        "work.tool.code_edit",
+        "work.tool.read",
+        "work.tool.search",
+        "work.tool.test",
+        "work.tool.mcp",
+        "work.tool.subagent",
+        "work.tool.other",
+        "work.start",
+        "work.success",
+        "work.failure",
+        "work.long",
+        "work.multi",
+    ] {
+        assert!(dialogue["lines"][key]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|line| line.get("when").and_then(|w| w.get("topic")).is_none()));
+    }
+    for topic in [
+        "code", "bug", "deploy", "data", "write", "research", "general",
+    ] {
+        for key in ["work.thinking", "work.tool.shell"] {
+            assert!(dialogue["lines"][key]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|l| l["when"]["topic"] == topic));
+        }
+    }
+}

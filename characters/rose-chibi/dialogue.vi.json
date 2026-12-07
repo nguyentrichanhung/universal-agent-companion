@@ -454,7 +454,14 @@
       {"text": "Em nhìn cả trang một lượt rồi mới sửa từng dòng. Không khéo sửa xong lại lệch ý chính."},
       {"text": "Để em nghĩ xem phần nào phụ thuộc phần nào. Nhấc nhầm cái dưới là chồng giấy đổ hết."},
       {"text": "Lối thẳng nhìn tiện, nhưng em muốn coi chỗ khúc quanh một chút đã."},
-      {"text": "Em đang tìm một ví dụ nhỏ để thử ý này, khỏi phải bày hết cả bàn."}
+      {"text": "Em đang tìm một ví dụ nhỏ để thử ý này, khỏi phải bày hết cả bàn."},
+      {"text": "Em đang xếp các dòng mã cho ngay ngắn hơn.", "when": {"topic": "code"}},
+      {"text": "Em suy nghĩ về dấu vết của lỗi vừa gặp.", "when": {"topic": "bug"}},
+      {"text": "Em cân nhắc các bước trước khi đưa bản mới lên.", "when": {"topic": "deploy"}},
+      {"text": "Em đang nhìn lại cách các dữ liệu nối với nhau.", "when": {"topic": "data"}},
+      {"text": "Em sắp xếp ý chữ cho dễ đọc hơn một chút.", "when": {"topic": "write"}},
+      {"text": "Em gom các đầu mối để tìm hiểu cho rõ hơn.", "when": {"topic": "research"}},
+      {"text": "Em nghĩ thêm một nhịp để chọn bước tiếp theo.", "when": {"topic": "general"}}
     ],
     "work.tool.read": [
       {"text": "Em đọc tới đây rồi. Cái kẹp giấy nằm im để em đánh dấu trang nha."},
@@ -494,7 +501,14 @@
       {"text": "Lệnh đang chạy nè. Em để ý cả đoạn cuối, chỗ đó hay có lời nhắn."},
       {"text": "Em chờ con trỏ quay lại rồi mới tính bước sau."},
       {"text": "Chữ chạy một tràng, em giữ chỗ để lát dò lại cho khỏi sót."},
-      {"text": "Em coi phần máy trả về trước nha. Gõ xong không có nghĩa là xong việc."}
+      {"text": "Em coi phần máy trả về trước nha. Gõ xong không có nghĩa là xong việc."},
+      {"text": "Em chờ lệnh liên quan đến mã chạy xong nhé.", "when": {"topic": "code"}},
+      {"text": "Em theo dõi lệnh tìm lỗi, xem manh mối nào hiện ra.", "when": {"topic": "bug"}},
+      {"text": "Em ngồi xem lệnh triển khai báo kết quả nha.", "when": {"topic": "deploy"}},
+      {"text": "Em chờ lệnh xử lý dữ liệu chạy hết đã nhé.", "when": {"topic": "data"}},
+      {"text": "Em xem lệnh chuẩn bị nội dung có báo gì không.", "when": {"topic": "write"}},
+      {"text": "Em chờ lệnh tìm tài liệu trả lời từng dòng nha.", "when": {"topic": "research"}},
+      {"text": "Em quan sát lệnh này rồi ghi lại kết quả nhé.", "when": {"topic": "general"}}
     ],
     "work.tool.test": [
       {"text": "Em cho bài kiểm tra chạy một vòng. Run là em run chứ cái máy tỉnh bơ."},
@@ -689,6 +703,132 @@
       {"text": "Trung thu vui nhé! Em cắt miếng bánh thật đều, trừ miếng đầu hơi nhiệt tình."},
       {"text": "Em ghé nhìn trăng một chút. {Goi} giữ chỗ cái đĩa cho em quay lại nha."},
       {"text": "{Goi} xem cái đèn sao em dán nè. Còn thấy một vệt keo, quay mặt đó vô trong nha."}
+    ],
+    "keyword.thanks": [
+      {"text": "Em nhận lời cảm ơn của {goi} rồi, tim em ấm ghê."}
+    ],
+    "keyword.tired": [
+      {"text": "{Goi} mệt rồi thì nghỉ một nhịp nha, em giữ chỗ này."}
+    ],
+    "keyword.hungry": [
+      {"text": "Nghe nhắc đến đồ ăn là em muốn bày một chiếc đĩa nhỏ."}
+    ],
+    "keyword.goodnight": [
+      {"text": "Chúc {goi} ngủ ngon nha, em khép trang sổ thật nhẹ."}
+    ],
+    "keyword.cheer": [
+      {"text": "Em cổ vũ {goi} bằng hai cái vỗ tay nhỏ nè!"}
+    ],
+    "keyword.help": [
+      {"text": "Có gì cần gỡ thì em ngồi cạnh {goi} xem từng chút nha."}
+    ],
+    "keyword.praise": [
+      {"text": "Được {goi} khen, em ngượng đến mức giấu bút sau lưng rồi."}
+    ],
+    "keyword.hug": [
+      {"text": "Em gửi {goi} một cái ôm bằng mây nhé."}
+    ],
+    "keyword.cute": [
+      {"text": "{Goi} nói dễ thương làm em nháy mắt mãi không thôi."}
+    ],
+    "keyword.morning": [
+      {"text": "Chào buổi sáng {goi}, em đặt cốc nước bên bàn nha."}
+    ],
+    "keyword.worker": [
+      {"text": "Em xắn tay áo, cùng {goi} sắp xếp việc hôm nay nhé."}
+    ],
+    "keyword.slack": [
+      {"text": "Em nới vai một chút rồi xem tiếp nha {goi}."}
+    ],
+    "keyword.ddl": [
+      {"text": "Hạn chót gần rồi, em giúp {goi} xếp việc theo thứ tự nhé."}
+    ],
+    "keyword.cake": [
+      {"text": "Nhắc đến bánh là em tưởng tượng ngay lớp kem mềm."}
+    ],
+    "keyword.crazy": [
+      {"text": "Ý tưởng này làm em tròn mắt, cho em ngắm thêm chút nha."}
+    ],
+    "keyword.flag": [
+      {"text": "Em cắm một lá cờ nhỏ để đánh dấu điều {goi} vừa nhắc."}
+    ],
+    "keyword.bugtalk": [
+      {"text": "Con lỗi nhỏ kia, để em nhìn kỹ xem nó trốn chỗ nào."}
+    ],
+    "keyword.kyun": [
+      {"text": "Ôi, em thấy vui đến mức muốn vẽ thêm một ngôi sao!"}
+    ],
+    "keyword.omg": [
+      {"text": "Ồ, chuyện này khiến em bất ngờ thật đó {goi}."}
+    ],
+    "keyword.doge": [
+      {"text": "Em nghiêng đầu nhìn {goi}, nét mặt chắc buồn cười lắm."}
+    ],
+    "keyword.sike": [
+      {"text": "Em định đoán rồi mà kết quả lại rẽ sang hướng khác!"}
+    ],
+    "keyword.worship": [
+      {"text": "Em chắp tay chờ tin, mong mọi việc suôn sẻ nha."}
+    ],
+    "keyword.peace": [
+      {"text": "Em giơ hai ngón tay chào {goi} một cái nè."}
+    ],
+    "keyword.doubt": [
+      {"text": "Chỗ này hơi lạ, em xin nhìn lại cho rõ nhé."}
+    ],
+    "keyword.wakuwaku": [
+      {"text": "Em hồi hộp chờ điều tiếp theo như chờ mở quà vậy."}
+    ],
+    "keyword.smilepain": [
+      {"text": "Em cười hơi méo một chút, rồi sẽ từ từ gỡ nha."}
+    ],
+    "keyword.ojisan": [
+      {"text": "Em lật quyển sổ cũ, thấy một nét chữ thật ngộ nghĩnh."}
+    ],
+    "keyword.deploy": [
+      {"text": "Tới lúc đưa bản mới lên rồi, em kiểm tra cùng {goi} nhé."}
+    ],
+    "keyword.meeting": [
+      {"text": "Trước buổi họp, em xếp giấy tờ ngay ngắn trên bàn nha."}
+    ],
+    "keyword.review": [
+      {"text": "Em xem lại từng phần với {goi}, chỗ nào lạ thì ghi ra nhé."}
+    ],
+    "work.kind.review": [
+      {"text": "Em mở bản thay đổi ra xem kỹ cùng {goi} nha."}
+    ],
+    "work.kind.deploy": [
+      {"text": "Em theo dõi bước triển khai, mong mọi thứ chạy êm."}
+    ],
+    "work.kind.debug": [
+      {"text": "Em lần theo dấu lỗi nhỏ, từng bước một nhé {goi}."}
+    ],
+    "weather.sunny": [
+      {"text": "Trời nắng rồi, em trải khăn tưởng tượng bên cửa sổ nhé."}
+    ],
+    "weather.cloudy": [
+      {"text": "Mây phủ nhẹ quá, em để sẵn chiếc ô bên bàn nha."}
+    ],
+    "weather.rain": [
+      {"text": "Mưa rơi lộp bộp, em nghiêng ô nghe thêm một chút."}
+    ],
+    "weather.snow": [
+      {"text": "Tuyết rơi rồi, em kéo khăn lên cho ấm cổ."}
+    ],
+    "weather.thunder": [
+      {"text": "Có tiếng sấm kìa, em khép cửa sổ lại nhé."}
+    ],
+    "weather.fog": [
+      {"text": "Sương mờ quá, em ngắm cảnh từ chỗ ngồi này thôi."}
+    ],
+    "weather.hot": [
+      {"text": "Trời nóng ghê, em rót nước mát cho {goi} nha."}
+    ],
+    "weather.cold": [
+      {"text": "Trời lạnh rồi, em mang thêm chiếc khăn mềm ra đây."}
+    ],
+    "weather.wind": [
+      {"text": "Gió thổi qua cửa, em giữ mấy tờ giấy khỏi bay nhé."}
     ]
   }
 }
