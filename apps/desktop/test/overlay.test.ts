@@ -37,7 +37,7 @@ it('retires the previous pose and shows the error badge when decoding fails', as
     querySelectorAll: () => layers,
     querySelector: (id: string) => id === '#badge' ? badge : id === '#overlay-status' ? status : {},
     addEventListener() {},
-    documentElement: { classList: { toggle() {} } },
+    documentElement: { classList: { toggle() {} }, dataset: {}, style: { setProperty() {} } },
   });
   const previous: UiSnapshot = {
     schema_version: '1.0', state: 'completed', seq: 1, active_sessions: 0, pending_approvals: 0,
@@ -91,12 +91,13 @@ async function setupSwitch(reducedMotion: boolean, holdDecode = false) {
     }
   }
   const layers = [new ImageStub(), new ImageStub()];
+  const root = { classList: { toggle() {} }, dataset: {} as Record<string, string>, style: { setProperty: vi.fn() } };
   vi.stubGlobal('Image', ImageStub);
   vi.stubGlobal('document', {
     querySelectorAll: () => layers,
     querySelector: (id: string) => id === '#badge' ? { hidden: true, dataset: {}, setAttribute() {} } : {},
     addEventListener() {},
-    documentElement: { classList: { toggle() {} } },
+    documentElement: root,
   });
   const snapshot: UiSnapshot = {
     schema_version: '1.0', state: 'idle', seq: 1, active_sessions: 0, pending_approvals: 0,
@@ -114,7 +115,7 @@ async function setupSwitch(reducedMotion: boolean, holdDecode = false) {
   });
   await import('../src/overlay');
   await vi.waitFor(() => expect(layers.some((layer) => !layer.hidden && layer.src === view.states.idle.asset_url)).toBe(true));
-  return { layers, switchToNew: (sameIdle = false) => switchPack?.({ payload: { ...view, states: { ...view.states, idle: { ...view.states.idle, asset_url: sameIdle ? view.states.idle.asset_url : newAsset } } } }), release, releaseDisplay, isDisplayDecoding: () => decodingDisplay, newAsset, isDecoding: () => decodingNew, offDomDecodes: () => [...offDomDecodes] };
+  return { root, layers, switchToNew: (sameIdle = false) => switchPack?.({ payload: { ...view, states: { ...view.states, idle: { ...view.states.idle, asset_url: sameIdle ? view.states.idle.asset_url : newAsset } } } }), release, releaseDisplay, isDisplayDecoding: () => decodingDisplay, newAsset, isDecoding: () => decodingNew, offDomDecodes: () => [...offDomDecodes] };
 }
 
 it("keeps the old pose visible until the new pack's pose decodes", async () => {
@@ -153,7 +154,7 @@ it('settles the looping idle pose', async () => {
   try {
     const { layers } = await setupSwitch(false);
     const idle = layers.find((layer) => !layer.hidden && layer.src === view.states.idle.asset_url);
-    expect(idle?.className).toBe(`anim-${view.states.idle.animation} anim-settle`);
+    await vi.waitFor(() => expect(idle?.className).toBe(`anim-${view.states.idle.animation} anim-settle`));
   } finally { vi.unstubAllGlobals(); }
 });
 
@@ -176,7 +177,7 @@ async function setupInteractive(failDrag = true) {
     querySelectorAll: () => layers,
     querySelector: (id: string) => id === '#badge' ? { hidden: true, dataset: {}, setAttribute() {} } : {},
     addEventListener(name: string, handler: (event: Record<string, unknown>) => void) { handlers[name] = handler; },
-    documentElement: { classList: { toggle() {} } },
+    documentElement: { classList: { toggle() {} }, dataset: {}, style: { setProperty() {} } },
   });
   const snapshot: UiSnapshot = {
     schema_version: '1.0', state: 'idle', seq: 1, active_sessions: 0, pending_approvals: 0,
@@ -279,7 +280,7 @@ it('pointer_move_without_button_ends_drag', async () => {
   } finally { vi.unstubAllGlobals(); }
 });
 
-async function setupMode(source: UiSnapshot['source'], state: UiSnapshot['state'], scale: number) {
+async function setupMode(source: UiSnapshot['source'], state: UiSnapshot['state'], scale: number, distinctWaiting = false) {
   vi.resetModules();
   class ImageStub {
     src = ''; hidden = true; className = '';
@@ -294,7 +295,7 @@ async function setupMode(source: UiSnapshot['source'], state: UiSnapshot['state'
     querySelectorAll: () => layers,
     querySelector: (id: string) => id === '#mode' ? mode : id === '#glow' ? glow : id === '#badge' ? { hidden: true, dataset: {}, setAttribute() {} } : {},
     addEventListener() {},
-    documentElement: { classList: { toggle() {} } },
+    documentElement: { classList: { toggle() {} }, dataset: {}, style: { setProperty() {} } },
   });
   const snapshot: UiSnapshot = { schema_version: '1.0', state, seq: 1, active_sessions: 0, pending_approvals: 0, connection: 'listening', source, transient_until_ms: null };
   let update!: (event: { payload: UiSnapshot }) => void;
@@ -307,12 +308,12 @@ async function setupMode(source: UiSnapshot['source'], state: UiSnapshot['state'
   vi.mocked(invoke).mockImplementation(async (cmd) => {
     if (cmd === 'get_prefs') return { reduced_motion: false, scale, docked: null, keyboard_mode: false };
     if (cmd === 'get_snapshot') return snapshot;
-    return view;
+    return distinctWaiting ? { ...view, states: { ...view.states, waiting: { ...view.states.waiting, asset_url: 'waiting.png' } } } : view;
   });
   await import('../src/overlay');
   await vi.waitFor(() => expect(layers.some((layer) => !layer.hidden)).toBe(true));
   let seq = 1;
-  return { mode, glow, update: (next: Partial<UiSnapshot>) => update({ payload: { ...snapshot, ...next, seq: ++seq } }), prefs: (nextScale: number) => prefs({ payload: { reduced_motion: false, scale: nextScale, docked: null, keyboard_mode: false } }) };
+  return { layers, mode, glow, update: (next: Partial<UiSnapshot>) => update({ payload: { ...snapshot, ...next, seq: ++seq } }), prefs: (nextScale: number) => prefs({ payload: { reduced_motion: false, scale: nextScale, docked: null, keyboard_mode: false } }) };
 }
 
 it('label_preview_beats_busy', async () => {
@@ -364,5 +365,40 @@ it('glow_only_for_live_busy_states', async () => {
       update({ state, source: 'live' });
       expect(glow.hidden, state).toBe(true);
     }
+  } finally { vi.unstubAllGlobals(); }
+});
+
+
+it('dock_pose_sets_data_dock_and_inset', async () => {
+  try {
+    const { root, switchToNew } = await setupSwitch(true);
+    const { PoseDirector } = await import('@u2ac/character-engine');
+    const original = PoseDirector.prototype.pick;
+    vi.spyOn(PoseDirector.prototype, 'pick').mockImplementation(function (...args) {
+      const pose = original.apply(this, args);
+      return pose && { ...pose, reason: 'dock', dock: 'left', inset: 0.25 };
+    });
+    switchToNew(true);
+    expect(root.dataset.dock).toBe('left');
+    expect(root.style.setProperty).toHaveBeenCalledWith('--inset', '0.25');
+  } finally { vi.unstubAllGlobals(); }
+});
+
+it('non_dock_pose_clears_data_dock', async () => {
+  try {
+    const { root, switchToNew } = await setupSwitch(true);
+    root.dataset.dock = 'right';
+    switchToNew(true);
+    expect(root.dataset.dock).toBeUndefined();
+  } finally { vi.unstubAllGlobals(); }
+});
+
+
+it('attention_pose_lands_without_waiting_for_squash', async () => {
+  try {
+    const { layers, update } = await setupMode('live', 'idle', 1, true);
+    update({ state: 'waiting' });
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(layers.filter((layer) => !layer.hidden).map((layer) => layer.src)).toEqual(['waiting.png']);
   } finally { vi.unstubAllGlobals(); }
 });
