@@ -20,6 +20,7 @@ use tauri_plugin_dialog::{DialogExt, FilePath};
 use u2ac_character_pack::{recover, PackEntry, PackView, ValidPack, BUNDLED_ID};
 use u2ac_companion_core::{NoticeList, Source, UiSnapshot};
 use u2ac_desktop::{
+    body::{resized_position, Rect},
     ingress::{self, ControlMsg, EventInbox},
     notice::{self, NOTICE_WINDOW},
     packs::{self, PackSnapshots, ASSET_ERROR},
@@ -48,6 +49,7 @@ struct Shell {
     status: MenuItem<tauri::Wry>,
     settings: Mutex<Settings>,
     motion: CheckMenuItem<tauri::Wry>,
+    sizes: Vec<CheckMenuItem<tauri::Wry>>,
     clicks: AtomicU64,
 }
 
@@ -299,6 +301,76 @@ fn play_demo(window: WebviewWindow, shell: tauri::State<'_, Shell>) -> Result<()
     require_window(&window, "preview")?;
     shell.demo();
     Ok(())
+}
+
+const SIZES: [(f64, &str, &str); 4] = [
+    (0.5, "scale:0.5", "Mini"),
+    (0.75, "scale:0.75", "Nhỏ"),
+    (1.0, "scale:1", "Vừa"),
+    (1.5, "scale:1.5", "Lớn"),
+];
+
+fn size_index(scale: f64) -> usize {
+    SIZES
+        .iter()
+        .enumerate()
+        .min_by(|(_, a), (_, b)| (a.0 - scale).abs().total_cmp(&(b.0 - scale).abs()))
+        .map(|(index, _)| index)
+        .unwrap_or(2)
+}
+
+fn apply_scale(app: &AppHandle, scale: f64) {
+    let shell = app.state::<Shell>();
+    let scale = scale.clamp(0.5, 2.0);
+    let result = (|| -> tauri::Result<()> {
+        let window = app
+            .get_webview_window("main")
+            .ok_or_else(|| tauri::Error::WindowNotFound)?;
+        let old_pos = window.outer_position()?;
+        let old_size = window.outer_size()?;
+        let monitor = window
+            .current_monitor()?
+            .ok_or_else(|| tauri::Error::WindowNotFound)?;
+        let area = monitor.work_area();
+        let logical = LogicalSize::new(320.0 * scale, 320.0 * scale);
+        let physical = logical.to_physical::<u32>(monitor.scale_factor());
+        let docked = shell.settings.lock().unwrap().prefs.docked;
+        let (x, y) = resized_position(
+            Rect {
+                x: old_pos.x,
+                y: old_pos.y,
+                w: old_size.width,
+                h: old_size.height,
+            },
+            physical.width,
+            physical.height,
+            Rect {
+                x: area.position.x,
+                y: area.position.y,
+                w: area.size.width,
+                h: area.size.height,
+            },
+            docked,
+        );
+        window.set_size(logical)?;
+        window.set_position(PhysicalPosition::new(x, y))?;
+        let updated = {
+            let mut settings = shell.settings.lock().unwrap();
+            settings.prefs.scale = scale;
+            settings.changed();
+            settings.prefs.clone()
+        };
+        let _ = app.emit(PREFS_EVENT, updated);
+        sync_notices(app);
+        Ok(())
+    })();
+    if result.is_err() {
+        eprintln!("Không đổi được kích cỡ cửa sổ");
+    }
+    let selected = size_index(shell.settings.lock().unwrap().prefs.scale);
+    for (index, item) in shell.sizes.iter().enumerate() {
+        let _ = item.set_checked(index == selected);
+    }
 }
 
 fn change_motion(app: &AppHandle, on: bool) {
@@ -826,6 +898,24 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
         prefs.reduced_motion,
         None::<&str>,
     )?;
+    let size_menu = Submenu::new(app, "Kích cỡ", true)?;
+    let sizes = SIZES
+        .iter()
+        .enumerate()
+        .map(|(index, (_, id, label))| {
+            CheckMenuItem::with_id(
+                app,
+                *id,
+                *label,
+                true,
+                index == size_index(prefs.scale),
+                None::<&str>,
+            )
+        })
+        .collect::<tauri::Result<Vec<_>>>()?;
+    for item in &sizes {
+        size_menu.append(item)?;
+    }
     let status = MenuItem::with_id(app, "status", "Đang mở cổng sự kiện", false, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Thoát", true, None::<&str>)?;
     let character_tray = CharacterTray {
@@ -851,6 +941,7 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
             &visibility,
             &preview,
             &motion,
+            &size_menu,
             &character_tray.menu,
             &status,
             &quit,
@@ -865,6 +956,7 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
         status,
         settings: Mutex::new(settings),
         motion,
+        sizes,
         clicks: AtomicU64::new(0),
     });
     let icon = app
@@ -897,6 +989,11 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
                     .prefs
                     .reduced_motion;
                 change_motion(app, next);
+            }
+            id if SIZES.iter().any(|(_, row, _)| *row == id) => {
+                if let Some((scale, _, _)) = SIZES.iter().find(|(_, row, _)| *row == id) {
+                    apply_scale(app, *scale);
+                }
             }
             "quit" => {
                 app.state::<Shell>()
