@@ -425,6 +425,23 @@
           }
         }
       }
+    },
+    "dialogue": {
+      "type": "object",
+      "required": [
+        "file",
+        "lang"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "file": {
+          "type": "string",
+          "pattern": "^(?!/)(?!.*\\.\\.)(?!.*[:\\\\]).+\\.json$"
+        },
+        "lang": {
+          "type": "string"
+        }
+      }
     }
   },
   "$comment": "The canvas must be square; validate equality in the loader."

@@ -1,0 +1,46 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import Ajv2020 from 'ajv/dist/2020';
+import { describe, expect, it } from 'vitest';
+
+const root = resolve(import.meta.dirname, '../../..');
+const json = (path: string) => JSON.parse(readFileSync(resolve(root, path), 'utf8'));
+const manifest = structuredClone(json('schemas/examples/rose-chibi.manifest.v1.json'));
+const view = structuredClone(json('fixtures/golden/pack-view.test-pack.json'));
+delete manifest.dialogue;
+delete view.dialogue;
+const manifestOk = new Ajv2020().compile(json('schemas/character-pack.v1.schema.json'));
+const viewOk = new Ajv2020().compile(json('schemas/pack-view.v1.schema.json'));
+const parsed = {
+  schema_version: '1.0',
+  address: { default: 'anh', choices: ['anh', 'chị'] },
+  lines: { 'click.head': [{ text: 'Em đây!', when: { night: false } }] },
+};
+
+describe('dialogue schemas', () => {
+  it('legacy_omits_dialogue', () => {
+    expect(manifestOk(manifest)).toBe(true);
+    expect(viewOk(view)).toBe(true);
+  });
+
+  it('validates a safe manifest reference', () => {
+    expect(manifestOk({ ...manifest, dialogue: { file: 'dialogue.vi.json', lang: 'vi' } })).toBe(true);
+    expect(manifestOk({ ...manifest, dialogue: { file: '../a.json', lang: 'vi' } })).toBe(false);
+  });
+
+  it('accepts parsed dialogue and unknown line keys', () => {
+    expect(viewOk({ ...view, dialogue: parsed })).toBe(true);
+    expect(viewOk({ ...view, dialogue: { ...parsed, lines: { 'future.key': [{ text: 'Em đây!' }] } } })).toBe(true);
+  });
+
+  it('parsed_shape_is_strict', () => {
+    for (const dialogue of [
+      { file: 'dialogue.vi.json', lang: 'vi' },
+      { ...parsed, lines: { 'click.head': [{ text: '😀'.repeat(141) }] } },
+      { ...parsed, lines: { 'click.head': [{ text: 'Em đây!', when: {} }] } },
+      { ...parsed, lines: { 'click.head': [{ text: 'Em đây!', when: { night: true, other: true } }] } },
+      { ...parsed, lines: { 'click.head': [{ text: 'Em đây!', when: { night: 'yes' } }] } },
+      { ...parsed, schema_version: '2.0' },
+    ]) expect(viewOk({ ...view, dialogue })).toBe(false);
+  });
+});
