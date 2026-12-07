@@ -11,6 +11,7 @@ use uuid::Uuid;
 
 const SAVE_INTERVAL_MS: u64 = 10_000;
 const SAVE_FILE: &str = "growth.json";
+const MIGRATION_MARKER: &str = "growth.legacy-checked";
 static WRITE_WARNING_SHOWN: AtomicBool = AtomicBool::new(false);
 
 pub struct GrowthStore {
@@ -45,31 +46,36 @@ impl GrowthStore {
     ) -> Self {
         let start = dir.ok_or_else(unavailable).and_then(|dir| {
             let mut disk = Disk::open(dir)?;
-            let bytes = disk.read()?;
-            let (data, recovered, write_warning) = match bytes.as_deref().map(parse) {
+            let mut saved = disk.read()?.as_deref().map(parse);
+            let interrupted_recovery = saved.is_none() && disk.has_quarantine()?;
+            if let Some(path) = legacy {
+                let migrated =
+                    disk.migrate_legacy(path, saved.is_none() && !interrupted_recovery)?;
+                saved = saved.or(migrated.map(Ok));
+            }
+            let missing = saved.is_none();
+            let (data, recovered, write_warning) = match saved {
                 Some(Ok(data)) => (data, false, false),
-                Some(Err(_)) => {
+                invalid_or_missing => {
                     let mut data = GrowthData::new(now, rng);
-                    data.record_recovery(now.unix_ms);
-                    disk.pending_quarantine = Some(now.unix_ms);
-                    let failed = disk.finish_quarantine().is_err();
-                    (data, true, failed)
-                }
-                None => {
-                    // Snapshot a valid legacy file without changing the root or legacy file.
-                    // The new save is authoritative once written; the old copy remains a fallback
-                    // until then, including if the app quits before its first flush.
-                    let data = legacy
-                        .and_then(|path| read_save(path, false).ok().flatten())
-                        .and_then(|bytes| parse(&bytes).ok())
-                        .unwrap_or_else(|| GrowthData::new(now, rng));
-                    (data, false, false)
+                    let corrupt = invalid_or_missing.is_some();
+                    let recovered = corrupt || interrupted_recovery;
+                    if recovered {
+                        data.record_recovery(now.unix_ms);
+                    }
+                    let failed = if corrupt {
+                        disk.pending_quarantine = Some(now.unix_ms);
+                        disk.finish_quarantine().is_err()
+                    } else {
+                        false
+                    };
+                    (data, recovered, failed)
                 }
             };
             Ok(Self {
                 data,
                 disk: Some(disk),
-                dirty: bytes.is_none() || recovered,
+                dirty: missing || recovered,
                 last_attempt_ms: 0,
                 recovery_warning: recovered,
                 write_warning,
@@ -203,6 +209,40 @@ impl Disk {
 
     fn read(&self) -> io::Result<Option<Vec<u8>>> {
         read_save(&self.path.join(SAVE_FILE), true)
+    }
+
+    fn migrate_legacy(&self, legacy: &Path, may_copy: bool) -> io::Result<Option<GrowthData>> {
+        let marker = self.path.join(MIGRATION_MARKER);
+        let mut migrated = None;
+        if !existing_file(&marker)? {
+            // Make the private directory durable even if its original creation was interrupted.
+            File::open(self.path.join(".."))?.sync_all()?;
+            if may_copy {
+                if let Some(bytes) = read_save(legacy, false)? {
+                    let data = parse(&bytes).map_err(invalid_data)?;
+                    atomic_rename(&self.path.join(SAVE_FILE), &bytes, || Ok(()))?;
+                    migrated = Some(data);
+                }
+            }
+            // Never seal migration before the private copy is durable, even if this
+            // process is resuming after a prior rename.
+            sync_after_rename(&self.dir)?;
+            atomic_rename(&marker, b"", || Ok(()))?;
+        }
+        // Seal even an existing marker before quarantine, in case a prior sync was interrupted.
+        sync_after_rename(&self.dir)?;
+        Ok(migrated)
+    }
+
+    fn has_quarantine(&self) -> io::Result<bool> {
+        for entry in fs::read_dir(&self.path)? {
+            let name = entry?.file_name();
+            let name = name.as_encoded_bytes();
+            if name.starts_with(b"growth.corrupt-") && name.ends_with(b".json") {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     fn archive_path(&self, kind: &str, unix_ms: u64) -> io::Result<PathBuf> {
@@ -355,6 +395,120 @@ fn unavailable() -> io::Error {
 mod tests {
     use super::*;
     use crate::test_dir::TestDir;
+
+    fn now() -> GrowthTime {
+        GrowthTime {
+            unix_ms: 1_786_521_600_000,
+            day: chrono::NaiveDate::from_ymd_opt(2026, 8, 12).unwrap(),
+            hour: 8,
+        }
+    }
+
+    fn legacy_save(root: &Path) {
+        let mut legacy = GrowthStore::open(Some(root), now(), &mut || 0.5);
+        legacy.data_mut().nickname = "Mây".into();
+        legacy.flush(0, true).unwrap();
+    }
+
+    #[test]
+    fn app_data_unreadable_legacy_stays_ram_only_until_restart() {
+        use std::os::unix::fs::symlink;
+
+        let dir = TestDir::new();
+        let root = dir.path();
+        legacy_save(root);
+        let legacy = root.join(SAVE_FILE);
+        let original = root.join("original.json");
+        fs::rename(&legacy, &original).unwrap();
+        // The store refuses symlinks even when the test runs with elevated permissions.
+        symlink(&original, &legacy).unwrap();
+
+        let mut current = GrowthStore::open_app_data(Some(root), now(), &mut || 0.5);
+        assert!(current.write_warning);
+        assert!(current.flush(0, true).is_err());
+        assert!(!root.join("growth").join(SAVE_FILE).exists());
+        drop(current);
+
+        fs::rename(&original, &legacy).unwrap();
+        let reopened = GrowthStore::open_app_data(Some(root), now(), &mut || 0.5);
+        assert_eq!(reopened.data().nickname, "Mây");
+    }
+
+    #[test]
+    fn app_data_migration_is_durable_at_open_without_a_flush() {
+        let dir = TestDir::new();
+        let root = dir.path();
+        legacy_save(root);
+        let current = GrowthStore::open_app_data(Some(root), now(), &mut || 0.5);
+        assert_eq!(current.data().nickname, "Mây");
+        drop(current);
+
+        assert_eq!(
+            parse(&fs::read(root.join("growth").join(SAVE_FILE)).unwrap())
+                .unwrap()
+                .nickname,
+            "Mây"
+        );
+    }
+
+    #[test]
+    fn app_data_missing_private_save_does_not_repeat_completed_migration() {
+        let dir = TestDir::new();
+        let root = dir.path();
+        legacy_save(root);
+        let mut current = GrowthStore::open_app_data(Some(root), now(), &mut || 0.5);
+        current.flush(0, true).unwrap();
+        drop(current);
+        fs::remove_file(root.join("growth").join(SAVE_FILE)).unwrap();
+
+        let reopened = GrowthStore::open_app_data(Some(root), now(), &mut || 0.5);
+        assert_eq!(reopened.data().nickname, "");
+    }
+
+    #[test]
+    fn app_data_restart_after_quarantine_recovers_without_replaying_legacy() {
+        let dir = TestDir::new();
+        let root = dir.path();
+        legacy_save(root);
+        let mut current = GrowthStore::open_app_data(Some(root), now(), &mut || 0.5);
+        current
+            .replace(GrowthData::new(now(), &mut || 0.5), now(), 0, false)
+            .unwrap();
+        drop(current);
+
+        let private_save = root.join("growth").join(SAVE_FILE);
+        fs::write(&private_save, b"corrupt after reset").unwrap();
+        let recovering = GrowthStore::open_app_data(Some(root), now(), &mut || 0.5);
+        assert!(recovering.recovery_warning());
+        assert!(!private_save.exists());
+        drop(recovering); // Simulate interruption after quarantine, before the first flush.
+
+        let reopened = GrowthStore::open_app_data(Some(root), now(), &mut || 0.5);
+        assert_eq!(reopened.data().nickname, "");
+        assert!(reopened.recovery_warning());
+        assert_eq!(
+            reopened.data().journal.last().unwrap().kind,
+            u2ac_companion_core::growth::JournalKind::Recovery
+        );
+    }
+
+    #[test]
+    fn app_data_quarantine_from_before_the_marker_also_blocks_legacy_replay() {
+        let dir = TestDir::new();
+        let root = dir.path();
+        legacy_save(root);
+        let private = root.join("growth");
+        fs::create_dir(&private).unwrap();
+        fs::write(
+            private.join(format!("growth.corrupt-{}.json", now().unix_ms)),
+            b"quarantined by an earlier build",
+        )
+        .unwrap();
+
+        let reopened = GrowthStore::open_app_data(Some(root), now(), &mut || 0.5);
+        assert_eq!(reopened.data().nickname, "");
+        assert!(reopened.recovery_warning());
+    }
 
     #[test]
     fn pre_rename_failure_keeps_previous_file_and_removes_temp() {
