@@ -36,7 +36,7 @@ npm run tauri -w @u2ac/desktop -- build --bundles deb
 cargo build --locked -p u2ac-character-pack --bin u2ac-pack
 ```
 
-Full gate and locked checks passed: 434 Rust tests passed, 3 ignored by default; 265 Vitest tests passed, focused notice selection 2 passed. Format, Clippy (`-D warnings`), type check and production frontend build passed. The ignored tests require disposable Xvfb or real Claude Code/Codex integration; the default run does not exercise them. Host-local logs: `/tmp/u2ac-live-g3/gate.log` (full gate), `/tmp/u2ac-live-g3/locked.log` (locked checks and pack CLI build), and `/tmp/u2ac-live-g3/r1-gate.log` and `/tmp/u2ac-live-g3/r2-gate.log` (review-round gates).
+Full gate and locked checks passed: 434 Rust tests passed, 3 ignored by default; 265 Vitest tests passed, focused notice selection 2 passed. Format, Clippy (`-D warnings`), type check and production frontend build passed. The ignored tests require disposable Xvfb or real Claude Code/Codex integration; the default run does not exercise them. Host-local logs: `/tmp/u2ac-live-g3/gate.log` (full gate), `/tmp/u2ac-live-g3/locked.log` (locked checks and pack CLI build). Review-round gates: `/tmp/u2ac-live-g3/r1-gate.log`, `/tmp/u2ac-live-g3/r2-gate.log`, and `/tmp/u2ac-live-g3/r3-gate.log`.
 
 Linux release package (`u2ac` `0.2.0` `amd64`, 5,266,732 bytes) built without sudo or system installation. A copy was retained in `/tmp/u2ac-live-g3/g3-release/`:
 
@@ -47,7 +47,7 @@ SHA-256 d7ef299b82943bbe147d823d52880c5dd2b5fbf4976e8780182c428898c8dd09
 
 ## Private X11 setup and owner handoff
 
-The live smoke used a copy of the built G3 release binary, not an installed `.deb`. The owner's installation, save and configuration were left alone. Evidence is outside Git in `/tmp/u2ac-live-g3/evidence`. Art was read from the local out-of-Git `/home/workspace/universal-agent-companion/character-pack` source; neither art, saves nor screenshots are committed.
+The live smoke used a copy of the built G3 release binary, not an installed `.deb`. The owner's installation, save and configuration were left alone. Host-local logs, scripts and visual evidence under `/tmp/u2ac-live-g3/` may expire. The PSS method, checkpoint results, and sanitized byte samples below are the durable record; they do not require those files to audit the published figures. Art was read from the local out-of-Git `/home/workspace/universal-agent-companion/character-pack` source; neither art, saves nor screenshots are committed.
 
 ```sh
 umask 077
@@ -106,7 +106,7 @@ These readings are from one shared host and the built binaries, not owner accept
 <details>
 <summary>Sanitized PSS samples for independent audit (bytes)</summary>
 
-Only elapsed offsets and whole-tree totals are retained here. The three 30 s point samples are the values in the table above. For each state, use the arithmetic mean of its 36 samples (3 for the 30 s points); subtract the unrounded means to reproduce the deltas.
+Only elapsed offsets and whole-tree totals are retained here: 108 periodic samples in the CSV plus 3 post-close points in the table. The three 30 s point samples are the values in the table above. For each state, use the arithmetic mean of its 36 samples (3 for the 30 s points); subtract the unrounded means to reproduce the deltas.
 
 ```csv
 second,baseline_1,baseline_2,baseline_3,closed_1,closed_2,closed_3,open_1,open_2,open_3
