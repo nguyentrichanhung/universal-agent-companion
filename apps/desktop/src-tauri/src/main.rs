@@ -1662,6 +1662,7 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
         }
         let ingress_status = statuses.try_iter().last();
         let status_changed = ingress_status.is_some();
+        let notebook_open = handle.get_webview_window(notebook::LABEL).is_some();
         let (snapshot, presentation_changed, notices, update, warning_changed, hook_stamp) = {
             let state = handle.state::<Mutex<GrowthService>>();
             let mut growth = state.lock().unwrap();
@@ -1707,7 +1708,7 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
                 snapshot,
                 changed,
                 notices,
-                growth.take_update(),
+                growth.take_update(notebook_open),
                 warning_before != growth.save_warning,
                 hook_stamp,
             )

@@ -841,7 +841,7 @@ fn queued_hook_snapshots_survive_unrelated_revocations_and_stay_schema_valid() {
         runtime.tick_with_accepted(0, on_event).unwrap()
     };
     let queued = queue(&mut runtime, &mut |event, _| growth.on_accepted(event, now));
-    let mut update = growth.take_update().unwrap();
+    let mut update = growth.take_update(true).unwrap();
     let stamp = runtime.hook_stamp();
     let deliver = |runtime: &Runtime, stamp: HookStamp, snapshot: &UiSnapshot| {
         let mut snapshot = snapshot.clone();
