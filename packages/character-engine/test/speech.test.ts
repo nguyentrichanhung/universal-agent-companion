@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import golden from '../../../fixtures/golden/pack-view.test-pack.json';
-import { SpeechDirector, speechBlocked } from '../src';
+import { PoseDirector, SpeechDirector, speechBlocked } from '../src';
 import type { DialogueLine, PackView, SpeechEvent, SpeechPrefs, UiSnapshot } from '../src';
 
 const base = golden as unknown as PackView;
@@ -259,6 +259,29 @@ describe('SpeechDirector', () => {
     expect(pick(19201, { event: { type: 'dock.enter' } })?.key).toBe('dock.enter');
     const sparse = harness(pool('click.head'));
     expect(sparse.pick(0, { event: { ...click, reaction: { kind: 'burst', effect: null } } })?.key).toBe('click.head');
+  });
+
+  it.each([
+    ['idle', 'zone', 'click.head'], ['working', 'busy', 'click.busy'],
+  ] as const)('uses burst speech from %s despite having only ordinary reaction poses', (state, kind, ordinaryKey) => {
+    const lines = pool(ordinaryKey, 'click.burst');
+    const pack = view(lines);
+    pack.poses = { pat: { asset_url: 'pat.png', animation: 'none' } };
+    pack.interactions = {
+      ...pack.interactions, burst: [], busy_click: ['pat'],
+      zones: [{ id: 'head', x0: 0, y0: 0, x1: 1, y1: 1, poses: ['pat'] }],
+    };
+    const poses = new PoseDirector(() => 0);
+    poses.setView(pack);
+    const snapshot = { ...baseSnapshot(), state };
+    poses.setSnapshot(snapshot, 0);
+    const { director, pick } = harness(lines);
+    director.setView(pack);
+    for (const [now, key] of [[0, ordinaryKey], [500, ordinaryKey], [1199, 'click.burst']] as const) {
+      const reaction = poses.click(0.5, 0.5, now);
+      expect(reaction?.kind).toBe(kind);
+      expect(pick(now, { snapshot, event: { ...click, reaction } })?.key).toBe(key);
+    }
   });
 
   it('interaction_calendar_and_work_keys: observes only real work edges and the active category', () => {

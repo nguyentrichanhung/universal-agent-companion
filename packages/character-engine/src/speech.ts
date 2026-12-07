@@ -205,7 +205,7 @@ export class SpeechDirector {
   private observeClick(now: number, reaction: Reaction | undefined): boolean {
     this.clicks = this.clicks.filter((at) => now - at < 1200);
     this.clicks.push(now);
-    const burst = reaction?.kind === 'burst' || (!reaction && this.clicks.length === 3);
+    const burst = reaction?.kind === 'burst' || this.clicks.length === 3;
     if (burst) this.clicks = [];
     else this.clicks = this.clicks.slice(-2);
     return burst;
