@@ -1,6 +1,7 @@
 mod bubble;
 #[path = "growth/commands.rs"]
 mod growth_commands;
+mod keyboard;
 mod notebook;
 
 use serde::Serialize;
@@ -65,6 +66,7 @@ struct Shell {
     settings: Mutex<Settings>,
     motion: CheckMenuItem<tauri::Wry>,
     sizes: Vec<CheckMenuItem<tauri::Wry>>,
+    keyboard: keyboard::KeyboardTray,
     clicks: AtomicU64,
     avatar_visible: AtomicBool,
     bubble: bubble::Bubble,
@@ -302,9 +304,16 @@ fn set_avatar_visibility(
     if visible {
         window.show()?;
     } else {
+        let _ = keyboard::release(window);
         let _ = shell.bubble.hard_hide();
         window.hide()?;
     }
+    sync_avatar_visibility(app, visible);
+    Ok(())
+}
+
+fn sync_avatar_visibility(app: &AppHandle, visible: bool) {
+    let shell = app.state::<Shell>();
     let visibility_changed = {
         let state = app.state::<Mutex<GrowthService>>();
         let mut growth = state.lock().unwrap();
@@ -321,7 +330,6 @@ fn set_avatar_visibility(
         let _ = app.emit_to("main", AVATAR_VISIBLE_EVENT, visible);
     }
     sync_notices(app);
-    Ok(())
 }
 
 #[tauri::command]
@@ -1303,6 +1311,8 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
         prefs.reduced_motion,
         None::<&str>,
     )?;
+    let keyboard_on = prefs.keyboard_mode;
+    let keyboard = keyboard::KeyboardTray::new(app.handle(), keyboard_on)?;
     let size_menu = Submenu::new(app, "Kích cỡ", true)?;
     let sizes = SIZES
         .iter()
@@ -1348,6 +1358,8 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
             &preview,
             &notebook,
             &motion,
+            &keyboard.mode,
+            &keyboard.focus,
             &size_menu,
             &character_tray.menu,
             &speech_tray.menu,
@@ -1365,6 +1377,7 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
         settings: Mutex::new(settings),
         motion,
         sizes,
+        keyboard,
         clicks: AtomicU64::new(0),
         avatar_visible: AtomicBool::new(false),
         bubble: bubble::Bubble::default(),
@@ -1372,6 +1385,9 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
     });
     update_speech(&main);
     refresh_status(app.handle());
+    app.state::<Shell>()
+        .keyboard
+        .apply(app.handle(), keyboard_on);
     let icon = app
         .default_window_icon()
         .ok_or_else(|| io::Error::other("Không có biểu tượng khay"))?;
@@ -1381,6 +1397,8 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
         .show_menu_on_left_click(true)
         .on_menu_event(|app, event| match event.id().as_ref() {
             "click" => set_click_through(app, None),
+            keyboard::MODE_ITEM => keyboard::toggle(app),
+            keyboard::FOCUS_ITEM => keyboard::focus_avatar(app),
             "visibility" => {
                 if let Some(window) = app.get_webview_window("main") {
                     let visible = app.state::<Shell>().avatar_visible.load(Ordering::Relaxed);
@@ -1420,9 +1438,6 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
         })
         .build(app)?;
 
-    // `focus: false` only prevents initial focus; the X11 overlay needs no keyboard focus.
-    #[cfg(target_os = "linux")]
-    main.set_focusable(false)?;
     // Map only after GTK has applied the frameless window configuration.
     set_avatar_visibility(app.handle(), &main, true)?;
     let (status_tx, statuses) = mpsc::channel();
@@ -1601,6 +1616,7 @@ fn main() -> tauri::Result<()> {
     }
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
             get_snapshot,
             get_notices,
@@ -1612,6 +1628,8 @@ fn main() -> tauri::Result<()> {
             start_drag,
             drag_button_held,
             dock_on_drop,
+            keyboard::nudge_window,
+            keyboard::release_focus,
             report_click,
             show_pose_menu,
             bubble::show_bubble,
@@ -1658,6 +1676,7 @@ fn main() -> tauri::Result<()> {
             }
             if policy == ClosePolicy::HideAvatar {
                 match event {
+                    WindowEvent::Focused(focused) => keyboard::on_focus(window, *focused),
                     WindowEvent::Moved(position) => {
                         if let Some(shell) = window.try_state::<Shell>() {
                             let mut settings = shell.settings.lock().unwrap();

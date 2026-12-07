@@ -2,16 +2,9 @@ import { invoke } from '@tauri-apps/api/core';
 import type { PresentationState } from '@u2ac/character-engine';
 import type { PackOutput } from './ipc';
 import { watchPack, watchPrefs } from './ipc';
+import { stateLabels } from './label';
 import './style.css';
 
-const labels: Record<PresentationState, string> = {
-  idle: 'Rảnh', greet: 'Chào', processing: 'Đang xử lý', planning: 'Đang lập kế hoạch',
-  working: 'Đang làm việc', coding: 'Đang viết mã', reading: 'Đang đọc',
-  searching: 'Đang tìm kiếm', terminal: 'Đang chạy lệnh', testing: 'Đang kiểm thử',
-  waiting: 'Đang chờ phê duyệt', completed: 'Hoàn tất', error: 'Có lỗi',
-  interrupted: 'Bị gián đoạn', sleeping: 'Đang ngủ', multi_agent: 'Nhiều phiên đang chạy',
-  unknown: 'Chưa rõ', disconnected: 'Mất kết nối',
-};
 const grid = document.querySelector<HTMLElement>('#poses')!;
 const title = document.querySelector<HTMLElement>('#pack')!;
 const warnings = document.querySelector<HTMLUListElement>('#warnings')!;
@@ -68,7 +61,7 @@ function renderPack(pack: PackOutput) {
     warnings.append(item);
   }
   warnings.hidden = !pack.warnings.length;
-  for (const [state, name] of Object.entries(labels)) {
+  for (const [state, name] of Object.entries(stateLabels)) {
     const pose = 'states' in pack ? pack.states[state as PresentationState] : undefined;
     const cell = document.createElement('button');
     cell.type = 'button';
@@ -81,7 +74,7 @@ function renderPack(pack: PackOutput) {
     cell.append(name);
     if (pose && pose.from_state !== state) {
       const hint = document.createElement('small');
-      hint.textContent = `dùng pose của ${labels[pose.from_state]}`;
+      hint.textContent = `dùng pose của ${stateLabels[pose.from_state]}`;
       cell.append(hint);
     }
     cell.addEventListener('click', () => command('preview_pose', { state, ms: 5000 }));

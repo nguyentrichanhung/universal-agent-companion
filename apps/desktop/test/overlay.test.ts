@@ -512,8 +512,16 @@ async function setupSpeech(options: {
   vi.stubGlobal('Image', ImageStub);
   vi.stubGlobal('innerWidth', 320);
   vi.stubGlobal('innerHeight', 320);
+  let bodyFocused = false;
   const doc = {
     hidden: false,
+    hasFocus: () => false,
+    body: {
+      focus() { bodyFocused = true; },
+      blur() { bodyFocused = false; },
+      matches: (selector: string) => selector === ':focus' && bodyFocused,
+      removeAttribute() {},
+    },
     querySelectorAll: () => layers,
     querySelector: () => ({ hidden: true, dataset: {}, setAttribute() {}, replaceChildren() {} }),
     addEventListener(name: string, handler: (event: Record<string, unknown>) => void) { handlers[name] = handler; },
@@ -622,6 +630,7 @@ it('live_overlay_interaction_routes', async () => {
     if (cmd === 'dock_on_drop') return dock.promise;
   } });
   overlay.tap(); await advance(100);
+  overlay.emit('u2ac://keyboard-focus');
   overlay.keyPat(); await advance(100);
   overlay.keyPat(); await advance();
   overlay.emit('u2ac://pose-menu', 'feed'); await advance();
