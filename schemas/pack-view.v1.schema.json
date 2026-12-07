@@ -174,6 +174,82 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "keyword_poses": {
+          "type": "object",
+          "propertyNames": {
+            "enum": [
+              "thanks",
+              "tired",
+              "hungry",
+              "goodnight",
+              "cheer",
+              "help",
+              "praise",
+              "hug",
+              "cute",
+              "morning",
+              "worker",
+              "slack",
+              "ddl",
+              "cake",
+              "crazy",
+              "flag",
+              "bugtalk",
+              "kyun",
+              "omg",
+              "doge",
+              "sike",
+              "worship",
+              "peace",
+              "doubt",
+              "wakuwaku",
+              "smilepain",
+              "ojisan",
+              "deploy",
+              "meeting",
+              "review"
+            ]
+          },
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "tool_kind_poses": {
+          "type": "object",
+          "propertyNames": {
+            "enum": [
+              "review",
+              "deploy",
+              "debug"
+            ]
+          },
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "weather_poses": {
+          "type": "object",
+          "propertyNames": {
+            "enum": [
+              "sunny",
+              "cloudy",
+              "rain",
+              "snow",
+              "thunder",
+              "fog",
+              "hot",
+              "cold",
+              "wind"
+            ]
+          },
+          "additionalProperties": {
+            "type": "array",
+            "maxItems": 64,
+            "items": {
+              "type": "string"
+            }
+          }
+        },
         "zones": {
           "type": "array",
           "maxItems": 16,
@@ -674,6 +750,9 @@
               "type": "integer",
               "minimum": 0,
               "maximum": 100
+            },
+            "topic": {
+              "enum": ["code", "bug", "deploy", "data", "write", "research", "general"]
             }
           }
         }

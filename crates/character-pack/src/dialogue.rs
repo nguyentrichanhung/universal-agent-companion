@@ -1,7 +1,7 @@
-use crate::manifest::PackManifest;
-use serde::{Deserialize, Serialize};
+use crate::manifest::{present_option, PackManifest, WEATHER_KINDS};
+use serde::{de::value::StrDeserializer, Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-use u2ac_event_protocol::event::label_char_ok;
+use u2ac_event_protocol::event::{label_char_ok, Keyword, ToolKind, Topic};
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -42,6 +42,12 @@ pub struct DialogueWhen {
     pub bond_min: Option<u16>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub satiety_below: Option<u8>,
+    #[serde(
+        default,
+        deserialize_with = "present_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub topic: Option<Topic>,
 }
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -167,6 +173,15 @@ fn known_key(key: &str, m: &PackManifest) -> bool {
         "work.tool.other",
     ];
     KEYS.contains(&key)
+        || key.strip_prefix("keyword.").is_some_and(|id| {
+            Keyword::deserialize(StrDeserializer::<serde::de::value::Error>::new(id)).is_ok()
+        })
+        || key.strip_prefix("work.kind.").is_some_and(|id| {
+            ToolKind::deserialize(StrDeserializer::<serde::de::value::Error>::new(id)).is_ok()
+        })
+        || key
+            .strip_prefix("weather.")
+            .is_some_and(|kind| WEATHER_KINDS.contains(&kind))
         || key
             .strip_prefix("click.")
             .is_some_and(|id| m.interactions.zones.iter().any(|z| z.id == id))
@@ -216,7 +231,8 @@ pub(crate) fn validate(dialogue: &Dialogue, m: &PackManifest) -> Result<Vec<Stri
                     (when.night.is_none()
                         && when.mood.is_none()
                         && when.bond_min.is_none()
-                        && when.satiety_below.is_none())
+                        && when.satiety_below.is_none()
+                        && when.topic.is_none())
                         || when
                             .bond_min
                             .is_some_and(|level| !(1..=21).contains(&level))
