@@ -1,7 +1,8 @@
-// Public pack, dock, and reaction contracts.
+// Public pack, dock, reaction, and growth contracts.
 export * from './types';
 export * from './resolve';
 export * from './gate';
 export * from './cache';
 export * from './director';
 export * from './speech';
+export * from './effects';

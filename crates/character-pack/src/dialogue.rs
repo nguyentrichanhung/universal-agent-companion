@@ -34,7 +34,21 @@ pub struct DialogueLine {
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct DialogueWhen {
-    pub night: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub night: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mood: Option<MoodTier>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bond_min: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub satiety_below: Option<u8>,
+}
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MoodTier {
+    Low,
+    Mid,
+    High,
 }
 
 pub(crate) fn reference_ok(reference: &DialogueRef) -> bool {
@@ -119,6 +133,16 @@ fn known_key(key: &str, m: &PackManifest) -> bool {
         "greet.comeback",
         "idle.chat",
         "idle.night",
+        "growth.levelup",
+        "growth.achievement",
+        "growth.signin",
+        "growth.quest",
+        "growth.hungry",
+        "growth.egg",
+        "game.win",
+        "game.draw",
+        "game.lose",
+        "game.start",
         "click.busy",
         "click.burst",
         "drag.start",
@@ -188,6 +212,16 @@ pub(crate) fn validate(dialogue: &Dialogue, m: &PackManifest) -> Result<Vec<Stri
         for line in lines {
             if !dialogue_text_ok(&line.text)
                 || !placeholders_ok(&line.text)
+                || line.when.as_ref().is_some_and(|when| {
+                    (when.night.is_none()
+                        && when.mood.is_none()
+                        && when.bond_min.is_none()
+                        && when.satiety_below.is_none())
+                        || when
+                            .bond_min
+                            .is_some_and(|level| !(1..=21).contains(&level))
+                        || when.satiety_below.is_some_and(|satiety| satiety > 100)
+                })
                 || line.pose.as_ref().is_some_and(|p| !m.poses.contains_key(p))
                 || !choices
                     .iter()

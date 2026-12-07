@@ -274,6 +274,13 @@
                   "sparkle",
                   null
                 ]
+              },
+              "growth": {
+                "enum": [
+                  "feed",
+                  "poke",
+                  "praise"
+                ]
               }
             }
           }
@@ -421,6 +428,90 @@
               }
             }
           }
+        },
+        "bond": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "3": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "idle": {
+                  "type": "array",
+                  "maxItems": 64,
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              },
+              "required": [
+                "idle"
+              ]
+            },
+            "5": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "title": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 24,
+                  "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f\\u202a-\\u202e\\u2066-\\u2069]+$"
+                }
+              },
+              "required": [
+                "title"
+              ]
+            },
+            "7": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "egg": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "egg"
+              ]
+            }
+          }
+        },
+        "growth_poses": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "levelup": {
+              "type": "string"
+            },
+            "achievement": {
+              "type": "string"
+            },
+            "hungry": {
+              "type": "string"
+            },
+            "game_win": {
+              "type": "string"
+            },
+            "game_lose": {
+              "type": "string"
+            }
+          }
+        },
+        "games": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "memory_faces": {
+              "type": "array",
+              "maxItems": 16,
+              "uniqueItems": true,
+              "items": {
+                "type": "string"
+              }
+            }
+          }
         }
       },
       "required": [
@@ -434,6 +525,12 @@
         "calendar",
         "variants"
       ]
+    },
+    "display_name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 24,
+      "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f\\u202a-\\u202e\\u2066-\\u2069]+$"
     },
     "dialogue": {
       "$ref": "#/$defs/dialogue"
@@ -559,13 +656,24 @@
         },
         "when": {
           "type": "object",
-          "required": [
-            "night"
-          ],
+          "minProperties": 1,
           "additionalProperties": false,
           "properties": {
             "night": {
               "type": "boolean"
+            },
+            "mood": {
+              "enum": ["low", "mid", "high"]
+            },
+            "bond_min": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 21
+            },
+            "satiety_below": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 100
             }
           }
         }

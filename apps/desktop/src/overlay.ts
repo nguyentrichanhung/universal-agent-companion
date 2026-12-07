@@ -1,18 +1,24 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import { LruCache, PoseDirector, SnapshotGate } from '@u2ac/character-engine';
-import type { PackView, UiSnapshot } from '@u2ac/character-engine';
-import { watchPack, watchPrefs } from './ipc';
-import { modeLabel, showBusyGlow } from './label';
+import { LruCache, MAX_PARTICLES, particleBurst, inSpeechQuietHours, PoseDirector, SnapshotGate, SpeechDirector, speechBlocked, tiltFor, zoneAt } from '@u2ac/character-engine';
+import type { GrowthSpeechKey, PackView, Reaction, Shape, SpeechEvent, SpeechOffer, SpeechPrefs, UiSnapshot } from '@u2ac/character-engine';
+import { watchPack, watchPrefs, watchValue } from './ipc';
+import type { DockSide } from './ipc';
+import { growthEvent, watchGrowth } from './growth-ipc';
+import type { GrowthCue, GrowthKind, GrowthSummary } from './growth-ipc';
+import { modeLabel, showBusyGlow, stateLabels } from './label';
+import { keyAction } from './keys';
 import { createSwapper } from './swap';
 import '@u2ac/character-engine/animations.css';
 import './style.css';
 
 const layers = [...document.querySelectorAll('img')];
 const badge = document.querySelector<HTMLElement>('#badge')!;
+const fx = document.querySelector<HTMLElement>('#fx')!;
 const mode = document.querySelector<HTMLElement>('#mode')!;
 const glow = document.querySelector<HTMLElement>('#glow')!;
 const status = document.querySelector<HTMLElement>('#overlay-status')!;
+const live = document.querySelector<HTMLElement>('#live')!;
 const badgeText = {
   waiting: ['?', 'Đang chờ phê duyệt'],
   error: ['!', 'Có lỗi'],
@@ -25,15 +31,28 @@ let generation = 0;
 let currentAnimation = '';
 let popTimer: ReturnType<typeof setTimeout> | undefined;
 let snapshot: UiSnapshot | undefined;
+let liveState: UiSnapshot['state'] | undefined;
+let keyboardMode = false;
 let pack: PackView | undefined;
-let reducedMotion = false;
+const systemMotion = globalThis.matchMedia?.('(prefers-reduced-motion: reduce)');
+let prefersReducedMotion = false;
+let reducedMotion = systemMotion?.matches ?? false;
 let scale = 1;
+let avatarVisible = false;
+let clickThrough = false;
 const director = new PoseDirector();
-const swapper = createSwapper({ squashMs: 90, popMs: 180, safetyMs: 1600, reduced: () => reducedMotion || !!globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches });
-const DRAG_MAX_MS = 10_000;
+const speech = createSpeechWiring();
+const swapper = createSwapper({ squashMs: 90, popMs: 180, safetyMs: 1600, reduced: () => reducedMotion });
+const HOP_FALLBACK_MS = 750;
 let dragTimer: ReturnType<typeof setTimeout> | undefined;
 let dragging = false;
-// A native window drag swallows pointerup; treat a pause in window moves as the drop.
+let dragId = 0;
+interface NativeDrag { start: Promise<unknown>; id: number; revision: number; growthRevision?: number; drop?: 'ready-to-hop' | 'hopping' | 'ready-to-dock' }
+let nativeDrag: NativeDrag | undefined;
+let lastMove: { x: number; time: number } | undefined;
+let tilt = 0;
+let tiltIdle: ReturnType<typeof setTimeout> | undefined;
+// The window manager can swallow pointerup. Check the native button after a quiet interval.
 const DRAG_QUIET_MS = 600;
 
 function preload(asset: string): Promise<HTMLImageElement> {
@@ -55,7 +74,7 @@ function render() {
   clearTimeout(popTimer);
   const current = layers[active];
   if (current.className === 'anim-squash' || current.className === 'anim-pop') current.className = currentAnimation;
-  if (document.hidden || !snapshot) return;
+  if (!visibleWindow() || !snapshot) return;
   const pose = pack ? director.pick(new Date(), reducedMotion) : undefined;
   const modeText = modeLabel(snapshot.source, snapshot.state, scale);
   glow.hidden = !showBusyGlow(snapshot.source, snapshot.state);
@@ -78,6 +97,7 @@ function render() {
     showBadge(pose.badge);
     visible.className = animation;
     currentAnimation = animation;
+    syncBodyEffect(visible);
     return;
   }
   const next = layers[1 - active];
@@ -96,12 +116,14 @@ function render() {
       showBadge(pose.badge);
       status.hidden = true;
       active = 1 - active;
+      syncBodyEffect(next);
     };
-    if (pose.badge) { swapper.cancel(); land(); return; }
+    if (pose.badge || pose.reason === 'drag' || pose.reason === 'reaction' || nativeDrag) { swapper.cancel(); land(); return; }
     swapper.request(land, () => { visible.className = 'anim-squash'; }, () => {
       if (generation !== request) return;
       next.className = 'anim-pop';
-      popTimer = setTimeout(() => { next.className = animation; }, 180);
+      syncBodyEffect(next);
+      popTimer = setTimeout(() => { next.className = animation; syncBodyEffect(next); }, 180);
     });
   }).catch(() => {
     if (generation !== request) return;
@@ -130,84 +152,668 @@ function showStatus(message: string) {
 
 function update(next: UiSnapshot) {
   if (!gate.accept(next)) return;
+  const previous = snapshot;
+  if (next.source === 'live' && liveState !== next.state) {
+    liveState = next.state;
+    live.textContent = stateLabels[next.state];
+  }
   snapshot = next;
   director.setSnapshot(next, Date.now());
-  render();
+  if (previous?.source === 'live' && next.source !== 'live') discardGrowth();
+  speech.update();
+  if (previous?.state !== next.state || previous.source !== next.source
+    || (previous.active_sessions >= 2) !== (next.active_sessions >= 2)) render();
 }
 
 async function init() {
   await listen<UiSnapshot>('u2ac://snapshot', ({ payload }) => update(payload));
-  await watchPrefs((prefs) => { reducedMotion = prefs.reduced_motion; scale = prefs.scale; render(); });
+  await listen('u2ac://keyboard-focus', focusAvatar);
+  await watchPrefs((prefs) => {
+    const on = prefs.keyboard_mode === true;
+    if (keyboardMode !== on) {
+      keyboardMode = on;
+      if (on) {
+        document.body.tabIndex = 0;
+        if (document.hasFocus()) focusAvatar();
+      } else {
+        document.body.blur();
+        document.body.removeAttribute('tabindex');
+      }
+    }
+    prefersReducedMotion = prefs.reduced_motion;
+    scale = prefs.scale;
+    clickThrough = prefs.click_through;
+    director.setDock(prefs.docked);
+    speech.setPrefs({ mode: prefs.speech_mode, address: prefs.speech_address });
+    updateMotion();
+  });
   await watchPack((result) => {
+    discardGrowth();
     cache = new LruCache<Promise<HTMLImageElement> | undefined>(2);
     pack = 'states' in result ? result : undefined;
     director.setView(pack);
+    speech.setView();
     if (!pack) showStatus('Không có ảnh nhân vật');
     render();
   });
-  await listen('tauri://move', () => { if (dragging) setDragging(true, DRAG_QUIET_MS); });
-  await listen<string>('u2ac://pose-menu', ({ payload }) => { director.menu(payload, Date.now()); render(); });
+  await watchValue<boolean>('u2ac://avatar-visible', 'get_avatar_visible', (visible) => {
+    if (avatarVisible === visible) return;
+    avatarVisible = visible;
+    syncVisibility();
+  });
+  await listen<{ x: number }>('tauri://move', ({ payload }) => onWindowMove(payload.x));
+  await listen<string>('u2ac://pose-menu', ({ payload }) => {
+    const [x, y] = menuOrigin;
+    menuOrigin = [0.5, 0.5];
+    showReaction(director.menu(payload, Date.now()), x, y);
+    const action = pack?.interactions.menu.find(({ id }) => id === payload)?.growth;
+    if (action && acceptsGrowthInput()) reportGrowth(`menu.${action}`);
+    speech.update({ type: 'menu', id: payload });
+    render();
+  });
   update(await invoke<UiSnapshot>('get_snapshot'));
-  tick(!document.hidden);
-  render();
+  void watchGrowth(updateGrowth).catch(() => {});
 }
 
-// Idle activities and reaction timeouts advance on this tick; render() no-ops when the pose is unchanged.
+// The existing visible pose tick also advances speech and polls for user presence.
 let ticker: ReturnType<typeof setInterval> | undefined;
-function tick(on: boolean) {
+function visibleWindow() { return avatarVisible && !document.hidden; }
+function syncVisibility() {
+  const visible = visibleWindow();
+  document.documentElement.classList.toggle('hidden-window', !visible);
   clearInterval(ticker);
-  ticker = on ? setInterval(render, 1000) : undefined;
+  ticker = visible ? setInterval(() => { speech.tick(); render(); }, 1000) : undefined;
+  speech.update();
+  if (!visible) clearEffects();
+  render();
 }
 
-// Invalidate pending swaps and stop all CSS animations while the WebView is hidden.
-document.addEventListener('visibilitychange', () => {
-  document.documentElement.classList.toggle('hidden-window', document.hidden);
-  tick(!document.hidden);
-  render();
-});
-document.documentElement.classList.toggle('hidden-window', document.hidden);
+document.addEventListener('visibilitychange', syncVisibility);
+document.documentElement.classList.toggle('hidden-window', !visibleWindow());
+systemMotion?.addEventListener('change', updateMotion);
 // WebKitGTK keeps stale pixels in transparent areas (docs/upstream/webkitgtk-transparent-ghost.md);
 // an opaque backdrop is repainted on every swap, so no ghost can show through it.
 document.documentElement.classList.toggle('opaque-backdrop', /Linux/.test(navigator.userAgent));
-void init().catch(() => showStatus('Không tải được nhân vật'));
 
 // Wait for motion before dragging so a stationary press still emits a click.
 let press: [number, number] | undefined;
 let dragged = false;
+let menuOrigin: [number, number] = [0.5, 0.5];
 document.addEventListener('pointerdown', (event) => {
-  if (event.button === 0) {
+  if (event.button === 0 && event.isTrusted !== false) {
+    // A fresh press proves the previous drag released, but blocks its drop while held.
     press = [event.clientX, event.clientY];
+    setDragging(false);
     dragged = false;
   }
 });
 document.addEventListener('pointermove', (event) => {
-  if (dragging && !(event.buttons & 1)) setDragging(false);
-  if (press && (event.buttons & 1) && Math.hypot(event.clientX - press[0], event.clientY - press[1]) >= 4) {
+  if (event.isTrusted === false) return;
+  if (!(event.buttons & 1)) {
+    releasePress();
+    setDragging(false);
+    return;
+  }
+  if (press && Math.hypot(event.clientX - press[0], event.clientY - press[1]) >= 4) {
     press = undefined;
     dragged = true;
+    clearNativeDrag();
+    const drag: NativeDrag = {
+      start: invoke('start_drag'), id: ++dragId, revision: speech.revision(),
+      growthRevision: acceptsGrowthInput() ? growthRevision : undefined,
+    };
+    nativeDrag = drag;
     setDragging(true);
-    void invoke('start_drag').catch(() => setDragging(false));
+    void drag.start.then(() => {
+      reportDragGrowth(drag, 'drag');
+      if (nativeDrag === drag && drag.revision === speech.revision()) speech.update({ type: 'drag.start' });
+    }, () => {
+      if (nativeDrag !== drag) return;
+      clearNativeDrag();
+      setDragging(false);
+    });
   }
 });
-document.addEventListener('pointerup', () => { press = undefined; setDragging(false); });
-document.addEventListener('pointercancel', () => { press = undefined; setDragging(false); });
+document.addEventListener('pointerup', (event) => {
+  if (event.button !== 0 || event.isTrusted === false) return;
+  releasePress();
+  setDragging(false);
+});
+document.addEventListener('pointercancel', cancelPress);
 document.addEventListener('click', (event) => {
-  if (dragged) return;
-  void invoke('report_click').catch(() => {});
-  // The square canvas fills the square window (object-fit: contain), so window coords are canvas coords.
-  director.click(event.clientX / innerWidth, event.clientY / innerHeight, Date.now());
-  render();
+  if (dragged || event.button > 0 || event.isTrusted === false) return;
+  // The square canvas fills the square window (object-fit: contain).
+  pat(event.clientX / innerWidth, event.clientY / innerHeight);
 });
-document.addEventListener('contextmenu', (event) => {
-  event.preventDefault();
-  void invoke('show_pose_menu').catch(() => {});
-});
-globalThis.addEventListener?.('blur', () => setDragging(false));
 
-function setDragging(on: boolean, endAfterMs = DRAG_MAX_MS) {
-  clearTimeout(dragTimer);
-  dragging = on;
-  if (on) dragTimer = setTimeout(() => setDragging(false), endAfterMs);
-  director.setDragging(on);
+function focusAvatar() {
+  if (keyboardMode) document.body.focus({ preventScroll: true });
+}
+
+globalThis.addEventListener?.('focus', focusAvatar);
+document.addEventListener('keydown', (event) => {
+  if (event.isTrusted === false || !keyboardMode || !document.body.matches(':focus')) return;
+  const action = keyAction(event);
+  if (!action) return;
+  if (action.type === 'pat' && (clickThrough || !visibleWindow() || event.repeat)) {
+    event.preventDefault();
+    return;
+  }
+  event.preventDefault();
+  switch (action.type) {
+    case 'pat': pat(0.5, 0.5); break;
+    case 'nudge':
+      // A keyboard move is not a native drag/drop.
+      clearNativeDrag();
+      setDragging(false);
+      void invoke('nudge_window', { dx: action.dx, dy: action.dy }).catch(() => {});
+      break;
+    case 'menu':
+      menuOrigin = [0.5, 0.5];
+      void invoke('show_pose_menu').catch(() => {});
+      break;
+    case 'release':
+      document.body.blur();
+      void invoke('release_focus').catch(() => {});
+      break;
+  }
+});
+
+function pat(x: number, y: number) {
+  void invoke('report_click').catch(() => {});
+  const reaction = director.click(x, y, Date.now());
+  showReaction(reaction, x, y);
+  const zone = pack && zoneAt(pack.interactions.zones, x, y);
+  const burst = director.takeBurst();
+  const event = { type: 'click', zone: zone?.id, reaction } as const;
+  if (acceptsGrowthInput()) {
+    reportGrowth(`click.${zone?.id ?? 'head'}`);
+    if (burst) {
+      reportBurst();
+    } else {
+      const nativeBurst = pack?.interactions.burst.length || ((summary?.level ?? 1) >= 7 && pack?.interactions.bond?.['7']?.egg);
+      speech.update(nativeBurst ? { ...event, burst: false } : event);
+    }
+  } else speech.update(event);
   render();
 }
+document.addEventListener('contextmenu', (event) => {
+  event.preventDefault();
+  if (Number.isFinite(event.clientX) && Number.isFinite(event.clientY)) {
+    menuOrigin = [event.clientX / innerWidth, event.clientY / innerHeight];
+  }
+  void invoke('show_pose_menu').catch(() => {});
+});
+globalThis.addEventListener?.('blur', cancelPress);
+
+function releasePress() {
+  press = undefined;
+  advanceDrop();
+}
+
+function cancelPress() {
+  if (!press) return; // An active native drag still tracks its own release.
+  // Losing the stream doesn't prove release; discard the blocked drop instead of snapping.
+  press = undefined;
+  clearNativeDrag();
+}
+
+function clearNativeDrag() {
+  clearTimeout(dragTimer);
+  if (nativeDrag?.drop === 'hopping' && bodyEffect?.name === 'hop-soft') clearBodyEffect();
+  nativeDrag = undefined;
+}
+
+function setDragging(on: boolean) {
+  if (dragging === on) return;
+  clearTimeout(dragTimer);
+  dragTimer = undefined;
+  dragging = on;
+  director.setDragging(on);
+  if (on) {
+    checkReleaseAfterQuiet();
+  } else {
+    lastMove = undefined;
+    clearTimeout(tiltIdle);
+    setTilt(0);
+    if (nativeDrag) queueDrop(nativeDrag);
+  }
+  render();
+}
+
+function checkReleaseAfterQuiet() {
+  const drag = nativeDrag;
+  if (!drag) return;
+  clearTimeout(dragTimer);
+  const timer = setTimeout(() => {
+    const current = () => dragging && nativeDrag === drag && dragTimer === timer;
+    void drag.start.then(async () => {
+      if (!current()) return;
+      const held = await invoke<boolean>('drag_button_held').catch(() => false);
+      if (!current()) return;
+      if (held) checkReleaseAfterQuiet();
+      else setDragging(false);
+    }).catch(() => {});
+  }, DRAG_QUIET_MS);
+  dragTimer = timer;
+}
+
+function queueDrop(drag: NativeDrag) {
+  void drag.start.then(() => {
+    if (nativeDrag !== drag) return;
+    if (drag.revision === speech.revision()) speech.update({ type: 'drag.drop' });
+    drag.drop = 'ready-to-hop';
+    advanceDrop();
+  }).catch(() => {});
+}
+
+function advanceDrop() {
+  const drag = nativeDrag;
+  if (!drag || press) return; // The current press might still become a new native drag.
+  if (drag.drop === 'ready-to-hop' && !reducedMotion && visibleWindow() && !layers[active].hidden) {
+    playBodyEffect('hop-soft');
+    drag.drop = 'hopping';
+    dragTimer = setTimeout(() => finishHop(drag), HOP_FALLBACK_MS);
+    return;
+  }
+  if (drag.drop === 'ready-to-hop' || drag.drop === 'ready-to-dock') {
+    clearNativeDrag(); // Consume before invoking: a snap can itself emit move events.
+    void invoke<DockSide | null>('dock_on_drop').then((side) => {
+      if (side) reportDragGrowth(drag, 'dock');
+      if (side && drag.id === dragId && drag.revision === speech.revision()) speech.update({ type: 'dock.enter' });
+    }).catch(() => {});
+  }
+}
+
+function finishHop(drag = nativeDrag) {
+  if (!drag || nativeDrag !== drag || drag.drop !== 'hopping') return;
+  clearTimeout(dragTimer);
+  if (bodyEffect?.name === 'hop-soft') clearBodyEffect();
+  drag.drop = 'ready-to-dock';
+  advanceDrop();
+}
+
+function onWindowMove(x: number) {
+  if (!dragging) return;
+  checkReleaseAfterQuiet();
+  if (reducedMotion || !visibleWindow()) return;
+  const time = performance.now();
+  if (lastMove && time > lastMove.time) setTilt(tiltFor((x - lastMove.x) * 1000 / (time - lastMove.time)));
+  lastMove = { x, time };
+  clearTimeout(tiltIdle);
+  tiltIdle = setTimeout(() => { lastMove = undefined; setTilt(0); }, 120);
+}
+
+function setTilt(degrees: number) {
+  if (tilt === degrees) return;
+  tilt = degrees;
+  for (const layer of layers) layer.style.setProperty('--tilt', `${tilt}deg`);
+}
+
+const svgNs = 'http://www.w3.org/2000/svg';
+const particleArt: Record<Shape, [color: string, path: string]> = {
+  heart: ['#e6798f', 'M12 21 3 12C-3 5 6-2 12 5c6-7 15 0 9 7Z'],
+  star: ['#e8b64c', 'm12 1 3.4 7 7.6 1.1-5.5 5.4 1.3 7.6-6.8-3.6-6.8 3.6 1.3-7.6L1 9.1l7.6-1.1Z'],
+  note: ['#c78aa0', 'M10 4 21 1v7l-8 2v8c0 5-10 6-10 1 0-3 4-5 7-4Z'],
+  sparkle: ['#e8b64c', 'M12 0q1 11 12 12-11 1-12 12Q11 13 0 12 11 11 12 0Z'],
+  anger: ['#d9534f', 'M3 4h7l-2 5-5 2V8l3-1H3Zm18 0v3h-3l3 1v3l-5-2-2-5Zm-18 9 5 2 2 5H3v-3h3l-3-1Zm18 0v3l-3 1h3v3h-7l2-5Z'],
+};
+
+function showReaction(reaction: Reaction | undefined, x: number, y: number) {
+  if (!reaction || reducedMotion || !visibleWindow()) return;
+  if (reaction.kind === 'burst') playBodyEffect('spin-soft');
+  for (const particle of particleBurst(reaction, Math.random)) {
+    const node = document.createElementNS(svgNs, 'svg');
+    node.setAttribute('viewBox', '0 0 24 24');
+    const path = document.createElementNS(svgNs, 'path');
+    const [color, data] = particleArt[particle.shape];
+    path.setAttribute('fill', color);
+    path.setAttribute('d', data);
+    node.append(path);
+    node.classList.add(reaction.kind === 'burst' ? 'particle-burst' : 'particle-rise');
+    node.style.setProperty('--x', `${x * 100}%`);
+    node.style.setProperty('--y', `${y * 100}%`);
+    node.style.setProperty('--dx', `${particle.dx * 100}vw`);
+    node.style.setProperty('--dy', `${particle.dy * 100}vh`);
+    node.style.setProperty('--particle-size', `${particle.scale * 7}vw`);
+    node.style.setProperty('--particle-delay', `${particle.delayMs}ms`);
+    node.addEventListener('animationend', () => node.remove(), { once: true });
+    if (fx.childElementCount >= MAX_PARTICLES) fx.firstElementChild?.remove();
+    fx.append(node);
+  }
+}
+
+type BodyAnimation = 'spin-soft' | 'hop-soft';
+let bodyEffect: { name: BodyAnimation; time: number; layer?: HTMLImageElement } | undefined;
+
+function clearBodyEffect() {
+  bodyEffect?.layer?.classList.remove('body-effect', `anim-${bodyEffect.name}`);
+  bodyEffect = undefined;
+}
+
+function playBodyEffect(name: BodyAnimation) {
+  if (reducedMotion || !visibleWindow()) return;
+  const layer = layers[active];
+  const restart = layer.classList.contains(`anim-${name}`);
+  clearBodyEffect();
+  if (restart) {
+    layer.classList.remove(`anim-${name}`);
+    void layer.offsetWidth;
+  }
+  bodyEffect = { name, time: performance.now() };
+  syncBodyEffect(layer);
+}
+
+function syncBodyEffect(layer: HTMLImageElement) {
+  if (!bodyEffect || layer.hidden) return;
+  if (bodyEffect.layer !== layer) {
+    bodyEffect.layer?.classList.remove('body-effect', `anim-${bodyEffect.name}`);
+    bodyEffect.layer = layer;
+    // Continue the same one-shot when a new pose replaces the visible layer.
+    layer.style.setProperty('--body-effect-delay', `${bodyEffect.time - performance.now()}ms`);
+  }
+  layer.classList.add('body-effect', `anim-${bodyEffect.name}`);
+}
+
+document.addEventListener('animationend', (event) => {
+  if (event.target !== bodyEffect?.layer || event.animationName !== bodyEffect?.name) return;
+  clearBodyEffect();
+  if (event.animationName === 'hop-soft') finishHop();
+});
+
+function clearEffects() {
+  fx.replaceChildren();
+  clearBodyEffect();
+  finishHop();
+  clearTimeout(tiltIdle);
+  lastMove = undefined;
+  setTilt(0);
+}
+
+function updateMotion() {
+  reducedMotion = prefersReducedMotion || (systemMotion?.matches ?? false);
+  document.documentElement.classList.toggle('reduced-motion', reducedMotion);
+  if (reducedMotion) clearEffects();
+  render();
+}
+
+export function canPresentGrowth(snap: UiSnapshot | undefined, visible: boolean, through: boolean): boolean {
+  return snap?.source === 'live' && visible && !through && !speechBlocked(snap);
+}
+
+export function queuedGrowthCue(cue: GrowthCue | 'hungry'): {
+  key: GrowthSpeechKey;
+  pose?: 'levelup' | 'achievement' | 'hungry' | 'game_win' | 'game_lose' | 'egg';
+} {
+  switch (cue) {
+    case 'signin': case 'quest': return { key: `growth.${cue}` };
+    case 'levelup': case 'achievement': case 'hungry': case 'egg': return { key: `growth.${cue}`, pose: cue };
+    case 'game_start': return { key: 'game.start' };
+    case 'game_draw': return { key: 'game.draw' };
+    case 'game_win': return { key: 'game.win', pose: cue };
+    case 'game_lose': return { key: 'game.lose', pose: cue };
+  }
+}
+
+type GrowthIntent = ReturnType<typeof queuedGrowthCue> & { posed?: boolean };
+const growthQueue: GrowthIntent[] = [];
+const HUNGRY_INTERVAL = 3_600_000;
+let lastHungry = -Infinity;
+let growthRevision = 0;
+let summary: GrowthSummary | undefined;
+
+function growthIsSafe() {
+  return canPresentGrowth(snapshot, visibleWindow(), clickThrough);
+}
+
+function acceptsGrowthInput() {
+  return snapshot?.source === 'live' && visibleWindow() && !clickThrough;
+}
+
+function reportGrowth(kind: GrowthKind) {
+  void growthEvent(kind).catch(() => {});
+}
+
+function reportDragGrowth(drag: NativeDrag, kind: 'drag' | 'dock') {
+  if (drag.growthRevision === growthRevision && snapshot?.source === 'live') reportGrowth(kind);
+}
+
+function reportBurst() {
+  const revision = growthRevision;
+  const epoch = summary?.epoch;
+  void growthEvent('burst').then((ack) => {
+    if (ack?.egg === false && revision === growthRevision && epoch === summary?.epoch && growthIsSafe()) {
+      speech.requestBurst();
+    }
+  }).catch(() => {});
+}
+
+function discardGrowth() {
+  ++growthRevision;
+  growthQueue.length = 0;
+  director.clearGrowthReaction();
+  speech.discardGrowth();
+}
+
+function updateGrowth(next: GrowthSummary, initial: boolean) {
+  const changedEpoch = summary !== undefined && next.epoch !== summary.epoch;
+  if (changedEpoch) discardGrowth();
+  summary = next;
+  director.setBondLevel(next.level);
+  speech.setGrowth({ mood: next.mood_tier, level: next.level, satiety: next.satiety, nickname: next.nickname });
+  if (!initial && pack && snapshot?.source === 'live') {
+    for (const cue of next.cues) {
+      const intent = queuedGrowthCue(cue);
+      if (!growthQueue.some(({ key }) => key === intent.key)) growthQueue.push(intent);
+    }
+  }
+  if (growthQueue.length) speech.update();
+  if (changedEpoch) render();
+}
+
+function presentGrowthPose(intent: GrowthIntent, linePose?: string) {
+  if (intent.posed || !growthIsSafe()) return;
+  const interactions = pack?.interactions;
+  const pose = intent.pose === 'egg' ? interactions?.bond?.['7']?.egg
+    : intent.pose && interactions?.growth_poses?.[intent.pose];
+  const poseId = pose ?? linePose;
+  if (poseId) {
+    intent.posed = true;
+    director.growthReaction(poseId, Date.now());
+    render();
+  }
+}
+
+function createSpeechWiring() {
+  const selector = new SpeechDirector(Math.random);
+  let prefs: SpeechPrefs = { mode: 'chatty', address: null };
+  let revision = 0;
+  let active = false;
+  let showInFlight = false;
+  let growthDisplay: GrowthSpeechKey | undefined;
+  const readyBursts: SpeechEvent[] = [];
+  let queued: SpeechEvent | undefined;
+  let probing = false;
+  let nextProbeAt = 0;
+  let motionReady = false;
+  let desiredMotion: boolean | undefined;
+  let motionInFlight = false;
+
+  function invalidate() {
+    ++revision;
+    queued = undefined;
+    readyBursts.length = 0;
+    selector.clearGrowthRequest();
+    selector.pause();
+    director.clearSpeechReaction();
+    if (active) void invoke('hide_bubble').catch(() => {});
+    active = false;
+    growthDisplay = undefined;
+  }
+
+  function watchMotion() {
+    if (desiredMotion !== undefined) return;
+    const media = systemMotion;
+    const apply = (on: boolean) => {
+      desiredMotion = on;
+      motionReady = false;
+      syncMotion();
+    };
+    apply(media?.matches ?? false);
+    media?.addEventListener('change', ({ matches }) => apply(matches));
+  }
+
+  function syncMotion() {
+    if (desiredMotion === undefined || motionReady || motionInFlight || !pack?.dialogue) return;
+    const on = desiredMotion;
+    motionInFlight = true;
+    void invoke<void>('set_bubble_system_motion', { on }).then(() => true, () => false).then((synced) => {
+      motionInFlight = false;
+      if (desiredMotion !== on) {
+        syncMotion();
+      } else if (synced) {
+        motionReady = true;
+        update();
+      }
+      // Retry a failed sync on the existing visible tick, not in an IPC loop.
+    });
+  }
+
+  function probe(nowMs: number) {
+    if (probing || nowMs < nextProbeAt) return;
+    probing = true;
+    nextProbeAt = nowMs + 10_000;
+    const requested = revision;
+    void invoke<number | null>('get_user_idle_ms').catch(() => null).then((sample) => {
+      probing = false;
+      if (requested === revision) update(undefined, sample);
+    });
+  }
+
+  async function show(offer: SpeechOffer, growth?: GrowthIntent) {
+    if (!growthIsSafe()) {
+      selector.settle(offer.offerId, null);
+      return;
+    }
+    const requested = revision;
+    showInFlight = true;
+    growthDisplay = growth?.key;
+    const displayed = await invoke<boolean>('show_bubble', { text: offer.text, duration_ms: offer.durationMs }).catch(() => false);
+    showInFlight = false;
+    if (requested === revision && growthIsSafe() && selector.settle(offer.offerId, displayed === true ? performance.now() : null)) {
+      // Only a current, acknowledged display consumes a queued cue. Hunger isn't queued.
+      if (growth && growthQueue[0] === growth) growthQueue.shift();
+      if (growth) presentGrowthPose(growth, offer.pose);
+      else if (offer.pose) {
+        director.reactToSpeech(offer.pose, Date.now());
+        render();
+      }
+    }
+    // An ordinary rejection retries on the next observation, not in an IPC loop.
+    if (queued || readyBursts.length || requested !== revision) update();
+  }
+
+  type SpeechInput = Parameters<SpeechDirector['pick']>[0];
+
+  function advanceGrowth(input: SpeechInput): boolean {
+    while (growthQueue.length) {
+      const intent = growthQueue[0];
+      presentGrowthPose(intent);
+      if (!pack?.dialogue?.lines[intent.key]?.length || (prefs.mode === 'silent' && intent.key !== 'growth.egg')) {
+        growthQueue.shift();
+        continue;
+      }
+      selector.requestGrowth(intent.key, true);
+      const offer = selector.pick({ ...input, event: intent.key === 'growth.egg' ? { type: 'growth.egg' } : undefined });
+      const selected = offer?.key === intent.key;
+      // An ineligible line can be skipped; a paced or in-flight cue stays at the head.
+      const exhausted = !selected && !selector.hasGrowthRequest();
+      if (exhausted) growthQueue.shift();
+      selector.clearGrowthRequest();
+      if (offer) void show(offer, selected ? intent : undefined);
+      if (offer || !exhausted) return true;
+    }
+    return false;
+  }
+
+  function checkHunger(input: SpeechInput): boolean {
+    const { nowMs, snapshot: { state } } = input;
+    if (!summary || summary.satiety >= 30 || prefs.mode === 'silent' || inSpeechQuietHours(input.localTime) ||
+      nowMs - lastHungry < HUNGRY_INTERVAL ||
+      (state !== 'idle' && state !== 'sleeping' && state !== 'greet')) return false;
+    const intent: GrowthIntent = queuedGrowthCue('hungry');
+    if (!pack?.dialogue?.lines[intent.key]?.length) {
+      presentGrowthPose(intent);
+      if (intent.posed) lastHungry = nowMs;
+      return false;
+    }
+    selector.requestGrowth(intent.key);
+    const offer = selector.pick(input);
+    selector.clearGrowthRequest();
+    if (offer?.key === intent.key) {
+      lastHungry = nowMs;
+      presentGrowthPose(intent);
+      void show(offer, intent);
+    } else if (offer) void show(offer);
+    return true;
+  }
+
+  function update(event?: SpeechEvent, idleSampleMs?: number | null, hungryTick = false) {
+    const snap = snapshot;
+    if (!snap || !canPresentGrowth(snap, visibleWindow(), clickThrough)) {
+      director.clearGrowthReaction();
+      if (active) invalidate();
+      return;
+    }
+    if (pack?.dialogue) active = true;
+    const nowMs = performance.now();
+    if (active && idleSampleMs === undefined) probe(nowMs);
+    if (event) queued = event;
+    const blocked = showInFlight || !motionReady;
+    const input: SpeechInput = {
+      snapshot: snap, prefs, nowMs, localTime: new Date(), idleSampleMs,
+      event: blocked ? undefined : readyBursts.shift() ?? queued,
+    };
+    if (!blocked || !pack?.dialogue) {
+      if (input.event === queued || !pack?.dialogue) queued = undefined;
+      if (!input.event && (advanceGrowth(input) || (hungryTick && checkHunger(input)))) return;
+    }
+    if (!pack?.dialogue) return;
+    const offer = selector.pick(input);
+    if (offer && blocked) selector.settle(offer.offerId, null);
+    else if (offer) void show(offer);
+  }
+
+  return {
+    update,
+    tick() {
+      syncMotion();
+      update(undefined, undefined, true);
+    },
+    setGrowth: selector.setGrowth.bind(selector),
+    requestBurst() {
+      if (!pack?.dialogue) return;
+      readyBursts.push({ type: 'click.burst' });
+      update();
+    },
+    discardGrowth() {
+      readyBursts.length = 0;
+      selector.clearGrowthRequest();
+      if (growthDisplay) invalidate();
+    },
+    revision: () => revision,
+    setView() {
+      invalidate();
+      selector.setView(pack);
+      if (pack?.dialogue) watchMotion();
+      update();
+    },
+    setPrefs(next: SpeechPrefs) {
+      if (next.mode !== prefs.mode || next.address !== prefs.address) invalidate();
+      prefs = next;
+      update();
+    },
+  };
+}
+
+void init().catch(() => showStatus('Không tải được nhân vật'));

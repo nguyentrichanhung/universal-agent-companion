@@ -29,6 +29,9 @@ export class PoseDirector {
   private snap?: UiSnapshot;
   private variant: string | null = null;
   private reaction?: { pose: string; until: number };
+  private growthPose?: { pose: string; until: number };
+  private bondLevel = 1;
+  private burst = false;
   private speechReaction?: { pose: string; until: number };
   private clicks: number[] = [];
   private dragging = false;
@@ -44,6 +47,8 @@ export class PoseDirector {
     this.view = view;
     this.clearSpeechReaction();
     this.reaction = undefined;
+    this.growthPose = undefined;
+    this.burst = false;
     this.idleShow = undefined;
     this.sticky = undefined;
     this.clicks = [];
@@ -52,19 +57,25 @@ export class PoseDirector {
 
   setSnapshot(snap: UiSnapshot, now: number): void {
     const previous = this.snap?.state;
+    if (this.snap?.source !== snap.source) this.clicks = [];
     this.snap = snap;
-    if (snap.source !== 'live' || speechBlocked(snap)) this.clearSpeechReaction();
+    if (snap.source !== 'live' || speechBlocked(snap)) {
+      this.clearSpeechReaction();
+      this.growthPose = undefined;
+    }
     if (previous !== snap.state) this.enter(snap.state, now, previous);
   }
 
   click(nx: number, ny: number, now: number): Reaction | undefined {
+    this.burst = false;
     const i = this.view?.interactions;
     if (!i || !this.snap) return;
     this.restartIdle(now);
     this.clicks = [...this.clicks.filter((t) => now - t < BURST_WINDOW_MS), now];
-    if (this.clicks.length >= BURST_CLICKS && i.burst.length) {
+    if (this.clicks.length >= BURST_CLICKS && (i.burst.length || (this.bondLevel >= 7 && i.bond?.['7']?.egg))) {
+      this.burst = true;
       this.clicks = [];
-      return this.react(i.burst, now, 'burst');
+      if (i.burst.length) return this.react(i.burst, now, 'burst');
     }
     if (!restful.has(this.snap.state)) return this.react(i.busy_click, now, 'busy');
     return this.react(zoneAt(i.zones, nx, ny)?.poses ?? [], now, 'zone');
@@ -76,6 +87,30 @@ export class PoseDirector {
     this.restartIdle(now);
     const reaction = this.react(item.poses, now, 'menu');
     return reaction && { ...reaction, effect: item.effect ?? 'sparkle' };
+  }
+
+  takeBurst(): boolean {
+    const burst = this.burst;
+    this.burst = false;
+    return burst;
+  }
+
+  setBondLevel(level: number): void {
+    this.bondLevel = level;
+    if (level < 3 && this.idleShow && this.view?.interactions.bond?.['3']?.idle.includes(this.idleShow.pose) &&
+        !this.view.interactions.idle.some(({ pose }) => pose === this.idleShow?.pose)) {
+      this.idleShow = undefined;
+    }
+  }
+
+  growthReaction(pose: string, now: number): void {
+    if (this.view && Object.hasOwn(this.view.poses, pose) && this.snap?.source === 'live' && !speechBlocked(this.snap)) {
+      this.growthPose = { pose, until: now + REACTION_MS };
+    }
+  }
+
+  clearGrowthReaction(): void {
+    this.growthPose = undefined;
   }
 
   setDock(side: DockSide | null): void {
@@ -113,6 +148,10 @@ export class PoseDirector {
     if (this.dragging && i.drag) return as(i.drag, 'drag') ?? plain;
     if (this.speechReaction && t < this.speechReaction.until) return as(this.speechReaction.pose, 'reaction') ?? plain;
     this.clearSpeechReaction();
+    if (this.growthPose && t >= this.growthPose.until) this.growthPose = undefined;
+    if (!this.dragging && this.growthPose && this.growthPose.until >= (this.reaction?.until ?? -Infinity)) {
+      return as(this.growthPose.pose, 'reaction') ?? plain;
+    }
     if (this.reaction && t < this.reaction.until) return as(this.reaction.pose, 'reaction') ?? plain;
     this.reaction = undefined;
     const dockPose = this.dock && i.dock?.[this.dock];
@@ -144,6 +183,7 @@ export class PoseDirector {
     }
     const month = now.getMonth() + 1;
     const pool = i.idle.filter((e) => !e.months?.length || e.months.includes(month)).map((e) => e.pose);
+    if (this.bondLevel >= 3) pool.push(...(i.bond?.['3']?.idle ?? []));
     if (t >= this.nextIdleAt && pool.length) {
       this.idleShow = { pose: this.choose(pool)!, until: t + IDLE_SHOW_MS };
       return as(this.idleShow.pose, 'idle');

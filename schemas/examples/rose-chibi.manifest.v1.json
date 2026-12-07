@@ -2,7 +2,9 @@
   "schema_version": "1.0",
   "id": "rose-chibi",
   "name": "U2AC Rose Chibi",
+  "display_name": "Rose",
   "version": "0.1.0",
+  "dialogue": { "file": "dialogue.vi.json", "lang": "vi" },
   "canvas": {
     "width": 512,
     "height": 512
@@ -448,9 +450,13 @@
       "meme-heart"
     ],
     "drag": "pick-up",
+    "bond": {"3": {"idle": ["daily-painting", "daily-picnic"]}, "5": {"title": "Người giữ hoa hồng"}, "7": {"egg": "meme-heart"}},
+    "growth_poses": {"levelup": "levelup", "achievement": "achievement", "hungry": "daily-eat", "game_win": "game-win", "game_lose": "game-lose"},
+    "games": {"memory_faces": ["daily-coffee", "daily-eat", "daily-stretch", "daily-pajama", "daily-shower", "daily-cooking", "daily-fishing", "daily-gaming", "daily-painting", "daily-picnic", "cool-shades", "meme-smug", "meme-music", "meme-kyun", "meme-heart", "wink"]},
     "menu": [
       {
         "id": "feed",
+        "growth": "feed",
         "label": "Cho ăn",
         "poses": [
           "eat",
@@ -460,6 +466,7 @@
       },
       {
         "id": "poke",
+        "growth": "poke",
         "label": "Chọc",
         "poses": [
           "angry",
@@ -470,6 +477,7 @@
       },
       {
         "id": "praise",
+        "growth": "praise",
         "label": "Khen",
         "poses": [
           "meme-wakuwaku",

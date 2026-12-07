@@ -65,3 +65,12 @@ describe('dialogue schemas', () => {
     ]) expect(viewOk({ ...view, dialogue })).toBe(false);
   });
 });
+
+it('validates optional growth conditions on parsed lines', () => {
+  const valid = (when: object) => viewOk({ ...view, dialogue: { ...parsed, lines: { 'game.win': [{ text: 'Em đây!', when }] } } });
+  expect(valid({ mood: 'low', bond_min: 7, satiety_below: 30 })).toBe(true);
+  expect(valid({ mood: 'high', bond_min: 21, satiety_below: 100, night: false })).toBe(true);
+  for (const when of [{ mood: 'sad' }, { bond_min: 0 }, { bond_min: 22 }, { bond_min: 7.5 }, { satiety_below: -1 }, { satiety_below: 101 }]) {
+    expect(valid(when)).toBe(false);
+  }
+});
