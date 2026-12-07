@@ -45,6 +45,15 @@ describe('dialogue schemas', () => {
     expect(viewOk({ ...view, dialogue: { ...parsed, address: { default: '😀'.repeat(48), choices: ['😀'.repeat(48)] }, lines: { key: [{ text: '😀'.repeat(140) }] } } })).toBe(true);
   });
 
+  it('rejects blank, control, bidi, and path characters in address and text', () => {
+    for (const value of ['   ', '\u00a0\u3000', 'a\n', 'a\u0085b', 'a\u202eb', 'a\u200eb', 'a\u2069b', 'a/b', 'a\\b']) {
+      expect(viewOk({ ...view, dialogue: { ...parsed, address: { ...parsed.address, default: value } } }), JSON.stringify(value)).toBe(false);
+      expect(viewOk({ ...view, dialogue: { ...parsed, address: { ...parsed.address, choices: [value] } } }), JSON.stringify(value)).toBe(false);
+      expect(viewOk({ ...view, dialogue: { ...parsed, lines: { key: [{ text: value }] } } }), JSON.stringify(value)).toBe(false);
+    }
+    expect(viewOk({ ...view, dialogue: { ...parsed, lines: { key: [{ text: ' Em đây! ' }] } } })).toBe(true);
+  });
+
   it('parsed_shape_is_strict', () => {
     for (const dialogue of [
       { file: 'dialogue.vi.json', lang: 'vi' },
