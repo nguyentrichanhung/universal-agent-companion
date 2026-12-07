@@ -3,12 +3,14 @@ import { listen } from '@tauri-apps/api/event';
 import { LruCache, PoseDirector, SnapshotGate } from '@u2ac/character-engine';
 import type { PackView, UiSnapshot } from '@u2ac/character-engine';
 import { watchPack, watchPrefs } from './ipc';
+import { modeLabel, showBusyGlow } from './label';
 import '@u2ac/character-engine/animations.css';
 import './style.css';
 
 const layers = [...document.querySelectorAll('img')];
 const badge = document.querySelector<HTMLElement>('#badge')!;
 const mode = document.querySelector<HTMLElement>('#mode')!;
+const glow = document.querySelector<HTMLElement>('#glow')!;
 const status = document.querySelector<HTMLElement>('#overlay-status')!;
 const badgeText = {
   waiting: ['?', 'Đang chờ phê duyệt'],
@@ -22,6 +24,7 @@ let generation = 0;
 let snapshot: UiSnapshot | undefined;
 let pack: PackView | undefined;
 let reducedMotion = false;
+let scale = 1;
 const director = new PoseDirector();
 const DRAG_MAX_MS = 10_000;
 let dragTimer: ReturnType<typeof setTimeout> | undefined;
@@ -46,8 +49,8 @@ function render() {
   const request = ++generation;
   if (document.hidden || !snapshot) return;
   const pose = pack ? director.pick(new Date(), reducedMotion) : undefined;
-  const label = pose ? pose.label : snapshot.source;
-  const modeText = label === 'preview' ? 'Xem trước' : label === 'demo' ? 'Kịch bản mẫu' : '';
+  const modeText = modeLabel(snapshot.source, snapshot.state, scale);
+  glow.hidden = !showBusyGlow(snapshot.source, snapshot.state);
   mode.textContent = modeText;
   mode.hidden = !modeText;
   if (!pose) return;
@@ -104,7 +107,7 @@ function update(next: UiSnapshot) {
 
 async function init() {
   await listen<UiSnapshot>('u2ac://snapshot', ({ payload }) => update(payload));
-  await watchPrefs((prefs) => { reducedMotion = prefs.reduced_motion; render(); });
+  await watchPrefs((prefs) => { reducedMotion = prefs.reduced_motion; scale = prefs.scale; render(); });
   await watchPack((result) => {
     cache = new LruCache<Promise<HTMLImageElement> | undefined>(2);
     pack = 'states' in result ? result : undefined;

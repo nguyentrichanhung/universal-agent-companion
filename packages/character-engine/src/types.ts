@@ -40,6 +40,8 @@ export interface DockPose { pose: string; inset: number }
 export type Dock = Partial<Record<DockSide, DockPose>>;
 export type MenuGrowth = 'feed' | 'poke' | 'praise';
 export type Effect = 'hearts' | 'anger' | 'sparkle';
+export type ReactionKind = 'zone' | 'busy' | 'burst' | 'menu';
+export interface Reaction { kind: ReactionKind; effect: Effect | null }
 export interface Interactions {
   bond?: { '3'?: { idle: string[] }; '5'?: { title: string }; '7'?: { egg: string } };
   growth_poses?: Partial<Record<'levelup' | 'achievement' | 'hungry' | 'game_win' | 'game_lose', string>>;
