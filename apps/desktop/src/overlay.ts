@@ -167,11 +167,8 @@ let dragged = false;
 let menuOrigin: [number, number] = [0.5, 0.5];
 document.addEventListener('pointerdown', (event) => {
   if (event.button === 0) {
-    // A fresh primary press proves the previous native gesture has ended.
-    if (dragging) {
-      clearNativeDrag();
-      setDragging(false);
-    }
+    // A fresh press proves release; only a new drag may supersede the pending drop.
+    setDragging(false);
     press = [event.clientX, event.clientY];
     dragged = false;
   }

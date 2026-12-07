@@ -517,14 +517,35 @@ it('a_native_drag_pauses_and_resumes_without_docking_until_release', async () =>
   expect(vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === 'dock_on_drop')).toHaveLength(1);
 });
 
-it('stale_start_response_cannot_dock_during_a_newer_drag', async () => {
+it('quick_click_after_a_swallowed_release_still_docks_once', async () => {
+  const { handlers, shown, visible } = await setupInteractive(false);
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  startDrag(handlers);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(shown()).toEqual(['d.png']);
+
+  // The window manager swallowed the first release. The next press is a click, not a drag.
+  const click = { button: 0, clientX: 160, clientY: 40 };
+  handlers.pointerdown(click);
+  handlers.pointerup(click);
+  handlers.click(click);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(shown()).toEqual(['r.png']);
+  expect(visible().classList.contains('anim-hop-soft')).toBe(true);
+  expect(invoke).not.toHaveBeenCalledWith('dock_on_drop');
+  handlers.animationend({ target: visible(), animationName: 'hop-soft' });
+  await vi.advanceTimersByTimeAsync(800);
+  expect(vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === 'dock_on_drop')).toHaveLength(1);
+});
+
+it.each(['delivered', 'swallowed'])('stale_start_response_cannot_dock_during_a_newer_drag (release %s)', async (release) => {
   const { handlers, shown, visible } = await setupInteractive(false);
   let resolveStart!: () => void;
   const pending = new Promise<void>((resolve) => { resolveStart = resolve; });
   vi.mocked(invoke).mockImplementationOnce(() => pending);
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
   startDrag(handlers);
-  handlers.pointerup({ button: 0 });
+  if (release === 'delivered') handlers.pointerup({ button: 0 });
   startDrag(handlers);
   resolveStart();
   await vi.advanceTimersByTimeAsync(0);
