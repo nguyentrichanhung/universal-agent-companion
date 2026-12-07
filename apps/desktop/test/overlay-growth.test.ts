@@ -88,7 +88,7 @@ async function overlay(options: { initial?: Partial<GrowthSummary>; mode?: strin
     if (cmd === 'show_bubble') return options.showBubble?.() ?? true;
     if (cmd === 'get_snapshot') return snapshot;
     if (cmd === 'get_growth_summary') {
-      expect(events['u2ac://growth']).toBeDefined();
+      expect(handlers['u2ac://growth']).toBeDefined();
       return { ...initial, ...options.initial };
     }
     if (cmd === 'growth_event') return args?.kind === 'burst' ? ack.promise : { egg: false };
@@ -103,7 +103,10 @@ async function overlay(options: { initial?: Partial<GrowthSummary>; mode?: strin
   await import('../src/overlay');
   await tick();
   let seq = 1, growthSeq = 1;
-  const emit = (name: string, payload?: unknown) => events[name]?.({ payload });
+  const emit = (name: string, payload?: unknown) => {
+    if (name === 'u2ac://growth') handlers[name]?.({ detail: payload });
+    else events[name]?.({ payload });
+  };
   const calls = (name: string) => vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === name);
   return {
     ack, bond, context, handlers, pick, poses, particles, images, calls, emit,
@@ -362,7 +365,7 @@ it('mounts the real notebook game callback with system motion and disposes it on
     addEventListener(name: string, fn: () => void) { this.handlers[name] = fn; }
   }
   const close = vi.fn();
-  const doc = { getElementById: () => root, createElement: () => new Element(), defaultView: { addEventListener: close } };
+  const doc = { getElementById: () => root, createElement: () => new Element(), addEventListener() {}, removeEventListener() {}, defaultView: { addEventListener: close } };
   const root = new Element();
   const memoryFaces = [{ id: 'one', url: 'asset://localhost/one.png' }];
   const view: NotebookView = {
