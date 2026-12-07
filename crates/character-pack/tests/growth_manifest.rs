@@ -64,6 +64,8 @@ fn view_passes_growth_and_omits_empty_metadata() {
         dir: PathBuf::new(),
         manifest,
         files,
+        dialogue: None,
+        warnings: Vec::new(),
     };
     let wire =
         serde_json::to_value(pack_view(&pack, |p| p.to_string_lossy().into_owned())).unwrap();
@@ -87,6 +89,8 @@ fn view_passes_growth_and_omits_empty_metadata() {
         dir: PathBuf::new(),
         manifest,
         files,
+        dialogue: None,
+        warnings: Vec::new(),
     };
     let wire =
         serde_json::to_value(pack_view(&pack, |p| p.to_string_lossy().into_owned())).unwrap();
