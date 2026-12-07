@@ -32,7 +32,7 @@ const director = new PoseDirector();
 const HOP_FALLBACK_MS = 750;
 let dragTimer: ReturnType<typeof setTimeout> | undefined;
 let dragging = false;
-interface NativeDrag { start: Promise<unknown>; finishHop?: () => void }
+interface NativeDrag { start: Promise<unknown>; drop?: 'ready-to-hop' | 'hopping' | 'ready-to-dock' }
 let nativeDrag: NativeDrag | undefined;
 let lastMove: { x: number; time: number } | undefined;
 let tilt = 0;
@@ -168,14 +168,18 @@ let menuOrigin: [number, number] = [0.5, 0.5];
 document.addEventListener('pointerdown', (event) => {
   if (event.button === 0) {
     // A fresh press proves release; only a new drag may supersede the pending drop.
-    setDragging(false);
     press = [event.clientX, event.clientY];
+    setDragging(false);
     dragged = false;
   }
 });
 document.addEventListener('pointermove', (event) => {
-  if (dragging && !(event.buttons & 1)) setDragging(false);
-  if (press && (event.buttons & 1) && Math.hypot(event.clientX - press[0], event.clientY - press[1]) >= 4) {
+  if (!(event.buttons & 1)) {
+    finishPress();
+    setDragging(false);
+    return;
+  }
+  if (press && Math.hypot(event.clientX - press[0], event.clientY - press[1]) >= 4) {
     press = undefined;
     dragged = true;
     clearNativeDrag();
@@ -191,11 +195,11 @@ document.addEventListener('pointermove', (event) => {
 });
 document.addEventListener('pointerup', (event) => {
   if (event.button !== 0) return;
-  press = undefined;
+  finishPress();
   setDragging(false);
 });
 // Losing the webview pointer stream does not mean the native drag released.
-document.addEventListener('pointercancel', () => { press = undefined; });
+document.addEventListener('pointercancel', finishPress);
 document.addEventListener('click', (event) => {
   if (dragged) return;
   void invoke('report_click').catch(() => {});
@@ -212,11 +216,16 @@ document.addEventListener('contextmenu', (event) => {
   }
   void invoke('show_pose_menu').catch(() => {});
 });
-globalThis.addEventListener?.('blur', () => { press = undefined; });
+globalThis.addEventListener?.('blur', finishPress);
+
+function finishPress() {
+  press = undefined;
+  advanceDrop();
+}
 
 function clearNativeDrag() {
   clearTimeout(dragTimer);
-  if (nativeDrag?.finishHop && bodyEffect?.name === 'hop-soft') clearBodyEffect();
+  if (nativeDrag?.drop === 'hopping' && bodyEffect?.name === 'hop-soft') clearBodyEffect();
   nativeDrag = undefined;
 }
 
@@ -257,19 +266,32 @@ function checkReleaseAfterQuiet() {
 function queueDrop(drag: NativeDrag) {
   void drag.start.then(() => {
     if (nativeDrag !== drag) return;
-    const dock = () => {
-      if (nativeDrag !== drag) return;
-      clearNativeDrag(); // Consume before invoking: a snap can itself emit move events.
-      void invoke('dock_on_drop').catch(() => {});
-    };
-    if (reducedMotion || document.hidden || layers[active].hidden) {
-      dock();
-    } else {
-      playBodyEffect('hop-soft');
-      drag.finishHop = dock;
-      dragTimer = setTimeout(dock, HOP_FALLBACK_MS);
-    }
+    drag.drop = 'ready-to-hop';
+    advanceDrop();
   }).catch(() => {});
+}
+
+function advanceDrop() {
+  const drag = nativeDrag;
+  if (!drag || press) return; // The current press might still become a new native drag.
+  if (drag.drop === 'ready-to-hop' && !reducedMotion && !document.hidden && !layers[active].hidden) {
+    playBodyEffect('hop-soft');
+    drag.drop = 'hopping';
+    dragTimer = setTimeout(() => finishHop(drag), HOP_FALLBACK_MS);
+    return;
+  }
+  if (drag.drop === 'ready-to-hop' || drag.drop === 'ready-to-dock') {
+    clearNativeDrag(); // Consume before invoking: a snap can itself emit move events.
+    void invoke('dock_on_drop').catch(() => {});
+  }
+}
+
+function finishHop(drag = nativeDrag) {
+  if (!drag || nativeDrag !== drag || drag.drop !== 'hopping') return;
+  clearTimeout(dragTimer);
+  if (bodyEffect?.name === 'hop-soft') clearBodyEffect();
+  drag.drop = 'ready-to-dock';
+  advanceDrop();
 }
 
 function onWindowMove(x: number) {
@@ -357,13 +379,13 @@ function syncBodyEffect(layer: HTMLImageElement) {
 document.addEventListener('animationend', (event) => {
   if (event.target !== bodyEffect?.layer || event.animationName !== bodyEffect?.name) return;
   clearBodyEffect();
-  if (event.animationName === 'hop-soft') nativeDrag?.finishHop?.();
+  if (event.animationName === 'hop-soft') finishHop();
 });
 
 function clearEffects() {
   fx.replaceChildren();
   clearBodyEffect();
-  nativeDrag?.finishHop?.();
+  finishHop();
   clearTimeout(tiltIdle);
   lastMove = undefined;
   setTilt(0);

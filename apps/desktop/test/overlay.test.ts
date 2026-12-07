@@ -575,3 +575,51 @@ it.each(['hidden', 'interrupted'])('docks once if the pending hop is %s', async 
   expect(visible().classList.contains('anim-hop-soft')).toBe(false);
   expect(vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === 'dock_on_drop')).toHaveLength(1);
 });
+
+it.each([
+  [false, 'click'], [true, 'click'], [false, 'drag'], [true, 'drag'],
+] as const)('a held second press defers docking (reduced motion %s, then %s)', async (reduced, next) => {
+  const { handlers, shown, visible } = await setupInteractive(false, reduced);
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  const calls = (command: string) => vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === command);
+  startDrag(handlers);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(shown()).toEqual(['d.png']);
+
+  // The first release was swallowed. Hold the next press well past the hop fallback.
+  handlers.pointerdown({ button: 0, clientX: 100, clientY: 100 });
+  await vi.advanceTimersByTimeAsync(800);
+  expect(calls('dock_on_drop')).toHaveLength(0);
+  if (next === 'drag') {
+    handlers.pointermove({ buttons: 1, clientX: 120, clientY: 120 });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(shown()).toEqual(['d.png']);
+    expect(calls('dock_on_drop')).toHaveLength(0);
+  }
+  handlers.pointerup({ button: 0 });
+  await vi.advanceTimersByTimeAsync(0);
+  if (!reduced) {
+    expect(visible().classList.contains('anim-hop-soft')).toBe(true);
+    expect(calls('dock_on_drop')).toHaveLength(0);
+    handlers.animationend({ target: visible(), animationName: 'hop-soft' });
+  }
+  await vi.advanceTimersByTimeAsync(800);
+  expect(calls('start_drag')).toHaveLength(next === 'drag' ? 2 : 1);
+  expect(calls('dock_on_drop')).toHaveLength(1);
+});
+
+it('a hop already running cannot dock while a later press is held', async () => {
+  const { handlers, visible } = await setupInteractive(false);
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  startDrag(handlers);
+  handlers.pointerup({ button: 0 });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(visible().classList.contains('anim-hop-soft')).toBe(true);
+
+  handlers.pointerdown({ button: 0, clientX: 100, clientY: 100 });
+  handlers.animationend({ target: visible(), animationName: 'hop-soft' });
+  await vi.advanceTimersByTimeAsync(800);
+  expect(invoke).not.toHaveBeenCalledWith('dock_on_drop');
+  handlers.pointerup({ button: 0 });
+  expect(vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === 'dock_on_drop')).toHaveLength(1);
+});
