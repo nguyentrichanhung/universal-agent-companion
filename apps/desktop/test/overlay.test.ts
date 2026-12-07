@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import type { UiSnapshot } from '@u2ac/character-engine';
+import type { PoseDirector, SpeechDirector } from '@u2ac/character-engine';
+import type { Dialogue, UiSnapshot } from '@u2ac/character-engine';
 import view from '../../../fixtures/golden/pack-view.test-pack.json';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
@@ -49,6 +50,7 @@ it('retires the previous pose and shows the error badge when decoding fails', as
     return () => {};
   });
   vi.mocked(invoke).mockImplementation(async (cmd) => {
+    if (cmd === 'get_avatar_visible') return true;
     if (cmd === 'get_prefs') return { reduced_motion: false };
     if (cmd === 'get_snapshot') return previous;
     return { ...view, states: { ...view.states, error: { ...view.states.error, from_state: 'error', asset_url: broken } } };
@@ -109,6 +111,7 @@ async function setupSwitch(reducedMotion: boolean, holdDecode = false) {
     return () => {};
   });
   vi.mocked(invoke).mockImplementation(async (cmd) => {
+    if (cmd === 'get_avatar_visible') return true;
     if (cmd === 'get_prefs') return { reduced_motion: reducedMotion };
     if (cmd === 'get_snapshot') return snapshot;
     return view;
@@ -196,6 +199,7 @@ async function setupInteractive(failDrag = true) {
     interactions: { ...view.interactions, drag: 'd', zones: [{ id: 'head', x0: 0, y0: 0, x1: 1, y1: 0.5, poses: ['r'] }], menu: [{ id: 'feed', label: 'Cho ăn', poses: ['m'] }] },
   };
   vi.mocked(invoke).mockImplementation(async (cmd) => {
+    if (cmd === 'get_avatar_visible') return true;
     if (cmd === 'get_prefs') return { reduced_motion: false };
     if (cmd === 'get_snapshot') return snapshot;
     if (cmd === 'get_pack_view') return interactive;
@@ -306,6 +310,7 @@ async function setupMode(source: UiSnapshot['source'], state: UiSnapshot['state'
     return () => {};
   });
   vi.mocked(invoke).mockImplementation(async (cmd) => {
+    if (cmd === 'get_avatar_visible') return true;
     if (cmd === 'get_prefs') return { reduced_motion: false, scale, docked: null, keyboard_mode: false };
     if (cmd === 'get_snapshot') return snapshot;
     return distinctWaiting ? { ...view, states: { ...view.states, waiting: { ...view.states.waiting, asset_url: 'waiting.png' } } } : view;
@@ -421,4 +426,359 @@ it.each(['squash', 'pop'])('restores the visible pose when %s is superseded by a
     expect(visible.src).toBe(asset);
     expect(visible.className).toBe(normal);
   } finally { vi.unstubAllGlobals(); }
+});
+
+const dialogue: Dialogue = {
+  schema_version: '1.0', address: { default: 'anh', choices: ['anh', 'chị'] },
+  lines: {
+    'greet.morning': [{ text: 'Em đây, {goi}!', pose: 'speech' }],
+    'click.head': [{ text: 'Chào chị!' }],
+    'click.burst': [{ text: 'Ba lần rồi!' }],
+    'menu.feed': [{ text: 'Em cảm ơn!' }],
+    'drag.start': [{ text: 'Bắt đầu kéo!' }],
+    'drag.drop': [{ text: 'Chạm đất!' }],
+    'dock.enter': [{ text: 'Tới mép rồi!' }],
+  },
+};
+const speechPack = {
+  ...view,
+  dialogue,
+  states: { ...view.states, working: { ...view.states.working, asset_url: 'working.png' } },
+  poses: { ...view.poses, speech: { asset_url: 'speech.png', animation: 'none' } },
+  interactions: {
+    ...view.interactions,
+    zones: [{ id: 'head', x0: 0, y0: 0, x1: 1, y1: 1, poses: [] }],
+  },
+};
+const greeting = { text: 'Em đây, chị!', duration_ms: 3220 };
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((r) => { resolve = r; });
+  return { promise, resolve };
+}
+
+async function setupSpeech(options: {
+  pack?: unknown; state?: UiSnapshot['state']; mode?: string;
+  ipc?: (cmd: string) => unknown;
+} = {}) {
+  vi.resetModules();
+  vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+  vi.setSystemTime(new Date(2026, 11, 7, 7));
+  vi.mocked(invoke).mockReset();
+  const decodes = vi.fn(async (_src: string) => {});
+  class ImageStub {
+    src = ''; hidden = true; className = '';
+    getAttribute() { return this.src; }
+    decode() { return decodes(this.src); }
+  }
+  const layers = [new ImageStub(), new ImageStub()];
+  const handlers: Record<string, (event: Record<string, unknown>) => void> = {};
+  const events: Record<string, (event: { payload: unknown }) => void> = {};
+  const media = { matches: true, addEventListener: vi.fn() };
+  vi.stubGlobal('matchMedia', () => media);
+  vi.stubGlobal('Image', ImageStub);
+  vi.stubGlobal('innerWidth', 320);
+  vi.stubGlobal('innerHeight', 320);
+  const doc = {
+    hidden: false,
+    querySelectorAll: () => layers,
+    querySelector: () => ({ hidden: true, dataset: {}, setAttribute() {} }),
+    addEventListener(name: string, handler: (event: Record<string, unknown>) => void) { handlers[name] = handler; },
+    documentElement: { classList: { toggle() {} }, dataset: {}, style: { setProperty() {} } },
+  };
+  vi.stubGlobal('document', doc);
+  let snapshot: UiSnapshot = {
+    schema_version: '1.0', state: options.state ?? 'idle', seq: 1, active_sessions: 0, pending_approvals: 0,
+    connection: 'listening', source: 'live', transient_until_ms: null,
+  };
+  let prefs = { reduced_motion: true, scale: 1, docked: null, keyboard_mode: true,
+    speech_mode: options.mode ?? 'chatty', speech_address: 'chị', click_through: false };
+  vi.mocked(listen).mockImplementation(async (name, handler) => {
+    events[name] = handler as (event: { payload: unknown }) => void;
+    return () => {};
+  });
+  vi.mocked(invoke).mockImplementation(async (cmd) => {
+    if (cmd === 'get_prefs') return prefs;
+    if (cmd === 'get_snapshot') return snapshot;
+    if (cmd === 'get_pack_view') return options.pack ?? speechPack;
+    if (cmd === 'get_avatar_visible') return true;
+    if (options.ipc) return options.ipc(cmd);
+    if (cmd === 'show_bubble') return true;
+    if (cmd === 'get_user_idle_ms') return null;
+  });
+  // Import spies after resetModules, so the overlay shares the same class prototypes.
+  const engine = await import('@u2ac/character-engine');
+  const pick = vi.spyOn(engine.SpeechDirector.prototype as SpeechDirector, 'pick');
+  const react = vi.spyOn(engine.PoseDirector.prototype as PoseDirector, 'reactToSpeech');
+  await import('../src/overlay');
+  await vi.advanceTimersByTimeAsync(0);
+  const emit = (name: string, payload?: unknown) => events[name]?.({ payload });
+  return {
+    emit, handlers, media, pick, react, decodes,
+    update(next: Partial<UiSnapshot>) {
+      snapshot = { ...snapshot, ...next, seq: snapshot.seq + 1 };
+      emit('u2ac://snapshot', snapshot);
+    },
+    prefs(next: Partial<typeof prefs>) { prefs = { ...prefs, ...next }; emit('u2ac://prefs', prefs); },
+    hideDocument(hidden: boolean) { doc.hidden = hidden; handlers.visibilitychange({}); },
+    calls: (cmd: string) => vi.mocked(invoke).mock.calls.filter(([name]) => name === cmd),
+    tap: () => handlers.click({ clientX: 160, clientY: 160 }),
+    keyPat: () => handlers.keydown?.({ key: 'Enter', preventDefault() {} }),
+    drag: () => {
+      handlers.pointerdown({ button: 0, clientX: 100, clientY: 100 });
+      handlers.pointermove({ buttons: 1, clientX: 120, clientY: 120 });
+    },
+  };
+}
+
+afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
+const advance = (ms = 0) => vi.advanceTimersByTimeAsync(ms);
+
+it('no_pack_does_not_poll_or_show', async () => {
+  for (const pack of [{ warnings: [] }, view]) {
+    const overlay = await setupSpeech({ pack });
+    await advance(30_000);
+    expect(overlay.calls('get_user_idle_ms')).toHaveLength(0);
+    expect(overlay.calls('show_bubble')).toHaveLength(0);
+    expect(overlay.calls('hide_bubble')).toHaveLength(0);
+    vi.clearAllTimers();
+    vi.useRealTimers();
+  }
+});
+
+it.each(['visibility', 'document', 'pack'])('poll_visible_at_10s_and_ignore_stale_result (%s)', async (change) => {
+  const old = deferred<number>();
+  let queries = 0;
+  const overlay = await setupSpeech({ state: 'working', ipc(cmd) {
+    if (cmd === 'get_user_idle_ms') {
+      if (++queries === 1) return old.promise;
+      throw new Error('idle unavailable');
+    }
+  } });
+  expect(queries).toBe(1);
+  if (change === 'visibility') {
+    overlay.emit('u2ac://avatar-visible', false);
+    await advance(2000);
+    overlay.emit('u2ac://avatar-visible', true);
+  } else if (change === 'document') {
+    overlay.hideDocument(true);
+    await advance(2000);
+    overlay.hideDocument(false);
+  } else overlay.emit('u2ac://pack', { ...speechPack });
+  old.resolve(200_000);
+  await advance();
+  expect(overlay.pick.mock.calls.some(([arg]) => arg.idleSampleMs === 200_000)).toBe(false);
+  await advance(change === 'pack' ? 9999 : 7999);
+  expect(queries).toBe(1);
+  await advance(1);
+  expect(queries).toBe(2);
+  expect(overlay.pick.mock.calls.filter(([arg]) => arg.idleSampleMs !== undefined).map(([arg]) => arg.idleSampleMs)).toEqual([null]);
+});
+
+it('live_overlay_interaction_routes', async () => {
+  const nativeStart = deferred<void>();
+  const dock = deferred<'left'>();
+  let shows = 0;
+  const overlay = await setupSpeech({ state: 'working', ipc(cmd) {
+    if (cmd === 'show_bubble') return ++shows !== 6; // decline drag.drop, allowing dock.enter
+    if (cmd === 'start_drag') return nativeStart.promise;
+    if (cmd === 'dock_on_drop') return dock.promise;
+  } });
+  overlay.tap(); await advance(100);
+  overlay.keyPat(); await advance(100);
+  overlay.keyPat(); await advance();
+  overlay.emit('u2ac://pose-menu', 'feed'); await advance();
+  expect(overlay.calls('report_click')).toHaveLength(3);
+  expect(overlay.calls('show_bubble').map(([, args]) => args?.text)).toEqual([
+    'Chào chị!', 'Chào chị!', 'Ba lần rồi!', 'Em cảm ơn!',
+  ]);
+  await advance(6000);
+  overlay.drag();
+  expect(overlay.calls('show_bubble')).toHaveLength(4);
+  nativeStart.resolve(); await advance();
+  expect(overlay.calls('show_bubble').at(-1)?.[1]?.text).toBe('Bắt đầu kéo!');
+  // Keep the real drag active beyond the shared speech cooldown.
+  for (let i = 0; i < 12; i++) {
+    await advance(500);
+    overlay.emit('tauri://move', { x: i, y: 0 });
+  }
+  overlay.handlers.pointerup({}); await advance();
+  expect(overlay.calls('show_bubble').at(-1)?.[1]?.text).toBe('Chạm đất!');
+  dock.resolve('left'); await advance();
+  expect(overlay.calls('show_bubble').at(-1)?.[1]?.text).toBe('Tới mép rồi!');
+  overlay.emit('tauri://move', { x: 0, y: 0 });
+  overlay.emit('tauri://resize', { width: 200, height: 200 });
+  overlay.handlers.pointerup({}); await advance(1000);
+  expect(overlay.calls('start_drag')).toHaveLength(1);
+  expect(overlay.calls('dock_on_drop')).toHaveLength(1);
+  expect(overlay.calls('show_bubble')).toHaveLength(7);
+});
+
+it.each(['false', 'error'])('rejected_show_leaves_greeting_available (%s)', async (failure) => {
+  let shows = 0;
+  const overlay = await setupSpeech({ ipc(cmd) {
+    if (cmd !== 'show_bubble') return null;
+    if (++shows > 1) return true;
+    if (failure === 'error') throw new Error('show failed');
+    return false;
+  } });
+  expect(invoke).toHaveBeenCalledWith('show_bubble', { text: 'Em đây, chị!', duration_ms: 3220 });
+  expect(overlay.react).not.toHaveBeenCalled();
+  await advance(1000);
+  expect(overlay.calls('show_bubble')).toEqual([['show_bubble', greeting], ['show_bubble', greeting]]);
+  expect(overlay.react).toHaveBeenCalledExactlyOnceWith('speech', expect.any(Number));
+  await advance(30_000);
+  expect(shows).toBe(2);
+});
+
+it.each(['attention', 'click-through'])('attention_hide_cancels_inflight_pose (%s)', async (kind) => {
+  const first = deferred<boolean>();
+  let shows = 0;
+  const overlay = await setupSpeech({ ipc(cmd) {
+    if (cmd === 'show_bubble') return ++shows === 1 ? first.promise : true;
+    return null;
+  } });
+  const decode = deferred<void>();
+  overlay.decodes.mockImplementation(() => decode.promise);
+  const suppress = (on: boolean) => kind === 'attention'
+    ? overlay.update({ state: on ? 'waiting' : 'idle' })
+    : overlay.prefs({ click_through: on });
+  expect(overlay.calls('show_bubble')).toEqual([['show_bubble', greeting]]);
+  overlay.tap(); // must be discarded on suppression
+  overlay.update({ state: 'working' });
+  await advance();
+  expect(overlay.decodes).toHaveBeenCalledWith('working.png');
+  suppress(true);
+  expect(invoke).toHaveBeenCalledWith('hide_bubble'); // before any pending decode or show acknowledgment
+  await advance(2000);
+  expect(overlay.calls('hide_bubble')).toHaveLength(1);
+  suppress(false);
+  overlay.update({ state: 'idle' });
+  await advance(1000);
+  expect(shows).toBe(1);
+  first.resolve(true);
+  await advance();
+  expect(overlay.calls('show_bubble')).toEqual([['show_bubble', greeting], ['show_bubble', greeting]]);
+  expect(overlay.react).toHaveBeenCalledTimes(1);
+  suppress(true);
+  suppress(false);
+  await advance(30_000);
+  expect(shows).toBe(2);
+  decode.resolve();
+});
+
+it('only the latest queued input is evaluated after settlement', async () => {
+  const first = deferred<boolean>();
+  let shows = 0;
+  const overlay = await setupSpeech({ ipc(cmd) {
+    if (cmd === 'show_bubble') return ++shows === 1 ? first.promise : true;
+    return null;
+  } });
+  overlay.tap();
+  overlay.emit('u2ac://pose-menu', 'feed');
+  overlay.update({ state: 'working' });
+  await advance();
+  expect(shows).toBe(1);
+  first.resolve(true);
+  await advance();
+  expect(overlay.calls('show_bubble').map(([, args]) => args?.text)).toEqual(['Em đây, chị!', 'Em cảm ơn!']);
+  expect(overlay.pick.mock.lastCall?.[0].snapshot.state).toBe('working');
+});
+
+it('reports system motion before showing without writing saved prefs', async () => {
+  const motion = deferred<void>();
+  const overlay = await setupSpeech({ ipc(cmd) {
+    if (cmd === 'set_bubble_system_motion') return motion.promise;
+    if (cmd === 'show_bubble') return true;
+    return null;
+  } });
+  expect(overlay.calls('set_bubble_system_motion')).toEqual([['set_bubble_system_motion', { on: true }]]);
+  expect(overlay.calls('show_bubble')).toHaveLength(0);
+  motion.resolve(); await advance();
+  expect(overlay.calls('show_bubble')).toHaveLength(1);
+  overlay.media.addEventListener.mock.calls[0]?.[1]({ matches: false });
+  await advance();
+  expect(overlay.calls('set_bubble_system_motion').at(-1)).toEqual(['set_bubble_system_motion', { on: false }]);
+  expect(overlay.calls('set_reduced_motion')).toHaveLength(0);
+});
+
+it('activity-only snapshots update speech without restarting a pending pose decode', async () => {
+  const overlay = await setupSpeech({ state: 'working' });
+  const decode = deferred<void>();
+  overlay.decodes.mockImplementation(() => decode.promise);
+  const engine = await import('@u2ac/character-engine');
+  const posePick = vi.spyOn(engine.PoseDirector.prototype, 'pick');
+  overlay.update({ state: 'idle' });
+  const picks = posePick.mock.calls.length;
+  overlay.update({ activity_seq: 9, tool_category: 'mcp' });
+  expect(overlay.pick.mock.lastCall?.[0].snapshot.activity_seq).toBe(9);
+  expect(posePick).toHaveBeenCalledTimes(picks);
+  decode.resolve();
+});
+
+it('uses the latest media value if it changes before initial motion sync settles', async () => {
+  const initial = deferred<void>();
+  const changed = deferred<void>();
+  let sends = 0;
+  const overlay = await setupSpeech({ ipc(cmd) {
+    if (cmd === 'set_bubble_system_motion') return ++sends === 1 ? initial.promise : changed.promise;
+    return null;
+  } });
+  overlay.media.addEventListener.mock.calls[0]?.[1]({ matches: false });
+  initial.resolve(); await advance();
+  expect(overlay.calls('set_bubble_system_motion').at(-1)).toEqual(['set_bubble_system_motion', { on: false }]);
+  expect(overlay.calls('show_bubble')).toHaveLength(0);
+  changed.resolve(); await advance();
+  expect(overlay.calls('show_bubble')).toEqual([['show_bubble', greeting]]);
+});
+
+it('does not replay a drop from before a speech preference change if native start acknowledges late', async () => {
+  const nativeStart = deferred<void>();
+  const overlay = await setupSpeech({ state: 'working', ipc(cmd) {
+    if (cmd === 'start_drag') return nativeStart.promise;
+    if (cmd === 'dock_on_drop') return 'left';
+    if (cmd === 'show_bubble') return true;
+    return null;
+  } });
+  overlay.drag();
+  overlay.handlers.pointerup({});
+  overlay.prefs({ speech_address: 'anh' });
+  nativeStart.resolve(); await advance();
+  expect(overlay.calls('dock_on_drop')).toHaveLength(1);
+  expect(overlay.calls('show_bubble')).toHaveLength(0);
+});
+
+it.each(['startup', 'media change'])('blocks speech after failed motion sync until a tick retry succeeds (%s)', async (phase) => {
+  const startup = phase === 'startup';
+  const failOn = startup ? 1 : 2;
+  const retry = deferred<void>();
+  let sends = 0;
+  const overlay = await setupSpeech({ ipc(cmd) {
+    if (cmd === 'set_bubble_system_motion') {
+      if (++sends === failOn) throw new Error('motion IPC unavailable');
+      if (sends > failOn) return retry.promise;
+    }
+    if (cmd === 'show_bubble') return true;
+    return null;
+  } });
+  if (!startup) {
+    expect(overlay.calls('show_bubble')).toEqual([['show_bubble', greeting]]);
+    overlay.media.addEventListener.mock.calls[0]?.[1]({ matches: false });
+    await advance();
+    overlay.tap();
+    await advance();
+  }
+  const previousShows = startup ? 0 : 1;
+  expect(overlay.calls('show_bubble')).toHaveLength(previousShows);
+  await advance(999);
+  expect(sends).toBe(failOn);
+  await advance(1);
+  expect(sends).toBe(failOn + 1);
+  expect(overlay.calls('set_bubble_system_motion').at(-1)).toEqual(['set_bubble_system_motion', { on: startup }]);
+  expect(overlay.calls('show_bubble')).toHaveLength(previousShows);
+  retry.resolve();
+  await advance();
+  expect(overlay.calls('show_bubble')).toHaveLength(previousShows + 1);
+  expect(overlay.calls('show_bubble').at(-1)?.[1]?.text).toBe(startup ? 'Em đây, chị!' : 'Chào chị!');
 });
