@@ -285,7 +285,7 @@ pub fn release(window: &WebviewWindow) -> tauri::Result<()> {
         }
     }
     #[cfg(not(target_os = "linux"))]
-    drop(request);
+    let _ = request;
     // Tauri does not expose NSApp.deactivate; on macOS only the overlay control blurs.
     accept_focus(window, false)
 }
