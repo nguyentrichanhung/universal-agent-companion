@@ -2,6 +2,16 @@
 
 Viết trước khi đo; bảng dưới không phải kết quả. Đo bản release đã gộp trên Ubuntu 22.04 Xorg và macOS Apple Silicon, mỗi máy ghi model CPU/RAM, OS và phiên bản, phiên bản app và cách build; ghi tải nền, nguồn điện, DPI, kích thước ảnh từng pose và số nhân vật hiển thị (một). Dùng pack thử hợp lệ, không ghi art hay dữ liệu thật vào repo. Dùng HOME, XDG và socket riêng tạm thời; không dùng cấu hình thật.
 
+## Kiểm tra phát hành — 08/12/2026 (UTC+09:00)
+
+**Chưa kết luận (INCONCLUSIVE): 0 cặp đo hợp lệ.** Chưa đánh giá được PSS toàn cây lúc rảnh (trần tăng 15.000.000 byte), CPU lúc rảnh (không tăng vượt nhiễu, mỗi lượt ≥600 s) hay PSS toàn cây khi hiện bong bóng (trần tăng 40.000.000 byte). Không dùng các số lịch sử bên dưới để nghiệm thu bản này.
+
+- Bản ứng viên `bfe17bda433d0dd15d12d3cd6b8e81e12f23e065`, gói `u2ac_0.2.0_amd64.deb`, SHA-256 `bafac114b9c72e87f2f17bb92290e366cdd247edb56809d603c2640ca3413802`. Bản đối chiếu đã cài `/usr/bin/u2ac-companion` 0.2.0, SHA-256 `071e56f724731f7b4b692e6c32a2712b82ccf4318cef16e82a15a6c99a7d994d`; chưa xác định được commit Git của binary này.
+- Từ `00:12:39` đến `00:43:41`, cả **16 lượt quét** (15 lần chờ 120 s) đều thấy cùng **7 tiến trình ngoài phép đo** ánh xạ WebKitGTK/JSC 4.0; **462–504** tệp `/proc/*/maps` mỗi lượt bị từ chối đọc. Điều kiện đo yêu cầu quét mọi phiên bản; các ánh xạ 4.0 không chứng minh rằng chúng chia sẻ trang với bản 4.1. Không khởi chạy bản nào hay dừng tiến trình của chủ máy. Kiểm tra cuối bằng `pgrep` không thấy tiến trình U2AC.
+- Lệnh: `e=/home/workspace/u2ac-evidence/release-checks/perf; bash "$e/poll.sh"` (mã thoát `1` vì còn ánh xạ), sau đó `bash "$e/check-processes.sh"`. Lệnh chạy nền đầy đủ, nguồn gói và nhật ký: [`PERF.md`](/home/workspace/u2ac-evidence/release-checks/perf/PERF.md).
+
+Cần phiên X11 độc quyền đã xác nhận điều kiện quét, rồi đo ít nhất 3 cặp với cùng Rose, hình học, cấu hình riêng, thời gian làm nóng và tải kích hoạt. Xác nhận bong bóng đang hiện khi lấy mẫu tương ứng.
+
 ## Cách đo
 
 1. Khởi chạy app release, chờ ổn định 30 giây, ghi PID gốc và kiểm tra cây bằng `ps` có WebKitWebProcess. Mở cửa sổ dòng tin trong kịch bản có thông báo; ghi rõ cửa sổ đang ẩn hay hiện. Không đo qua Xvfb để kết luận hiệu năng máy thực.
@@ -105,7 +115,7 @@ Các lượt baseline này không có thao tác app, và lần quét trước m�
 
 ### Vòng sửa 3: phép đo dừng trước mẫu đầu
 
-Thử lại cặp `main`/Nhóm 1 trên `:0` với bus D-Bus riêng không kích hoạt dịch vụ, để icon thử không nhận lệnh từ khay của phiên đang dùng. Bật click-through cho cả hai bằng lệnh kiểm qua socket riêng trước thời gian chờ ổn định. Ngay trong 30 s chờ của baseline, app ghi `DRAG result=ok` và prefs trở về `click_through: false`; harness không gửi chuột hoặc lệnh tắt. Dừng trước mẫu đầu và thoát bản thử, không dùng lượt này để so CPU/PSS. Log và prefs: `/tmp/u2ac-live-g1/r3-perf.log`, `perf-r3-main.log`, `evidence/r3/perf-interference-prefs.json`. Chưa có kết luận **+15 MB PSS / CPU idle không tăng**; **pending owner**: dành màn hình không có thao tác khác cho đủ ba lượt 60 s mỗi bản.
+Thử lại cặp `main`/Nhóm 1 trên `:0` với bus D-Bus riêng không kích hoạt dịch vụ, để icon thử không nhận lệnh từ khay của phiên đang dùng. Bật click-through cho cả hai bằng lệnh kiểm qua socket riêng trước thời gian chờ ổn định. Ngay trong 30 s chờ của baseline, app ghi `DRAG result=ok` và prefs trở về `click_through: false`; harness không gửi chuột hoặc lệnh tắt. Dừng trước mẫu đầu và thoát bản thử, không dùng lượt này để so CPU/PSS. Log và prefs: `/tmp/u2ac-live-g1/r3-perf.log`, `perf-r3-main.log`, `evidence/r3/perf-interference-prefs.json`. Vòng này chưa kết luận được **+15 MB PSS / CPU idle không tăng**.
 
 ### Vòng sửa 4: đo lại trên màn hình thật với đầu vào chuột tách khỏi cửa sổ thử
 
@@ -126,7 +136,7 @@ Chỉ thiết lập vùng nhận chuột rỗng một lần không đủ: baseli
 
 Cả sáu lượt có đủ 13 mẫu PSS, WebKitWebProcess ổn định, không tiến trình con nào thoát theo mẫu CPU và không tìm thấy ánh xạ WebKitGTK 4.1/JSC bên ngoài cây trong 12 lần quét trước/sau. Tải nền 1 phút khoảng 29–46. Ảnh idle sau warm-up giống hệt ở hai bản; geometry/prefs không đổi, không có `CLICK`, `DRAG` hay `POSE_MENU`. Bộ lọc đã bỏ 2 lần nhấn chuột ở `main`, 6 ở Nhóm 1. Cả hai bản đều có một cảnh báo `gdk_window_thaw_toplevel_updates` lúc khởi động, trước mẫu đầu; không có lại trong phép đo. Lượt tìm ID lúc khởi động baseline gặp `BadWindow` một lần rồi tìm lại đúng ID trước warm-up; không dùng ID cũ để lấy mẫu.
 
-**PSS: đạt trần +15 MB trong phép đo có kiểm soát.** Trung bình 143,66 → 145,17 MB, tăng **1,50 MB** (tính từ số chưa làm tròn). **CPU không tăng: chưa kết luận.** Trung bình 1,14% → 1,18% (+0,04 điểm phần trăm), hai khoảng sai số bộ đếm trung bình chồng nhau (1,04–1,24% và 1,08–1,28%) và các lượt dao động. Các khoảng này không bao hàm nhiễu tải nền. Không xác nhận ngưỡng CPU; cần phiên yên tĩnh không cần lọc đầu vào để đo lại nếu dùng kết quả làm điều kiện nghiệm thu (**pending owner**).
+**PSS: đạt trần +15 MB trong phép đo có kiểm soát.** Trung bình 143,66 → 145,17 MB, tăng **1,50 MB** (tính từ số chưa làm tròn). **CPU không tăng: chưa kết luận.** Trung bình 1,14% → 1,18% (+0,04 điểm phần trăm), hai khoảng sai số bộ đếm trung bình chồng nhau (1,04–1,24% và 1,08–1,28%) và các lượt dao động. Các khoảng này không bao hàm nhiễu tải nền. Số liệu vòng này không xác nhận ngưỡng CPU; xem kết quả kiểm tra phát hành ở đầu tài liệu.
 
 ## Rose Nhóm 4 — chi phí hook opt-in
 
