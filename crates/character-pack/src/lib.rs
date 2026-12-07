@@ -1,3 +1,4 @@
+pub mod dialogue;
 pub mod install;
 pub mod manifest;
 pub mod validate;

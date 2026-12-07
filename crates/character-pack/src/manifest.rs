@@ -19,6 +19,8 @@ pub struct PackManifest {
     pub poses: BTreeMap<String, PoseEntry>,
     #[serde(default)]
     pub interactions: Interactions,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dialogue: Option<crate::dialogue::DialogueRef>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -383,6 +385,12 @@ pub fn load_manifest(json: &str) -> Result<PackManifest, String> {
         return Err("parents.idle không được có trạng thái cha".into());
     }
     check_interactions(&m)?;
+    if m.dialogue
+        .as_ref()
+        .is_some_and(|reference| !crate::dialogue::reference_ok(reference))
+    {
+        return Err("dialogue: đường dẫn hoặc ngôn ngữ không hợp lệ".into());
+    }
     Ok(m)
 }
 

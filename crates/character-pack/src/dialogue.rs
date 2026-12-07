@@ -1,0 +1,182 @@
+use crate::manifest::PackManifest;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+use u2ac_event_protocol::event::label_char_ok;
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct DialogueRef {
+    pub file: String,
+    pub lang: String,
+}
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Dialogue {
+    pub schema_version: String,
+    pub address: DialogueAddress,
+    pub lines: BTreeMap<String, Vec<DialogueLine>>,
+}
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct DialogueAddress {
+    pub default: String,
+    pub choices: Vec<String>,
+}
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct DialogueLine {
+    pub text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pose: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub when: Option<DialogueWhen>,
+}
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct DialogueWhen {
+    pub night: bool,
+}
+
+pub(crate) fn reference_ok(reference: &DialogueRef) -> bool {
+    let file = &reference.file;
+    !file.contains([':', '\\'])
+        && file.ends_with(".json")
+        && file != "manifest.json"
+        && file
+            .split('/')
+            .all(|part| !part.is_empty() && !part.starts_with('.') && !part.contains(".."))
+        && !reference.lang.is_empty()
+        && reference
+            .lang
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
+fn char_ok(c: char) -> bool {
+    label_char_ok(c) && !matches!(c, '\u{061c}' | '\u{2028}' | '\u{2029}')
+}
+pub fn dialogue_text_ok(text: &str) -> bool {
+    !text.trim().is_empty() && text.chars().count() <= 140 && text.chars().all(char_ok)
+}
+pub fn render_dialogue_text(text: &str, address: &str) -> String {
+    let upper: String = address
+        .chars()
+        .next()
+        .map(|c| c.to_uppercase().collect())
+        .unwrap_or_default();
+    let rest = address
+        .chars()
+        .next()
+        .map_or("", |c| &address[c.len_utf8()..]);
+    text.replace("{Goi}", &(upper + rest))
+        .replace("{goi}", address)
+        .replace("{ten}", address)
+}
+pub fn dialogue_duration_ms(text: &str) -> u64 {
+    (2500 + 60 * text.chars().count() as u64).clamp(3000, 8000)
+}
+fn placeholders_ok(mut text: &str) -> bool {
+    while let Some(pos) = text.find(['{', '}']) {
+        text = &text[pos..];
+        if let Some(rest) = text
+            .strip_prefix("{goi}")
+            .or_else(|| text.strip_prefix("{Goi}"))
+            .or_else(|| text.strip_prefix("{ten}"))
+        {
+            text = rest;
+        } else {
+            return false;
+        }
+    }
+    true
+}
+fn known_key(key: &str, m: &PackManifest) -> bool {
+    const KEYS: &[&str] = &[
+        "greet.morning",
+        "greet.forenoon",
+        "greet.noon",
+        "greet.afternoon",
+        "greet.evening",
+        "greet.comeback",
+        "idle.chat",
+        "idle.night",
+        "click.busy",
+        "click.burst",
+        "drag.start",
+        "drag.drop",
+        "dock.enter",
+        "work.start",
+        "work.thinking",
+        "work.success",
+        "work.failure",
+        "work.long",
+        "work.multi",
+        "care.late-night",
+        "care.stuck",
+        "care.sit",
+        "work.tool.read",
+        "work.tool.code_edit",
+        "work.tool.search",
+        "work.tool.shell",
+        "work.tool.test",
+        "work.tool.mcp",
+        "work.tool.subagent",
+        "work.tool.other",
+    ];
+    KEYS.contains(&key)
+        || key
+            .strip_prefix("click.")
+            .is_some_and(|id| m.interactions.zones.iter().any(|z| z.id == id))
+        || key
+            .strip_prefix("menu.")
+            .is_some_and(|id| m.interactions.menu.iter().any(|x| x.id == id))
+        || key.strip_prefix("festival.").is_some_and(|id| {
+            m.interactions
+                .calendar
+                .iter()
+                .any(|x| x.poses.iter().any(|p| p == id))
+        })
+}
+pub(crate) fn validate(dialogue: &Dialogue, m: &PackManifest) -> Result<Vec<String>, String> {
+    if dialogue.schema_version != "1.0" {
+        return Err("schema_version phải là 1.0".into());
+    }
+    let valid_address =
+        |s: &str| !s.trim().is_empty() && s.chars().count() <= 48 && s.chars().all(char_ok);
+    let choices: BTreeSet<_> = dialogue.address.choices.iter().collect();
+    if !valid_address(&dialogue.address.default)
+        || choices.len() != dialogue.address.choices.len()
+        || !choices.contains(&dialogue.address.default)
+        || !choices.iter().all(|s| valid_address(s))
+    {
+        return Err("address không hợp lệ".into());
+    }
+    let mut count = 0usize;
+    let mut warnings = Vec::new();
+    for (key, lines) in &dialogue.lines {
+        if !known_key(key, m) {
+            let escaped: String = key
+                .chars()
+                .take(80)
+                .flat_map(char::escape_default)
+                .collect();
+            warnings.push(format!("Khóa thoại không nhận biết: {escaped}"));
+        }
+        count = count.saturating_add(lines.len());
+        if count > 2000 {
+            return Err("quá 2000 câu thoại".into());
+        }
+        for line in lines {
+            if !dialogue_text_ok(&line.text)
+                || !placeholders_ok(&line.text)
+                || line.pose.as_ref().is_some_and(|p| !m.poses.contains_key(p))
+                || !choices
+                    .iter()
+                    .all(|c| dialogue_text_ok(&render_dialogue_text(&line.text, c)))
+            {
+                return Err("câu thoại không hợp lệ".into());
+            }
+        }
+    }
+    Ok(warnings)
+}
