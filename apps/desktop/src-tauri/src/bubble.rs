@@ -623,29 +623,15 @@ pub(super) fn get_user_idle_ms(
     shell: State<'_, Shell>,
 ) -> Result<Option<u64>, &'static str> {
     require_main(window.label())?;
-    use u2ac_desktop::growth::service::{local_time, GrowthService};
-
-    let sample = (|| {
-        let eligible = shell.avatar_visible.load(Ordering::Relaxed)
-            && shell.pack.lock().unwrap().dialogue().is_some()
-            && window.is_visible().map_err(|_| NATIVE_ERROR)?;
-        Ok(shell
-            .bubble
-            .idle
-            .lock()
-            .unwrap()
-            .sample(shell.now(), eligible, || platform_idle_ms(&window)))
-    })();
-    window
-        .state::<Mutex<GrowthService>>()
+    let eligible = shell.avatar_visible.load(Ordering::Relaxed)
+        && shell.pack.lock().unwrap().dialogue().is_some()
+        && window.is_visible().map_err(|_| NATIVE_ERROR)?;
+    Ok(shell
+        .bubble
+        .idle
         .lock()
         .unwrap()
-        .observe_idle(
-            sample.as_ref().ok().copied().flatten(),
-            shell.now(),
-            local_time(),
-        );
-    sample
+        .sample(shell.now(), eligible, || platform_idle_ms(&window)))
 }
 
 fn speech_choices<'a>(

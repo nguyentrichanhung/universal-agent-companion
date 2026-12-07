@@ -18,8 +18,8 @@ use std::{
 use tauri::{
     menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu},
     tray::TrayIconBuilder,
-    App, AppHandle, Emitter, EventTarget, LogicalSize, Manager, PhysicalPosition, WebviewUrl,
-    WebviewWindow, WebviewWindowBuilder, WindowEvent,
+    App, AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, WebviewUrl, WebviewWindow,
+    WebviewWindowBuilder, WindowEvent,
 };
 use tauri_plugin_dialog::{DialogExt, FilePath};
 use u2ac_character_pack::{
@@ -30,12 +30,13 @@ use u2ac_desktop::{
     body::{
         dock_target_on_monitors, on_drag_start, resized_position, still_docked, DockSide, Rect,
     },
-    growth::service::{local_time, receipt_time, GrowthService},
+    growth::service::{local_time, receipt_time, GrowthService, GrowthSummary},
     ingress::{self, ControlMsg, EventInbox},
     notice::{self, NOTICE_WINDOW},
     packs::{self, PackSnapshots, ASSET_ERROR},
     prefs::{self, Prefs},
     runtime::Runtime,
+    user_idle::platform_idle_ms,
 };
 use u2ac_event_protocol::presentation::PresentationState;
 
@@ -51,6 +52,7 @@ const PACK_ITEM_PREFIX: &str = "pack:";
 const PACK_DIR_ERROR: &str = "Không mở được thư mục gói nhân vật";
 static PACK_VERSION: AtomicU64 = AtomicU64::new(1);
 const TICK_MS: u64 = 250;
+const GROWTH_IDLE_SAMPLE_MS: u64 = 5_000;
 const SAVE_DELAY: Duration = Duration::from_millis(500);
 
 struct Shell {
@@ -1427,6 +1429,7 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
     let (control_tx, controls) = mpsc::channel();
     ingress::spawn_with_control(ingress::socket_path(), inbox, status_tx, Some(control_tx));
     let handle = app.handle().clone();
+    let mut next_idle_sample_ms = 0;
     thread::spawn(move || loop {
         let shell = handle.state::<Shell>();
         shell
@@ -1509,16 +1512,7 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
                     if state.lock().unwrap().summary().epoch != update.epoch {
                         return;
                     }
-                    let notebook_open = app.get_webview_window(notebook::LABEL).is_some();
-                    let _ = app.emit_filter(GROWTH_EVENT, update, |target| match target {
-                        EventTarget::Window { label }
-                        | EventTarget::Webview { label }
-                        | EventTarget::WebviewWindow { label }
-                        | EventTarget::AnyLabel { label } => {
-                            label == "main" || (notebook_open && label == notebook::LABEL)
-                        }
-                        _ => false,
-                    });
+                    publish_growth(&app, &update);
                 }
             });
         }
@@ -1527,9 +1521,45 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
             let app = handle.clone();
             let _ = handle.run_on_main_thread(move || sync_notices(&app));
         }
+        let monotonic_ms = shell.now();
+        if monotonic_ms >= next_idle_sample_ms {
+            next_idle_sample_ms = monotonic_ms.saturating_add(GROWTH_IDLE_SAMPLE_MS);
+            let app = handle.clone();
+            let _ = handle.run_on_main_thread(move || observe_growth_idle(&app));
+        }
         shell.settings.lock().unwrap().save_if_due(false);
     });
     Ok(())
+}
+
+fn observe_growth_idle(app: &AppHandle) {
+    // Native platform observation is independent of speech, pack, and attention.
+    let observed = app
+        .get_webview_window("main")
+        .as_ref()
+        .and_then(platform_idle_ms);
+    let shell = app.state::<Shell>();
+    let state = app.state::<Mutex<GrowthService>>();
+    let mut growth = state.lock().unwrap();
+    if !growth.exiting {
+        growth.observe_idle(observed, shell.now(), local_time());
+    }
+}
+
+fn publish_growth(app: &AppHandle, update: &GrowthSummary) {
+    let Ok(payload) = serde_json::to_string(update) else {
+        return;
+    };
+    // Tauri's event bus always matches Any listeners, even with emit_filter.
+    // Dispatch a document event inside each authorized webview instead.
+    let script = format!(
+        "document.dispatchEvent(new CustomEvent('{GROWTH_EVENT}', {{detail: {payload}}}));"
+    );
+    for label in ["main", notebook::LABEL] {
+        if let Some(window) = app.get_webview_window(label) {
+            let _ = window.eval(&script);
+        }
+    }
 }
 
 /// WebKitGTK settings that cut ~10 MiB PSS for the character window (see PERFORMANCE.md);
@@ -1699,6 +1729,113 @@ mod tests {
         assert!(authorize("main", "get_growth_summary").is_ok());
         assert!(authorize("notebook", "export").is_ok());
         assert!(authorize("notebook", "unknown").is_err());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "requires a disposable Xvfb display; run with xvfb-run -a"]
+    fn growth_delivery_excludes_preview_even_with_an_any_listener() {
+        use super::*;
+        assert!(env::var("DISPLAY")
+            .ok()
+            .and_then(|s| s.strip_prefix(':')?.split('.').next()?.parse::<u32>().ok())
+            .is_some_and(|display| display > 0));
+
+        let profile = TestDir::new();
+        let dir = profile.path().to_owned();
+        let (tx, rx) = mpsc::channel();
+        let mut context = tauri::generate_context!();
+        context.config_mut().app.windows.clear();
+        let app = tauri::Builder::default()
+            .any_thread()
+            .setup(move |app| {
+                for label in ["main", notebook::LABEL, "preview"] {
+                    let titles = tx.clone();
+                    WebviewWindowBuilder::new(app, label, WebviewUrl::App("bubble.html".into()))
+                        .visible(false)
+                        .data_directory(dir.join(label))
+                        .on_document_title_changed(move |_, title| {
+                            let _ = titles.send((label, title));
+                        })
+                        .on_page_load(move |window, page| {
+                            if page.event() != tauri::webview::PageLoadEvent::Finished {
+                                return;
+                            }
+                            window.eval(if label == "preview" {
+                                r#"
+                                window.previewGrowthCount = 0;
+                                document.addEventListener('u2ac://growth', () => window.previewGrowthCount++);
+                                window.__TAURI_INTERNALS__.invoke('plugin:event|listen', {
+                                    event: 'u2ac://growth', target: {kind: 'Any'},
+                                    handler: window.__TAURI_INTERNALS__.transformCallback(() => {
+                                        document.title = 'any-' + ++window.previewGrowthCount;
+                                    })
+                                }).then(() => document.title = 'ready', error => document.title = 'ipc-error: ' + String(error));
+                                "#
+                            } else {
+                                r#"
+                                document.addEventListener('u2ac://growth', ({detail}) => {
+                                    document.title = detail.nickname === 'quote: " and \' & <' ? 'received' : 'invalid';
+                                });
+                                document.title = 'ready';
+                                "#
+                            }).unwrap();
+                        })
+                        .build()?;
+                }
+                Ok(())
+            })
+            .build(context)
+            .unwrap();
+        let handle = app.handle().clone();
+        struct ExitOnDrop(AppHandle);
+        impl Drop for ExitOnDrop {
+            fn drop(&mut self) {
+                self.0.exit(0);
+            }
+        }
+        let check = thread::spawn(move || {
+            let _exit = ExitOnDrop(handle.clone());
+            let timeout = Duration::from_secs(20);
+            let wait_for = |expected: &[(&str, &str)]| {
+                let deadline = Instant::now() + timeout;
+                let mut missing = expected.to_vec();
+                while !missing.is_empty() {
+                    let (label, title) = rx
+                        .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                        .unwrap_or_else(|_| panic!("missing webview results: {missing:?}"));
+                    assert!(!title.starts_with("ipc-error:"), "{label}: {title}");
+                    missing.retain(|&(l, t)| l != label || t != title);
+                }
+            };
+            wait_for(&[
+                ("main", "ready"),
+                ("notebook", "ready"),
+                ("preview", "ready"),
+            ]);
+            // Positive control: the preview really does receive Tauri Any events.
+            handle.emit(GROWTH_EVENT, ()).unwrap();
+            wait_for(&[("preview", "any-1")]);
+            let app = handle.clone();
+            handle
+                .run_on_main_thread(move || {
+                    let mut summary = GrowthService::open(None, local_time(), 0).summary();
+                    summary.nickname = "quote: \" and ' & <".into();
+                    publish_growth(&app, &summary);
+                    app.get_webview_window("preview")
+                        .unwrap()
+                        .eval("document.title = 'count-' + window.previewGrowthCount;")
+                        .unwrap();
+                })
+                .unwrap();
+            wait_for(&[
+                ("main", "received"),
+                ("notebook", "received"),
+                ("preview", "count-1"),
+            ]);
+        });
+        app.run_return(|_, _| {});
+        check.join().unwrap();
     }
 
     #[test]

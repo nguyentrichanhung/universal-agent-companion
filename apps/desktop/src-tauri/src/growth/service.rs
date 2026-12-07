@@ -6,7 +6,7 @@ use u2ac_character_pack::{manifest::MenuGrowth, PackView};
 use u2ac_companion_core::growth::{
     grade_result, mood_tier, quest_target, AchievementId, Game, GameResult, Grade, GrowthAction,
     GrowthChange, GrowthCue, GrowthData, GrowthTime, JournalKind, MoodTier, PatZone, QuestId,
-    WeekSignin, ACHIEVEMENTS,
+    Quests, WeekSignin, ACHIEVEMENTS,
 };
 use u2ac_event_protocol::{
     event::{AgentEvent, EventKind, ToolCategory},
@@ -143,6 +143,27 @@ struct Round {
     started_ms: u64,
 }
 
+// The other notebook-only fields update through cues/epoch (journal and
+// achievements) or the existing pack/prefs streams, not this invalidation key.
+#[derive(PartialEq, Eq)]
+struct NotebookProgress {
+    quests: Quests,
+    week: WeekSignin,
+    companion_ms: u64,
+    rewarded_rounds_left: u8,
+}
+
+impl NotebookProgress {
+    fn from_data(data: &GrowthData) -> Self {
+        Self {
+            quests: data.quests.clone(),
+            week: data.week.clone(),
+            companion_ms: data.companion_ms,
+            rewarded_rounds_left: 3_u8.saturating_sub(data.rewarded_rounds.count),
+        }
+    }
+}
+
 pub struct GrowthService {
     store: GrowthStore,
     credited: HashSet<Uuid>,
@@ -155,6 +176,7 @@ pub struct GrowthService {
     staged: Option<(Uuid, GrowthData)>,
     pending: GrowthChange,
     published: GrowthSummary,
+    published_notebook: NotebookProgress,
     epoch: u64,
     pub save_warning: bool,
     pub exiting: bool,
@@ -175,6 +197,7 @@ impl GrowthService {
             );
         }
         let published = projection(store.data(), 0, 0);
+        let published_notebook = NotebookProgress::from_data(store.data());
         let save_warning = store.take_write_warning();
         Self {
             store,
@@ -188,6 +211,7 @@ impl GrowthService {
             staged: None,
             pending: GrowthChange::default(),
             published,
+            published_notebook,
             epoch: 0,
             save_warning,
             exiting: false,
@@ -243,9 +267,6 @@ impl GrowthService {
         let visible_ms = if self.avatar_visible { elapsed } else { 0 };
         self.advanced_ms = self.advanced_ms.max(monotonic_ms);
         self.avatar_visible = avatar_visible;
-        if !avatar_visible {
-            self.high_idle_ms = None;
-        }
         let _ = self.apply(
             GrowthAction::Tick {
                 running_ms: elapsed,
@@ -432,7 +453,6 @@ impl GrowthService {
     pub fn pack_changed(&mut self) {
         self.round = None;
         self.invalidate_dock();
-        self.high_idle_ms = None;
     }
 
     pub fn export(&self) -> Result<String, &'static str> {
@@ -522,11 +542,16 @@ impl GrowthService {
 
     pub fn take_update(&mut self) -> Option<GrowthSummary> {
         let mut next = self.summary();
-        if self.published == next && self.pending == GrowthChange::default() {
+        let notebook = NotebookProgress::from_data(self.store.data());
+        if self.published == next
+            && self.published_notebook == notebook
+            && self.pending == GrowthChange::default()
+        {
             return None;
         }
         next.seq = next.seq.saturating_add(1);
         self.published = next.clone();
+        self.published_notebook = notebook;
         let mut pending = std::mem::take(&mut self.pending);
         let mut distinct = HashSet::new();
         pending.newly_unlocked.retain(|id| distinct.insert(*id));
@@ -838,6 +863,26 @@ mod tests {
     }
 
     #[test]
+    fn a_quest_only_change_invalidates_the_notebook_at_zero_satiety() {
+        let now = time(8);
+        let mut svc = GrowthService::open(None, now, 0);
+        let data = svc.store.data_mut();
+        data.satiety = 0.0;
+        data.quests.slots[1].id = QuestId::Messages5;
+        let initial = svc.take_update().unwrap();
+        let script = u2ac_companion_core::demo_script();
+        svc.on_accepted(&script[1].1, now);
+        assert_eq!(svc.data().quests.slots[1].progress, 1);
+        let next = svc
+            .take_update()
+            .expect("quest progress must invalidate the notebook");
+        assert_eq!(next.seq, initial.seq + 1);
+        assert!(next.cues.is_empty());
+        assert_eq!(next.satiety, initial.satiety);
+        assert!(svc.take_update().is_none());
+    }
+
+    #[test]
     fn reset_preserves_process_dedup_and_cooldowns() {
         let dir = TestDir::new();
         let now = time(8);
@@ -928,6 +973,22 @@ mod tests {
             .confirm_import(preview.token.parse().unwrap(), now, 0)
             .is_err());
         assert_eq!(svc.take_update().unwrap().epoch, 1);
+    }
+
+    #[test]
+    fn native_idle_pair_survives_avatar_hiding_and_pack_changes() {
+        let now = time(8);
+        let mut svc = GrowthService::open(None, now, 0);
+        svc.advance(now, 0, true);
+        svc.observe_idle(Some(7_200_000), 0, now);
+        svc.advance(now, 1_000, false);
+        svc.pack_changed();
+        svc.observe_idle(Some(0), 5_000, now);
+        assert!(svc
+            .data()
+            .achievements
+            .iter()
+            .any(|a| a.id == AchievementId::Comeback));
     }
 
     #[test]
