@@ -6,6 +6,7 @@
   ],
   "permissions": [
     "allow-get-snapshot",
+    "allow-get-weather",
     "allow-get-pack-view",
     "allow-get-prefs",
     "allow-start-drag",

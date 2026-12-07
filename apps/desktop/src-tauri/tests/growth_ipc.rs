@@ -43,6 +43,7 @@ fn app_commands_are_granted_only_to_their_actual_windows() {
             "avatar-commands",
             &[
                 "get_snapshot",
+                "get_weather",
                 "get_pack_view",
                 "get_prefs",
                 "start_drag",
@@ -80,6 +81,11 @@ fn app_commands_are_granted_only_to_their_actual_windows() {
             "notebook-commands",
             &[
                 "get_growth_notebook",
+                "get_prefs",
+                "set_extended_feature",
+                "search_weather_city",
+                "select_weather_city",
+                "set_voice_volume",
                 "signin",
                 "claim_quest",
                 "set_growth_nickname",

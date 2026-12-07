@@ -1,14 +1,17 @@
-use crate::ingress::{EventInbox, IngressStatus, ReceivedEvent};
+use crate::ingress::{mask_hints, EventInbox, IngressStatus, ReceivedEvent};
 use std::vec::IntoIter;
 use u2ac_companion_core::{
     demo_script, present, Connection, Core, NoticeList, Override, Source, UiSnapshot, COMPLETED_MS,
 };
-use u2ac_event_protocol::{event::AgentEvent, presentation::PresentationState};
+use u2ac_event_protocol::{
+    event::AgentEvent, features::HookFeatures, presentation::PresentationState,
+};
 
 const MAX_PREVIEW_MS: u64 = 10_000;
 
 pub struct Runtime {
     core: Core,
+    hooks: HookFeatures,
     queue: EventInbox,
     preview: Option<Override>,
     demo: Option<Demo>,
@@ -21,6 +24,7 @@ impl Runtime {
     pub fn new(start_ms: u64) -> Self {
         Self {
             core: Core::new(start_ms),
+            hooks: HookFeatures::default(),
             queue: EventInbox::new(start_ms),
             preview: None,
             demo: None,
@@ -39,6 +43,17 @@ impl Runtime {
         let seq = self.queue.open_connection();
         self.queue.push(seq, ev);
         self.queue.close_connection(seq);
+    }
+
+    pub fn hook_features(&self) -> HookFeatures {
+        self.hooks
+    }
+
+    pub fn set_hook_features(&mut self, flags: HookFeatures) {
+        self.hooks = flags;
+        self.queue.set_hook_features(flags);
+        self.core
+            .clear_hints(flags.prompt_topics, flags.shell_kinds);
     }
 
     pub fn on_status(&mut self, status: IngressStatus) {
@@ -89,7 +104,12 @@ impl Runtime {
         mut now_ms: u64,
         mut on_accepted: impl FnMut(&AgentEvent, u64),
     ) -> Option<UiSnapshot> {
-        for ReceivedEvent { event, received_ms } in self.queue.drain() {
+        for ReceivedEvent {
+            mut event,
+            received_ms,
+        } in self.queue.drain()
+        {
+            mask_hints(&mut event, self.hooks);
             if self.core.apply(&event, received_ms) {
                 on_accepted(&event, received_ms);
             }
@@ -97,6 +117,7 @@ impl Runtime {
             now_ms = now_ms.max(received_ms);
         }
         let live = self.core.observe(now_ms);
+        self.core.discard_keyword_cues();
         let demo = self.demo.as_mut().and_then(|demo| demo.advance(now_ms));
         let (mut snapshot, overridden) =
             present(&live, demo.as_ref().or(self.preview.as_ref()), now_ms);
@@ -539,4 +560,142 @@ mod tests {
         assert_eq!(runtime.queue.dropped(), 1);
         assert_eq!(runtime.tick(0).unwrap().state, P::Idle);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn accepted_prompt_growth_once() {
+    use crate::growth::service::{local_time, GrowthService};
+    use u2ac_companion_core::growth::AchievementId::{KeywordMaster, Thanks};
+    use u2ac_event_protocol::{event::Keyword, features::HookFeatures};
+    let now = local_time();
+    let unlocked =
+        |growth: &GrowthService, id| growth.data().achievements.iter().any(|a| a.id == id);
+    let flags = HookFeatures {
+        prompt_topics: true,
+        shell_kinds: false,
+    };
+    let prompt = |keywords, id| {
+        let mut event = demo_script()[1].1.clone();
+        event.schema_version = "1.2".into();
+        event.event_id = uuid::Uuid::from_u128(id).to_string();
+        event.payload.keywords = keywords;
+        event
+    };
+    for (keys, expected) in [
+        (vec![Keyword::Thanks], (1, 6, 20, true)),
+        (vec![Keyword::Thanks, Keyword::Cute], (1, 6, 20, true)),
+        (vec![Keyword::Cute], (1, 0, 0, false)),
+    ] {
+        let mut growth = GrowthService::open(None, now, 0);
+        growth.set_prompt_topics(true);
+        let mut runtime = Runtime::new(0);
+        runtime.set_hook_features(flags);
+        let before = growth.data().clone();
+        let event = prompt(keys, 1);
+        for _ in 0..2 {
+            runtime.on_event(event.clone());
+            runtime.tick_with_accepted(0, |event, _| growth.on_accepted(event, now));
+            let after = growth.data();
+            assert_eq!(
+                (
+                    after.keyword_count - before.keyword_count,
+                    after.mood - before.mood,
+                    after.affinity - before.affinity,
+                    unlocked(&growth, Thanks)
+                ),
+                expected
+            );
+        }
+    }
+    let mut growth = GrowthService::open(None, now, 0);
+    growth.set_prompt_topics(true);
+    let mut runtime = Runtime::new(0);
+    runtime.set_hook_features(flags);
+    let initial = growth.data().clone();
+    for i in 1..=10 {
+        runtime.on_event(prompt(vec![Keyword::Cute], i));
+        runtime.tick_with_accepted(0, |event, _| growth.on_accepted(event, now));
+        assert_eq!(unlocked(&growth, KeywordMaster), i == 10);
+    }
+    assert_eq!(
+        (
+            growth.data().keyword_count,
+            growth.data().mood,
+            growth.data().affinity
+        ),
+        (10, initial.mood, initial.affinity)
+    );
+    runtime.on_event(prompt(vec![Keyword::Thanks], 11));
+    runtime.tick_with_accepted(0, |event, _| growth.on_accepted(event, now));
+    assert!(unlocked(&growth, Thanks));
+    runtime.on_event(prompt(vec![Keyword::Thanks], 12));
+    runtime.set_hook_features(HookFeatures::default());
+    growth.set_prompt_topics(false);
+    runtime.tick_with_accepted(0, |event, _| growth.on_accepted(event, now));
+    assert_eq!(growth.data().keyword_count, 11);
+    let view = serde_json::to_value(growth.notebook_view(None, false)).unwrap();
+    for id in ["thanks", "keyword-master"] {
+        assert!(!view["achievements"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|a| a["id"] == id));
+    }
+    assert!(unlocked(&growth, Thanks) && unlocked(&growth, KeywordMaster));
+}
+
+#[cfg(test)]
+#[test]
+fn keyword_cues_expire_on_tick_and_pending_hints_stay_cleared_after_reenable() {
+    use u2ac_event_protocol::{
+        event::{Keyword, Topic},
+        features::HookFeatures,
+    };
+    let flags = HookFeatures {
+        prompt_topics: true,
+        shell_kinds: false,
+    };
+    let prompt = |id| {
+        let mut event = demo_script()[1].1.clone();
+        event.schema_version = "1.2".into();
+        event.event_id = uuid::Uuid::from_u128(id).to_string();
+        event.payload.topic = Some(Topic::Code);
+        event.payload.keywords = vec![Keyword::Cute];
+        event
+    };
+    let mut runtime = Runtime::new(0);
+    runtime.set_hook_features(flags);
+    runtime.on_event(prompt(1));
+    assert!(runtime
+        .tick(1)
+        .unwrap()
+        .context
+        .unwrap()
+        .keyword_cue
+        .is_some());
+    assert!(runtime
+        .tick(2)
+        .unwrap()
+        .context
+        .unwrap()
+        .keyword_cue
+        .is_none());
+    runtime.on_event(prompt(2));
+    runtime.set_hook_features(HookFeatures::default());
+    runtime.set_hook_features(flags);
+    runtime.tick_with_accepted(3, |event, _| {
+        assert!(event.payload.keywords.is_empty());
+        assert!(event.payload.topic.is_none());
+    });
+    runtime.preview(PresentationState::Idle, 10, 4);
+    runtime.on_event(prompt(3));
+    assert!(runtime.tick(4).unwrap().context.is_none());
+    assert!(runtime
+        .tick(14)
+        .unwrap()
+        .context
+        .unwrap()
+        .keyword_cue
+        .is_none());
 }
