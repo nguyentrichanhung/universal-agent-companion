@@ -15,7 +15,7 @@ describe('game reducers', () => {
     const cell = s.board.findIndex(Boolean);
     s = bubblePop(s, cell, 500);
     expect(s.score).toBe(32);
-    const star = { kind: 'star' as const, bornAt: 500 };
+    const star = { kind: 'star' as const, bornAt: 1000 };
     const withStar = { ...s, board: s.board.map((x, i) => i === 0 ? star : x) };
     expect(bubblePop(withStar, 0, 1700).combo).toBe(2);
     expect(bubblePop(withStar, 0, 1701).combo).toBe(1);
@@ -67,5 +67,39 @@ describe('game reducers', () => {
     expect(bubbleTick(bubbleNew(0), 30000, rng).remainingMs).toBe(0);
     expect(catchTick(catchNew(0), 30000, rng).remainingMs).toBe(0);
     expect(memoryTick(memoryNew(0, rng, faces)!, 60000).remainingMs).toBe(0);
+  });
+});
+
+describe('delayed frames and fractional clocks', () => {
+  it('does not move a newly spawned catch item through the previous interval', () => {
+    const s = catchTick(catchNew(0), 9000, rng);
+    expect(s.items).toMatchObject([{ y: -0.06 }]);
+    expect(s.caught + s.missed).toBe(0);
+  });
+  it('does not spawn or resolve collisions at or after the arcade deadline', () => {
+    let draws = 0;
+    const random = () => { draws++; return 0.5; };
+    for (const now of [30000, 31000]) {
+      const bubble = { ...bubbleNew(0), lastAt: 29999, remainingMs: 1, nextSpawnAt: 30000 };
+      const caught = { ...catchNew(0), lastAt: 29999, remainingMs: 1, nextSpawnAt: 30000, items: [{ x: 0.5, y: 0.8695, kind: 'cake' as const, resolved: false }] };
+      expect(bubbleTick(bubble, now, random).board.every(x => x === null)).toBe(true);
+      const end = catchTick(caught, now, random);
+      expect(end).toMatchObject({ score: 0, caught: 0, status: 'ended' });
+      expect(end.items).toHaveLength(1);
+    }
+    expect(draws).toBe(0);
+  });
+  it('still resolves a collision occurring before the deadline on a delayed tick', () => {
+    const s = { ...catchNew(0), lastAt: 29990, remainingMs: 10, nextSpawnAt: 30000, items: [{ x: 0.5, y: 0.869, kind: 'cake' as const, resolved: false }] };
+    expect(catchTick(s, 31000, rng)).toMatchObject({ score: 12, caught: 1, status: 'ended' });
+  });
+  it('calculates the memory bonus from reported integer milliseconds', () => {
+    const s = { ...memoryNew(0, rng, faces)!, status: 'ended' as const, matched: 8, moves: 8, score: 1320 };
+    expect(memoryResult({ ...s, remainingMs: 0.5 })).toMatchObject({ remaining_ms: 0, score: 1320 });
+    expect(memoryResult({ ...s, remainingMs: 1000.5 })).toMatchObject({ remaining_ms: 1000, score: 1325 });
+  });
+  it('does not pop an expired bubble without a tick', () => {
+    const s = { ...bubbleNew(0), board: [{ kind: 'star' as const, bornAt: 500 }, ...Array(15).fill(null)] };
+    expect(bubblePop(s, 0, 1700).score).toBe(0);
   });
 });

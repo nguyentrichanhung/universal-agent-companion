@@ -28,5 +28,5 @@ export function memoryFlip(s: MemoryState, index: number, now: number): MemorySt
   const combo = s.combo + 1, matched = s.matched + 1;
   return { ...s, cards, first: -1, second: -1, moves, matched, combo, comboMax: Math.max(s.comboMax, combo), score: s.score + MEMORY.MATCH_SCORE + MEMORY.COMBO_BONUS * Math.min(combo, MEMORY.COMBO_CAP), remainingMs, lastAt: now, status: matched >= MEMORY.PAIRS ? 'ended' : 'playing' };
 }
-export function memoryResult(s: MemoryState): MemoryResult | null { return s.status === 'ended' ? { game: 'memory', score: s.score + (s.matched >= MEMORY.WIN_PAIRS ? Math.ceil(s.remainingMs / 1000) * MEMORY.TIME_BONUS_PER_SECOND : 0), combo_max: s.comboMax, matched: s.matched, moves: s.moves, remaining_ms: Math.floor(s.remainingMs) } : null; }
+export function memoryResult(s: MemoryState): MemoryResult | null { const remainingMs = Math.floor(s.remainingMs); return s.status === 'ended' ? { game: 'memory', score: s.score + (s.matched >= MEMORY.WIN_PAIRS ? Math.ceil(remainingMs / 1000) * MEMORY.TIME_BONUS_PER_SECOND : 0), combo_max: s.comboMax, matched: s.matched, moves: s.moves, remaining_ms: remainingMs } : null; }
 export function memoryAccuracy(s: MemoryState): number { return s.moves ? Math.round(s.matched / s.moves * 100) : 0; }

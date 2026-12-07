@@ -6,28 +6,30 @@ export type CatchState = { items: CatchItem[]; basketX: number; score: number; c
 export function catchNew(now: number): CatchState { return { items: [], basketX: .5, score: 0, combo: 0, comboAt: 0, comboMax: 0, caught: 0, missed: 0, remainingMs: CATCH.DURATION_MS, nextSpawnAt: now + CATCH.SPAWN_INTERVAL_MS, lastAt: now, status: 'playing' }; }
 export function catchTick(s: CatchState, now: number, rng: Rng): CatchState {
   if (s.status === 'ended') return s;
-  const dt = Math.max(0, now - s.lastAt);
+  const dt = Math.min(s.remainingMs, Math.max(0, now - s.lastAt));
+  const atDeadline = now - s.lastAt >= s.remainingMs;
   const items = s.items.map(item => ({ ...item }));
   let nextSpawnAt = s.nextSpawnAt;
-  if (now >= nextSpawnAt) {
-    const roll = rng();
-    items.push({ kind: roll < CATCH.BOMB_P ? 'bomb' : roll < CATCH.BOMB_P + CATCH.STAR_P ? 'star' : 'cake', x: .08 + .84 * rng(), y: -.06, resolved: false });
-    nextSpawnAt = now + CATCH.SPAWN_INTERVAL_MS;
-  }
   let { score, combo, comboAt, comboMax, caught, missed } = s;
   const speed = CATCH.FALL_BASE + (1 - s.remainingMs / CATCH.DURATION_MS) * (CATCH.FALL_MAX - CATCH.FALL_BASE);
   const nextItems: CatchItem[] = [];
   for (const item of items) {
+    const crossingMs = Math.max(0, (CATCH.BASKET_Y - CATCH.CATCH_BAND - item.y) / speed * 1000);
     item.y += speed * dt / 1000;
-    if (!item.resolved && item.y >= CATCH.BASKET_Y - CATCH.CATCH_BAND) {
+    if (!item.resolved && crossingMs <= dt && (!atDeadline || crossingMs < dt)) {
       item.resolved = true;
       if (Math.abs(item.x - s.basketX) <= CATCH.BASKET_W / 2 + .03) {
         caught++;
         if (item.kind === 'bomb') { combo = 0; comboAt = 0; score = Math.max(0, score + CATCH.BOMB_SCORE); }
-        else { combo = combo > 0 && now - comboAt <= CATCH.COMBO_WINDOW_MS ? combo + 1 : 1; comboAt = now; comboMax = Math.max(comboMax, combo); score += (item.kind === 'star' ? CATCH.STAR_SCORE : CATCH.CAKE_SCORE) + 2 * Math.min(combo, 10); }
+        else { const collisionAt = s.lastAt + dt; combo = combo > 0 && collisionAt - comboAt <= CATCH.COMBO_WINDOW_MS ? combo + 1 : 1; comboAt = collisionAt; comboMax = Math.max(comboMax, combo); score += (item.kind === 'star' ? CATCH.STAR_SCORE : CATCH.CAKE_SCORE) + 2 * Math.min(combo, 10); }
       } else { missed++; if (item.kind !== 'bomb') { combo = 0; comboAt = 0; } }
     }
     if (!item.resolved && item.y < 1.05) nextItems.push(item);
+  }
+  if (!atDeadline && now >= nextSpawnAt) {
+    const roll = rng();
+    nextItems.push({ kind: roll < CATCH.BOMB_P ? 'bomb' : roll < CATCH.BOMB_P + CATCH.STAR_P ? 'star' : 'cake', x: .08 + .84 * rng(), y: -.06, resolved: false });
+    nextSpawnAt = now + CATCH.SPAWN_INTERVAL_MS;
   }
   const remainingMs = Math.max(0, s.remainingMs - dt);
   return { ...s, items: nextItems, score, combo, comboAt, comboMax, caught, missed, nextSpawnAt, remainingMs, lastAt: now, status: remainingMs === 0 ? 'ended' : 'playing' };

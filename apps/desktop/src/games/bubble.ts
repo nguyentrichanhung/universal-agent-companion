@@ -8,9 +8,12 @@ export function bubbleNew(now: number): BubbleState {
 }
 export function bubbleTick(s: BubbleState, now: number, rng: Rng): BubbleState {
   if (s.status === 'ended') return s;
-  const board = s.board.map(b => b && now - b.bornAt >= (b.kind === 'star' ? GAME.STAR_LIFE_MS : GAME.BUBBLE_LIFE_MS) ? null : b);
+  const elapsed = Math.max(0, now - s.lastAt);
+  const atDeadline = elapsed >= s.remainingMs;
+  const simulationTime = s.lastAt + Math.min(elapsed, s.remainingMs);
+  const board = s.board.map(b => b && simulationTime - b.bornAt >= (b.kind === 'star' ? GAME.STAR_LIFE_MS : GAME.BUBBLE_LIFE_MS) ? null : b);
   let nextSpawnAt = s.nextSpawnAt;
-  if (now >= nextSpawnAt) {
+  if (!atDeadline && now >= nextSpawnAt) {
     const empty = board.flatMap((b, i) => b === null ? [i] : []);
     if (empty.length) {
       const cell = empty[Math.floor(rng() * empty.length)];
@@ -29,6 +32,7 @@ export function bubblePop(s: BubbleState, cell: number, now: number): BubbleStat
   if (!Number.isInteger(cell) || !s.board[cell]) return s;
   const bubble = s.board[cell]!;
   const board = s.board.slice(); board[cell] = null;
+  if (now - bubble.bornAt >= (bubble.kind === 'star' ? GAME.STAR_LIFE_MS : GAME.BUBBLE_LIFE_MS)) return { ...s, board, remainingMs, lastAt: now };
   if (bubble.kind === 'bomb') return { ...s, board, remainingMs, lastAt: now, combo: 0, comboAt: 0 };
   const combo = s.combo > 0 && now - s.comboAt <= GAME.COMBO_WINDOW_MS ? s.combo + 1 : 1;
   return { ...s, board, remainingMs, lastAt: now, combo, comboAt: now, comboMax: Math.max(s.comboMax, combo), score: s.score + (bubble.kind === 'star' ? GAME.STAR_SCORE : GAME.BASE) + 2 * Math.min(combo, GAME.COMBO_CAP) };
