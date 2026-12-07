@@ -8,6 +8,86 @@
     ]
   },
   "lines": {
+    "growth.levelup": [
+      {"text": "Em lên thêm một cấp rồi nè, {goi}! Em đánh dấu vào góc sổ nhé.", "when": {"bond_min": 3}},
+      {"text": "Thêm một bậc nữa rồi. Em mời {goi} xem nét vẽ mới!"},
+      {"text": "Em vừa nhích lên một cấp, suýt làm rơi cây bút vì vui."},
+      {"text": "{Goi} ơi, trang sổ của em có thêm một dấu mốc rồi."},
+      {"text": "Em cất cái dấu mốc này cạnh chồng giấy của {goi} nha."},
+      {"text": "Một cấp mới! Em đứng thẳng thử xem có cao hơn tí nào không."}
+    ],
+    "growth.achievement": [
+      {"text": "Em vừa nhận một thành tựu, {goi} xem chiếc huy hiệu này nè.", "when": {"mood": "high"}},
+      {"text": "Có thêm một dấu sao trong sổ rồi. Em lau kính cho nhìn rõ nhé."},
+      {"text": "Em ghi được một thành tựu mới, chữ hơi nghiêng vì em vui quá."},
+      {"text": "{Goi} ơi, góc sổ vừa có thêm một kỷ niệm nhỏ."},
+      {"text": "Em đặt huy hiệu mới lên bàn, ngay cạnh cái kẹp giấy xanh."},
+      {"text": "Một thành tựu nữa nè! Em xin vỗ tay khẽ thôi."}
+    ],
+    "growth.signin": [
+      {"text": "Hôm nay em đánh dấu một ô trên lịch cùng {goi} nha.", "when": {"night": false}},
+      {"text": "Em vừa lật lịch sang hôm nay, tờ giấy còn thơm mùi mới."},
+      {"text": "{Goi} ghé rồi nè, em chấm một chấm nhỏ lên lịch nhé."},
+      {"text": "Một ngày mới có mặt trong sổ rồi. Em để bút lại chỗ cũ đây."},
+      {"text": "Em ghi ngày hôm nay bằng nét mực xanh cho dễ tìm."},
+      {"text": "Lịch có thêm một dấu chấm, em suýt chấm nhầm lên bàn."}
+    ],
+    "growth.quest": [
+      {"text": "Em đã ghi xong việc này vào sổ, {goi} xem nè."},
+      {"text": "Một ô trong danh sách vừa được đánh dấu. Em cất bút thôi."},
+      {"text": "{Goi} ơi, việc này có dấu hoàn thành rồi nhé."},
+      {"text": "Em gạch một nét dưới việc vừa xong, thước vẫn thẳng!"},
+      {"text": "Danh sách nhẹ đi một dòng rồi, em để chỗ trống cho lần sau."},
+      {"text": "Em đóng quyển sổ lại một nhịp, việc này đã xong rồi."}
+    ],
+    "growth.hungry": [
+      {"text": "Em hơi đói một chút, lát nữa có gì ăn cũng vui nè {goi}.", "when": {"satiety_below": 30}},
+      {"text": "Bụng em vừa kêu khe khẽ, em sẽ ngồi nghỉ một lát."},
+      {"text": "Em nghĩ đến một chiếc bánh nhỏ, rồi lại nghĩ đến hai chiếc."},
+      {"text": "Hình như tới lúc em ăn nhẹ rồi, {goi} cứ thong thả nha."},
+      {"text": "Em ngắm cái đĩa trống và tưởng tượng một miếng bánh giòn."},
+      {"text": "Em hơi thèm bữa nhẹ thôi, chưa cần vội đâu {goi}."}
+    ],
+    "growth.egg": [
+      {"text": "{Goi} tìm thấy điều bí mật rồi nè! Em giấu kỹ lắm đó."},
+      {"text": "Bất ngờ chưa! Em để trái tim nhỏ ở đây từ nãy giờ."},
+      {"text": "Em định giữ bí mật lâu hơn, mà cái mặt em khai hết rồi."},
+      {"text": "Một góc bí mật mở ra rồi, {goi} nhìn thấy không?"},
+      {"text": "Em tặng {goi} một trái tim giấu sau trang sổ nhé."},
+      {"text": "Bí mật bé xíu này cuối cùng cũng được gặp {goi}!"}
+    ],
+    "game.win": [
+      {"text": "{Goi} thắng rồi nè! Em xin vỗ tay một cái thật giòn."},
+      {"text": "Ván này {goi} chơi giỏi quá, em suýt quên cả chớp mắt."},
+      {"text": "Có một chiến thắng nhỏ! Em cất niềm vui vào góc bàn nhé."},
+      {"text": "{Goi} đạt kết quả thắng rồi, em đánh dấu vào trang vui nha."},
+      {"text": "Điểm của {goi} đẹp quá! Cây bút bên cạnh cũng suýt nhảy theo."},
+      {"text": "Thắng rồi nè, em giơ chiếc cốc lên mừng {goi} nhé."}
+    ],
+    "game.draw": [
+      {"text": "Ván này được mức hòa rồi, {goi} nghỉ tay một chút nha."},
+      {"text": "Kết quả hòa nè, em đặt dấu chấm nhỏ lên trang sổ nhé."},
+      {"text": "{Goi} vừa xong một ván hòa, em kê lại cái ghế cho dễ ngồi."},
+      {"text": "Mức hòa rồi nè, {goi} muốn chơi tiếp lúc nào cũng được."},
+      {"text": "Ván này dừng ở mức hòa, em cất bút sang bên cho rộng bàn."},
+      {"text": "Em ghi kết quả hòa vào sổ nhé, nét chữ lần này ngay ngắn ghê."}
+    ],
+    "game.lose": [
+      {"text": "Ván này {goi} chưa thắng, nghỉ một chút rồi chơi tiếp cũng được nha."},
+      {"text": "Chưa đạt lần này thôi, em vẫn ngồi đây cùng {goi} nè."},
+      {"text": "Kết quả chưa như ý rồi, em rót cho {goi} một cốc nước nhé."},
+      {"text": "Lần này chưa thắng, {goi} cứ thong thả nha. Em dọn bàn một chút."},
+      {"text": "Em ghi nhớ ván này bằng một nét bút nhỏ, lần sau lại thử nhé."},
+      {"text": "Chưa được ván này cũng không sao, em chừa chỗ cho {goi} nghỉ tay."}
+    ],
+    "game.start": [
+      {"text": "Em sẵn sàng chơi rồi, {goi} chọn lúc bắt đầu nha."},
+      {"text": "Bàn chơi đã dọn xong, em ngồi ngay ngắn chờ lượt đầu."},
+      {"text": "Em mở ván mới nhé! Em đặt cốc nước sang bên trước."},
+      {"text": "{Goi} ơi, em đã chuẩn bị chỗ cho một ván chơi nhỏ."},
+      {"text": "Em thử khởi động tay một cái, suýt gõ vào mép bàn."},
+      {"text": "Ván mới sắp bắt đầu rồi, em để bút xuống đây nha."}
+    ],
     "greet.morning": [
       {"text": "{Goi} dậy rồi nè! Em cũng vừa khởi động xong, còn thiếu mỗi ly cà phê.", "pose": "daily-coffee"},
       {"text": "Chào buổi sáng {goi}! Em đã mở mắt, còn tóc em thì chưa chịu vào nếp."},
@@ -82,7 +162,7 @@
       {"text": "{Goi} ơi, em mới vẽ cái bánh lên giấy ghi chú. Hóa ra nhìn lâu vẫn không no."},
       {"text": "Em vừa bắt gặp một hạt mè trong ngăn bút. Không ai nhận, em đoán nó đi lạc từ ổ bánh."},
       {"text": "Em vẽ hoa bằng bút chì thôi. Lỡ vẽ sai, hoa còn có đường mọc lại."},
-      {"text": "Bàn bên này hết tiếng động rồi, nghe được cả tiếng em bẻ góc tờ nháp."},
+      {"text": "Bàn bên này hết tiếng động rồi, nghe được cả tiếng em bẻ góc tờ nháp.", "pose": "meme-cry", "when": {"mood": "low"}},
       {"text": "Em gấp dấu sách hình tai thỏ. Kẹp vô mới biết quyển sổ có tai cũng dễ thương."},
       {"text": "Ngăn kéo có một viên bi. Mỗi lần em mở là nó chạy ra chào trước."},
       {"text": "Cái cốc có hình con vịt. Rót nước vào rồi em mới thấy nó biết bơi."},
@@ -192,7 +272,7 @@
       {"text": "Em tưởng có cái lá rơi trúng tóc. Hóa ra là {goi} bấm."},
       {"text": "{Goi} xem có cái kẹp nào tuột không? Em nghe bên trái nhẹ hẳn."},
       {"text": "Em mới rẽ ngôi xong. Giờ ngôi mới nằm ở đâu thì phải soi gương lại."},
-      {"text": "Ấm áp ghê. Em xin đứng yên thêm một nhịp thôi nha."},
+      {"text": "Ấm áp ghê. Em xin đứng yên thêm một nhịp thôi nha.", "pose": "meme-cry", "when": {"mood": "low"}},
       {"text": "Khoan, em giữ cái nơ đã. Rồi, {goi} bấm tiếp được rồi đó."}
     ],
     "click.belly": [
