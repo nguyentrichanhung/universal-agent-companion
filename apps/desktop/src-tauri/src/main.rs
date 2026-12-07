@@ -1,3 +1,5 @@
+mod bubble;
+
 use serde::Serialize;
 use std::{
     collections::HashMap,
@@ -17,7 +19,9 @@ use tauri::{
     WebviewWindowBuilder, WindowEvent,
 };
 use tauri_plugin_dialog::{DialogExt, FilePath};
-use u2ac_character_pack::{recover, PackEntry, PackView, ValidPack, BUNDLED_ID};
+use u2ac_character_pack::{
+    dialogue::Dialogue, recover, PackEntry, PackView, ValidPack, BUNDLED_ID,
+};
 use u2ac_companion_core::{NoticeList, Source, UiSnapshot};
 use u2ac_desktop::{
     body::{
@@ -33,6 +37,7 @@ use u2ac_event_protocol::presentation::PresentationState;
 
 const NOTICES_EVENT: &str = "u2ac://notices";
 const SNAPSHOT_EVENT: &str = "u2ac://snapshot";
+const AVATAR_VISIBLE_EVENT: &str = "u2ac://avatar-visible";
 const PREFS_EVENT: &str = "u2ac://prefs";
 const PACK_EVENT: &str = "u2ac://pack";
 const IMPORT_PACK: &str = "import-pack";
@@ -53,6 +58,9 @@ struct Shell {
     motion: CheckMenuItem<tauri::Wry>,
     sizes: Vec<CheckMenuItem<tauri::Wry>>,
     clicks: AtomicU64,
+    avatar_visible: AtomicBool,
+    bubble: bubble::Bubble,
+    speech_tray: bubble::SpeechTray,
 }
 
 // One or two live values at a time; boxing the view would only add indirection.
@@ -73,6 +81,13 @@ enum PackOutput {
 }
 
 impl PackOutput {
+    fn dialogue(&self) -> Option<&Dialogue> {
+        match self {
+            Self::Loaded { view, .. } => view.dialogue.as_ref(),
+            Self::Missing { .. } => None,
+        }
+    }
+
     fn warnings(&self) -> &[String] {
         match self {
             Self::Loaded { view, .. } => &view.warnings,
@@ -200,6 +215,10 @@ impl Settings {
 }
 
 impl Shell {
+    fn selected_pack(&self) -> Option<String> {
+        self.pack.lock().unwrap().selected_id().map(str::to_owned)
+    }
+
     fn now(&self) -> u64 {
         self.inbox.now_ms()
     }
@@ -224,8 +243,12 @@ fn log_snapshot(snapshot: &UiSnapshot) {
 }
 
 #[tauri::command]
-fn get_snapshot(shell: tauri::State<'_, Shell>) -> UiSnapshot {
-    shell.presentation.lock().unwrap().1.clone()
+fn get_snapshot(
+    window: WebviewWindow,
+    shell: tauri::State<'_, Shell>,
+) -> Result<UiSnapshot, &'static str> {
+    require_window(&window, "main")?;
+    Ok(shell.presentation.lock().unwrap().1.clone())
 }
 
 #[tauri::command]
@@ -243,30 +266,54 @@ fn notice_change_event(change: Option<NoticeList>) -> Option<(&'static str, &'st
 }
 
 fn sync_notices(app: &AppHandle) {
-    if let Some(shell) = app.try_state::<Shell>() {
-        notice::sync_notice_window(app, &shell.current_notices());
+    if let (Some(shell), Some(main)) = (app.try_state::<Shell>(), app.get_webview_window("main")) {
+        let list = shell.current_notices();
+        let visible = shell.avatar_visible.load(Ordering::Relaxed);
+        if visible {
+            let prefs = shell.settings.lock().unwrap().prefs.clone();
+            shell.bubble.sync(&main, &prefs, &list);
+        }
+        // Give the notice priority before mapping it at its new position.
+        notice::sync_visibility(&main, &list, visible);
     }
 }
 
-fn set_avatar_visibility(app: &AppHandle, window: &WebviewWindow, visible: bool) {
-    let result = if visible {
-        window.show()
+fn set_avatar_visibility(
+    app: &AppHandle,
+    window: &WebviewWindow,
+    visible: bool,
+) -> tauri::Result<()> {
+    let shell = app.state::<Shell>();
+    if visible {
+        window.show()?;
     } else {
-        window.hide()
-    };
-    if result.is_ok() {
-        notice::sync_visibility(window, &app.state::<Shell>().current_notices(), visible);
+        let _ = shell.bubble.hard_hide();
+        window.hide()?;
     }
+    if shell.avatar_visible.swap(visible, Ordering::Relaxed) != visible {
+        let _ = app.emit_to("main", AVATAR_VISIBLE_EVENT, visible);
+    }
+    sync_notices(app);
+    Ok(())
 }
 
 #[tauri::command]
-fn get_pack_view(shell: tauri::State<'_, Shell>) -> PackOutput {
-    shell.pack.lock().unwrap().clone()
+fn get_pack_view(
+    window: WebviewWindow,
+    shell: tauri::State<'_, Shell>,
+) -> Result<PackOutput, &'static str> {
+    require_avatar_or_preview(&window)?;
+    Ok(shell.pack.lock().unwrap().clone())
 }
 
 #[tauri::command]
-fn get_prefs(shell: tauri::State<'_, Shell>) -> Prefs {
-    shell.settings.lock().unwrap().prefs.clone()
+fn get_prefs(window: WebviewWindow, shell: tauri::State<'_, Shell>) -> Result<Prefs, &'static str> {
+    require_avatar_or_preview(&window)?;
+    Ok(shell.settings.lock().unwrap().prefs.clone())
+}
+
+fn require_avatar_or_preview(window: &WebviewWindow) -> Result<(), &'static str> {
+    require_window(window, "main").or_else(|_| require_window(window, "preview"))
 }
 
 fn require_window(window: &WebviewWindow, label: &str) -> Result<(), &'static str> {
@@ -475,6 +522,7 @@ fn change_motion(app: &AppHandle, on: bool) {
         settings.changed();
         settings.prefs.clone()
     };
+    sync_notices(app);
     let _ = shell.motion.set_checked(on);
     let _ = app.emit(PREFS_EVENT, updated);
 }
@@ -581,6 +629,7 @@ fn dock_on_drop(
         settings.changed();
         settings.prefs.clone()
     };
+    sync_notices(window.app_handle());
     let _ = window.app_handle().emit(PREFS_EVENT, updated);
     Ok(side)
 }
@@ -599,6 +648,7 @@ fn start_drag(window: WebviewWindow) -> Result<(), &'static str> {
         }
     };
     if let Some(updated) = updated {
+        sync_notices(window.app_handle());
         let _ = window.app_handle().emit(PREFS_EVENT, updated);
     }
     let result = window.start_dragging();
@@ -652,10 +702,10 @@ fn pose_menu_event(app: &AppHandle, id: &str) -> bool {
 }
 
 #[tauri::command]
-fn report_click(window: WebviewWindow, shell: tauri::State<'_, Shell>) {
-    if window.label() == "main" {
-        eprintln!("CLICK {}", shell.clicks.fetch_add(1, Ordering::Relaxed) + 1);
-    }
+fn report_click(window: WebviewWindow, shell: tauri::State<'_, Shell>) -> Result<(), &'static str> {
+    require_window(&window, "main")?;
+    eprintln!("CLICK {}", shell.clicks.fetch_add(1, Ordering::Relaxed) + 1);
+    Ok(())
 }
 
 fn set_click_through(app: &AppHandle, value: Option<bool>) {
@@ -669,6 +719,9 @@ fn set_click_through(app: &AppHandle, value: Option<bool>) {
                 settings.changed();
                 settings.prefs.clone()
             };
+            if next {
+                let _ = shell.bubble.hard_hide();
+            }
             let _ = app.emit(PREFS_EVENT, updated);
         }
     }
@@ -850,7 +903,8 @@ fn pack_menu_event(app: &AppHandle, id: &str) {
     let shell = app.state::<Shell>();
     let tray = &shell.character_tray;
     if tray.busy.swap(true, Ordering::Relaxed) {
-        tray.restore_checks(shell.pack.lock().unwrap().selected_id(), None);
+        let selected = shell.selected_pack();
+        tray.restore_checks(selected.as_deref(), None);
         return;
     }
     // `busy` rejects overlapping actions. The import row is never disabled on its own:
@@ -952,7 +1006,8 @@ fn run_pack_action(app: AppHandle, action: PackAction) {
             let _ = app.run_on_main_thread(move || {
                 let shell = handle.state::<Shell>();
                 let tray = &shell.character_tray;
-                tray.restore_checks(shell.pack.lock().unwrap().selected_id(), None);
+                let selected = shell.selected_pack();
+                tray.restore_checks(selected.as_deref(), None);
                 tray.end_action();
             });
             return;
@@ -980,6 +1035,7 @@ fn finish_pack_action(
     let shell = app.state::<Shell>();
     let tray = &shell.character_tray;
     let notice = packs::publish_switch(imported, result, |view| {
+        let _ = shell.bubble.hard_hide();
         shell.settings.lock().unwrap().prefs.active_pack =
             (view.id != BUNDLED_ID).then(|| view.id.clone());
         let output = PackOutput::Loaded {
@@ -987,20 +1043,23 @@ fn finish_pack_action(
             selectable: true,
         };
         *shell.pack.lock().unwrap() = output.clone();
+        if let Some(main) = app.get_webview_window("main") {
+            update_speech(&main);
+        }
         let _ = app.emit(PACK_EVENT, output);
     });
     *tray.notice.lock().unwrap() = Some(notice);
-    let pack = shell.pack.lock().unwrap();
+    let selected = shell.selected_pack();
+    let selected = selected.as_deref();
     if let Some(entries) = entries {
-        if tray.rebuild(app, entries, pack.selected_id()).is_err() {
+        if tray.rebuild(app, entries, selected).is_err() {
             eprintln!("Không cập nhật được menu Nhân vật");
-            tray.restore_checks(pack.selected_id(), None);
+            tray.restore_checks(selected, None);
         }
     } else {
         // Native rows toggle before the event; a refused action keeps the previous selection.
-        tray.restore_checks(pack.selected_id(), invalid);
+        tray.restore_checks(selected, invalid);
     }
-    drop(pack);
     tray.end_action();
     refresh_status(app);
 }
@@ -1046,6 +1105,28 @@ fn status_text(error: Option<&str>, warnings: &[String], pack_notice: Option<&st
         .chain(pack_notice)
         .collect::<Vec<_>>()
         .join(" · ")
+}
+
+fn update_speech(main: &WebviewWindow) {
+    let app = main.app_handle();
+    let shell = app.state::<Shell>();
+    let address = shell
+        .pack
+        .lock()
+        .unwrap()
+        .dialogue()
+        .map(|d| d.address.clone());
+    let prefs = shell.settings.lock().unwrap().prefs.clone();
+    if shell.bubble.set_enabled(main, address.is_some()).is_err() {
+        eprintln!("Không tạo hoặc đóng được cửa sổ lời thoại");
+    }
+    if shell
+        .speech_tray
+        .rebuild(app, address.as_ref(), &prefs)
+        .is_err()
+    {
+        eprintln!("Không cập nhật được menu Lời thoại");
+    }
 }
 
 fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
@@ -1151,6 +1232,7 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
         ),
         pack.selected_id(),
     )?;
+    let speech_tray = bubble::SpeechTray::new(app.handle())?;
     let menu = Menu::with_items(
         app,
         &[
@@ -1160,6 +1242,7 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
             &motion,
             &size_menu,
             &character_tray.menu,
+            &speech_tray.menu,
             &status,
             &quit,
         ],
@@ -1175,7 +1258,11 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
         motion,
         sizes,
         clicks: AtomicU64::new(0),
+        avatar_visible: AtomicBool::new(false),
+        bubble: bubble::Bubble::default(),
+        speech_tray,
     });
+    update_speech(&main);
     let icon = app
         .default_window_icon()
         .ok_or_else(|| io::Error::other("Không có biểu tượng khay"))?;
@@ -1187,9 +1274,8 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
             "click" => set_click_through(app, None),
             "visibility" => {
                 if let Some(window) = app.get_webview_window("main") {
-                    if let Ok(visible) = window.is_visible() {
-                        set_avatar_visibility(app, &window, !visible);
-                    }
+                    let visible = app.state::<Shell>().avatar_visible.load(Ordering::Relaxed);
+                    let _ = set_avatar_visibility(app, &window, !visible);
                 }
             }
             "preview" => {
@@ -1221,7 +1307,7 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
                 app.exit(0);
             }
             id if id == IMPORT_PACK || id.starts_with(PACK_ITEM_PREFIX) => pack_menu_event(app, id),
-            _ => (),
+            id => bubble::SpeechTray::handle_event(app, id),
         })
         .build(app)?;
 
@@ -1229,7 +1315,7 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(target_os = "linux")]
     main.set_focusable(false)?;
     // Map only after GTK has applied the frameless window configuration.
-    main.show()?;
+    set_avatar_visibility(app.handle(), &main, true)?;
     let (status_tx, statuses) = mpsc::channel();
     let (control_tx, controls) = mpsc::channel();
     ingress::spawn_with_control(ingress::socket_path(), inbox, status_tx, Some(control_tx));
@@ -1250,24 +1336,39 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
         }
         let ingress_status = statuses.try_iter().last();
         let status_changed = ingress_status.is_some();
-        let (snapshot, notices) = {
+        let (snapshot, presentation_changed, notices) = {
             let mut presentation = shell.presentation.lock().unwrap();
             if let Some(incoming) = ingress_status {
                 presentation.0.on_status(incoming);
             }
             let snapshot = presentation.0.tick(shell.now());
+            let presentation_changed = snapshot.as_ref().is_some_and(|snapshot| {
+                (presentation.1.state, presentation.1.source) != (snapshot.state, snapshot.source)
+            });
             if let Some(snapshot) = &snapshot {
                 presentation.1 = snapshot.clone();
             }
-            (snapshot, presentation.0.notices(shell.now()))
+            (
+                snapshot,
+                presentation_changed,
+                presentation.0.notices(shell.now()),
+            )
         };
         if status_changed {
             let app = handle.clone();
             let _ = handle.run_on_main_thread(move || refresh_status(&app));
         }
         if let Some(snapshot) = snapshot {
-            log_snapshot(&snapshot);
-            let _ = handle.emit_to("main", SNAPSHOT_EVENT, snapshot);
+            if presentation_changed {
+                log_snapshot(&snapshot);
+            }
+            let app = handle.clone();
+            let _ = handle.run_on_main_thread(move || {
+                if bubble::attention(&snapshot) {
+                    let _ = app.state::<Shell>().bubble.hard_hide();
+                }
+                let _ = app.emit_to("main", SNAPSHOT_EVENT, snapshot);
+            });
         }
         if let Some((target, name, payload)) = notice_change_event(notices) {
             let _ = handle.emit_to(target, name, payload);
@@ -1314,7 +1415,13 @@ fn main() -> tauri::Result<()> {
             start_drag,
             dock_on_drop,
             report_click,
-            show_pose_menu
+            show_pose_menu,
+            bubble::show_bubble,
+            bubble::hide_bubble,
+            bubble::get_user_idle_ms,
+            bubble::get_avatar_visible,
+            bubble::set_bubble_system_motion,
+            bubble::try_dialogue
         ])
         .on_menu_event(|app, event| {
             pose_menu_event(app, event.id().as_ref());
@@ -1340,7 +1447,7 @@ fn main() -> tauri::Result<()> {
                         api.prevent_close();
                         let app = window.app_handle();
                         if let Some(main) = app.get_webview_window("main") {
-                            set_avatar_visibility(app, &main, false);
+                            let _ = set_avatar_visibility(app, &main, false);
                         }
                     }
                     _ => (),
