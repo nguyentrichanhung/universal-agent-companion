@@ -46,7 +46,7 @@ describe('dialogue schemas', () => {
   });
 
   it('rejects blank, control, bidi, and path characters in address and text', () => {
-    for (const value of ['   ', '\u00a0\u3000', 'a\n', 'a\u0085b', 'a\u202eb', 'a\u200eb', 'a\u2069b', 'a/b', 'a\\b']) {
+    for (const value of ['   ', '\u00a0\u3000', 'a\n', 'a\u0085b', 'a\u202eb', 'a\u061cb', 'a\u2028b', 'a\u2029b', 'a\u200eb', 'a\u2069b', 'a/b', 'a\\b']) {
       expect(viewOk({ ...view, dialogue: { ...parsed, address: { ...parsed.address, default: value } } }), JSON.stringify(value)).toBe(false);
       expect(viewOk({ ...view, dialogue: { ...parsed, address: { ...parsed.address, choices: [value] } } }), JSON.stringify(value)).toBe(false);
       expect(viewOk({ ...view, dialogue: { ...parsed, lines: { key: [{ text: value }] } } }), JSON.stringify(value)).toBe(false);
