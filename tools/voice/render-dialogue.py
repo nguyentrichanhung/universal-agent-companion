@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build content-addressed, offline Rose voice clips."""
 import argparse
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import hashlib
 import importlib.metadata
 import json
@@ -16,15 +16,27 @@ MAX_CLIP = 256 * 1024
 MAX_TOTAL = 28 * 1024 * 1024
 
 @dataclass(frozen=True)
+class CloneReference:
+    audio: Path = field(repr=False)
+    text: str = field(repr=False)
+    audio_sha256: str
+    text_sha256: str
+
+@dataclass(frozen=True)
 class VoiceProfile:
     model: str
     revision: str
-    instruct: str
+    instruct: str | None
     seed: int
     runtime: tuple[str, str, str, str]
+    clone: CloneReference | None = None
 
 def clip_identity(text, address, profile):
-    parts = ['rose-voice-v1', text, address, profile.model, profile.revision, profile.instruct, profile.seed, list(profile.runtime), 'Vietnamese', FFMPEG_ARGS]
+    recipe, source = 'rose-voice-v1', profile.instruct
+    if profile.clone is not None:
+        recipe = 'rose-voice-clone-v1'
+        source = [profile.clone.audio_sha256, profile.clone.text_sha256]
+    parts = [recipe, text, address, profile.model, profile.revision, source, profile.seed, list(profile.runtime), 'Vietnamese', FFMPEG_ARGS]
     digest = hashlib.sha256(json.dumps(parts, ensure_ascii=False, separators=(',', ':')).encode('utf-8')).digest()
     return digest.hex(), int.from_bytes(digest[:8], 'big') & ((1 << 63) - 1)
 
@@ -155,9 +167,25 @@ def make_encoder(profile):
     snapshot = snapshot_download(profile.model, revision=profile.revision, local_files_only=True)
     model = OmniVoice.from_pretrained(snapshot, revision=profile.revision, local_files_only=True, device_map='cuda', torch_dtype=torch.float16)
     if model.sampling_rate != 24000: raise ValueError('unexpected model sample rate')
+    if profile.clone is None:
+        voice = {'instruct': profile.instruct}
+    else:
+        ref = profile.clone
+        # Do not chain errors that may contain the reference path or transcript.
+        try:
+            prompt = model.create_voice_clone_prompt(str(ref.audio), ref.text, preprocess_prompt=True)
+        except Exception:
+            raise RuntimeError('cannot prepare clone prompt; check the reference audio and transcript') from None
+        try:
+            audio_sha256 = hashlib.sha256(ref.audio.read_bytes()).hexdigest()
+        except OSError:
+            raise ValueError('cannot re-read --ref-audio after preparing the clone prompt') from None
+        if audio_sha256 != ref.audio_sha256:
+            raise ValueError('reference audio changed while preparing the clone prompt')
+        voice = {'voice_clone_prompt': prompt}
     def encode(text, profile, seed, path):
         torch.manual_seed(seed)
-        audio = model.generate(text=text, language='Vietnamese', instruct=profile.instruct, speed=1.0, normalize_text=True)[0]
+        audio = model.generate(text=text, language='Vietnamese', speed=1.0, normalize_text=True, **voice)[0]
         pcm = np.asarray(audio, dtype='<f4')
         if pcm.ndim != 1 or not np.isfinite(pcm).all(): raise ValueError('invalid model waveform')
         subprocess.run(['ffmpeg', '-v', 'error', '-y', *FFMPEG_ARGS, str(path)], input=np.ascontiguousarray(pcm).tobytes(), check=True)
@@ -165,12 +193,32 @@ def make_encoder(profile):
 
 def main():
     parser = argparse.ArgumentParser()
-    for flag in ('dialogue', 'out', 'model', 'revision', 'instruct', 'seed'): parser.add_argument('--' + flag, required=True, type=int if flag == 'seed' else str)
+    for flag in ('dialogue', 'out', 'model', 'revision', 'seed'): parser.add_argument('--' + flag, required=True, type=int if flag == 'seed' else str)
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument('--instruct')
+    source.add_argument('--ref-audio', type=Path)
+    parser.add_argument('--ref-text-file', type=Path, help='UTF-8 transcript; required with --ref-audio only')
     parser.add_argument('--samples', type=int)
     parser.add_argument('--check', action='store_true')
     args = parser.parse_args()
+    if (args.ref_audio is None) != (args.ref_text_file is None):
+        parser.error('--ref-audio and --ref-text-file must be used together')
+    clone = None
+    if args.ref_audio is not None:
+        try:
+            audio_sha256 = hashlib.sha256(args.ref_audio.read_bytes()).hexdigest()
+        except OSError:
+            parser.error('cannot read --ref-audio')
+        try:
+            transcript = args.ref_text_file.read_bytes()
+            text = transcript.decode('utf-8')
+        except (OSError, UnicodeError):
+            parser.error('cannot read --ref-text-file as UTF-8')
+        if not text.strip():
+            parser.error('--ref-text-file must contain a nonempty transcript')
+        clone = CloneReference(args.ref_audio, text, audio_sha256, hashlib.sha256(transcript).hexdigest())
     runtime = tuple(importlib.metadata.version(n) for n in ('omnivoice', 'torch', 'transformers')) + (subprocess.check_output(['ffmpeg', '-version'], text=True).splitlines()[0],)
-    profile = VoiceProfile(args.model, args.revision, args.instruct, args.seed, runtime)
+    profile = VoiceProfile(args.model, args.revision, args.instruct, args.seed, runtime, clone)
     dialogue, out = Path(args.dialogue), Path(args.out)
     if args.check:
         if args.samples is not None or out.resolve() != dialogue.parent.resolve(): parser.error('--check requires bulk output')
