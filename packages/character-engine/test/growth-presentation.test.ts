@@ -112,18 +112,19 @@ it('uses the requested daily egg in place of one burst click response, even in s
   expect(speech.lineAt(3000, options)?.key).toBe('click.burst');
 });
 
-it('only offers hungry cues proactively while idle and below 30, at most hourly', () => {
+it.each(['idle', 'sleeping', 'greet'] as const)('only offers hungry cues proactively while %s and below 30, at most hourly', (state) => {
   const speech = speechHarness();
+  const resting = { snapshot: { ...snapshot, state } };
   speech.director.setGrowth({ ...context, satiety: 30 });
   speech.director.requestGrowth('growth.hungry');
-  expect(speech.lineAt(0)).toBeNull();
+  expect(speech.lineAt(0, resting)).toBeNull();
   speech.director.setGrowth(context);
   expect(speech.lineAt(1, { snapshot: { ...snapshot, state: 'working' } })).toBeNull();
-  expect(speech.lineAt(2, { event: click })?.key).toBe('click.head');
-  expect(speech.lineAt(6002)?.key).toBe('growth.hungry');
+  expect(speech.lineAt(2, { ...resting, event: click })?.key).toBe('click.head');
+  expect(speech.lineAt(6002, resting)?.key).toBe('growth.hungry');
   speech.director.requestGrowth('growth.hungry');
-  expect(speech.lineAt(3_606_001)).toBeNull();
-  expect(speech.lineAt(3_606_002)?.key).toBe('growth.hungry');
+  expect(speech.lineAt(3_606_001, resting)).toBeNull();
+  expect(speech.lineAt(3_606_002, resting)?.key).toBe('growth.hungry');
 });
 
 const poses = ['idle', 'bond-idle', 'egg', 'dock', 'drag', 'celebrate', 'burst', 'click', 'night', 'holiday'];

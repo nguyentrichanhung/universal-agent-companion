@@ -149,7 +149,7 @@ export class SpeechDirector {
     if (night) return this.endEdge?.night === night ? choose(lateNight) : null;
 
     const key = this.growthRequest;
-    const hungryReady = !event && snapshot.state === 'idle' && this.growth !== undefined &&
+    const hungryReady = !event && restful.has(snapshot.state) && this.growth !== undefined &&
       this.growth.satiety < 30 && nowMs - this.lastHungry >= 60 * minute;
     const growth = key && key !== 'growth.egg' && (key !== 'growth.hungry' || hungryReady) ? { key } : undefined;
     const beforeWork: (Candidate | undefined)[] = [growth, event ? { key: event.type } : undefined];
