@@ -66,3 +66,10 @@
 #poses img { display: block; width: 4rem; height: 4rem; object-fit: contain; margin: 0 auto .3rem; }
 #poses small { display: block; margin-top: .2rem; color: #47594b; }
 #warnings { color: #85490b; padding-inline-start: 1.25rem; }
+
+.overlay[data-dock='left'] img { translate: calc(-100% * var(--inset)) 0; }
+.overlay[data-dock='right'] img { translate: calc(100% * var(--inset)) 0; }
+.overlay[data-dock='bottom'] img { translate: 0 calc(100% * var(--inset)); }
+.overlay.opaque-backdrop[data-dock='left'] body { border-top-left-radius: 0; border-bottom-left-radius: 0; border-left: 0; }
+.overlay.opaque-backdrop[data-dock='right'] body { border-top-right-radius: 0; border-bottom-right-radius: 0; border-right: 0; }
+.overlay.opaque-backdrop[data-dock='bottom'] body { border-bottom-left-radius: 0; border-bottom-right-radius: 0; border-bottom: 0; }
