@@ -107,11 +107,12 @@ function render() {
       active = 1 - active;
       syncBodyEffect(next);
     };
-    if (pose.badge) { swapper.cancel(); land(); return; }
+    if (pose.badge || pose.reason === 'drag' || pose.reason === 'reaction' || nativeDrag) { swapper.cancel(); land(); return; }
     swapper.request(land, () => { visible.className = 'anim-squash'; }, () => {
       if (generation !== request) return;
       next.className = 'anim-pop';
-      popTimer = setTimeout(() => { next.className = animation; }, 180);
+      syncBodyEffect(next);
+      popTimer = setTimeout(() => { next.className = animation; syncBodyEffect(next); }, 180);
     });
   }).catch(() => {
     if (generation !== request) return;
