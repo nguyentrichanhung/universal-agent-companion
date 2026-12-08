@@ -47,7 +47,7 @@ Bong bóng so với bản sau Nhóm 1 `5414954` cùng tải: **+11,40 MB USS —
 
 ## Kiểm tra trực tiếp trên macOS — 08/12/2026
 
-**FAIL** trên `e85f4de` (macOS 15.7.7 arm64, màn ngoài 1× và Retina 2×). [`MACOS.md`](/home/workspace/u2ac-evidence/release-checks/macos/MACOS.md) ghi SHA, lệnh, số đo cửa sổ, cây trợ năng và cách lặp lại hai lỗi. Không có ảnh cửa sổ hợp lệ do giới hạn Screen Recording.
+**Lượt ban đầu: FAIL** trên `e85f4de` (macOS 15.7.7 arm64, màn ngoài 1× và Retina 2×). [`MACOS.md`](/home/workspace/u2ac-evidence/release-checks/macos/MACOS.md) ghi SHA, lệnh, số đo cửa sổ, cây trợ năng và cách lặp lại hai lỗi. Không có ảnh cửa sổ hợp lệ do giới hạn Screen Recording.
 
 | Mục | Kết quả | Bằng chứng và phạm vi |
 |---|---|---|
@@ -62,7 +62,21 @@ Bong bóng so với bản sau Nhóm 1 `5414954` cùng tải: **+11,40 MB USS —
 | Mép vùng làm việc khi menu bar/Dock dành chỗ | **NOT VERIFIED** | `visibleFrame` trùng `frame` trên cấu hình thử; chưa đo cấu hình có vùng dành riêng. [`keyboard-alone.log`](/home/workspace/u2ac-evidence/release-checks/macos/keyboard-alone.log), [`voice-setting.log`](/home/workspace/u2ac-evidence/release-checks/macos/voice-setting.log). |
 | Tư thế, hạt, khe hở ảnh Rose; chờ duyệt/lỗi | **NOT VERIFIED** | Log tương tác không xác minh điểm ảnh, hạt hay khe hở ảnh ở mép; chưa thử trạng thái chờ duyệt/lỗi. |
 
-App thử không ghi đè gói đang cài. Tuy nhiên, app của chủ máy dừng và prefs đổi trong lượt thử, chưa rõ thao tác nào gây ra. Prefs đã được khôi phục và đối chiếu SHA-256 ban đầu; `/Applications/U2AC.app` đã mở lại, app thử, dữ liệu riêng và `target/` của lượt thử đã được xóa. [`owner-restore.log`](/home/workspace/u2ac-evidence/release-checks/macos/owner-restore.log), [`verify-after.log`](/home/workspace/u2ac-evidence/release-checks/macos/verify-after.log).
+App thử không ghi đè gói đang cài. Tuy nhiên, app của chủ máy dừng và prefs đổi trong lượt thử, chưa rõ thao tác nào gây ra. Prefs đã được khôi phục và đối chiếu SHA-256 ban đầu; `/Applications/U2AC.app` đã mở lại. [`owner-restore.log`](/home/workspace/u2ac-evidence/release-checks/macos/owner-restore.log), [`verify-after.log`](/home/workspace/u2ac-evidence/release-checks/macos/verify-after.log). [`cleanup.log`, dòng 10–29](/home/workspace/u2ac-evidence/release-checks/macos/cleanup.log#L10-L29) ghi việc xóa app thử, dữ liệu riêng và `target/` của lượt thử.
+
+### Kiểm tra lại sau khi sửa trên macOS
+
+Hai bản sửa (`dca977d`, `db89a8d`) dùng tọa độ điểm màn hình macOS để xét mép, lưu và khôi phục vị trí thay vì trộn với pixel vật lý; khi đổi kích cỡ, app kiểm tra lại mép chung trước khi giữ trạng thái bám.
+
+**PASS** cho lượt kiểm tra lại trực tiếp trên Mac, với bản build từ `db89a8d55805d4ab63ed61c0e1f80925c5f663ca`. Xem [`MACOS.md` — Sau khi sửa](/home/workspace/u2ac-evidence/release-checks/macos/MACOS.md#sau-khi-sửa) và [log build, kiểm tra trực tiếp và dọn dẹp](/home/workspace/u2ac-evidence/release-checks/macos/after-fix/).
+
+| Mục | Kết quả | Quan sát |
+|---|---|---|
+| Mép chung và mép ngoài | **PASS** | Không bám ở mép chung 1×/2×; bám trái, phải và mép dưới không chung trên cả hai màn. |
+| Mở lại trên Retina | **PASS** | Avatar 320×320 điểm hiện trọn vẹn trên Retina đúng tại tọa độ đã lưu `(1580,1485)`. |
+| Vùng làm việc | **PASS** với Dock | Bám đúng mép vùng làm việc khi Dock dành chỗ. Chưa kiểm vùng dành riêng của thanh menu. |
+| Phím tắt toàn cục | **PASS** với phím tổng hợp theo ánh xạ macOS | Cmd+Alt+R kích hoạt; Ctrl+Alt+R không kích hoạt. Chưa thử bàn phím thật. |
+| Khôi phục và dọn dẹp | **PASS** | App của chủ máy đã mở lại (PID 12839), prefs khớp từng byte và toàn bộ tệp của bản thử đã được xóa. |
 
 Nghiệm thu của chủ dự án vẫn còn chờ; chưa kiểm đổi bố trí màn hình.
 

@@ -42,11 +42,11 @@ Exit 0 (silent); both input hashes in `corpus.sha256`, and the checker's Python 
 
 ## Kiểm tra thoại trên macOS — 08/12/2026
 
-Bản `e85f4de`, macOS 15.7.7 arm64, với fixture qua socket riêng. Báo cáo [`MACOS.md`](/home/workspace/u2ac-evidence/release-checks/macos/MACOS.md): **FAIL** toàn lượt do [hai lỗi bám mép và mở lại trên Retina](ROSE_BODY_EFFECTS.md#kiểm-tra-trực-tiếp-trên-macos--08122026); kết quả thoại dưới đây không thay đổi kết luận đó.
+Bản `e85f4de`, macOS 15.7.7 arm64, với fixture qua socket riêng. Báo cáo [`MACOS.md`](/home/workspace/u2ac-evidence/release-checks/macos/MACOS.md): **FAIL** toàn lượt do [hai lỗi bám mép và mở lại trên Retina](ROSE_BODY_EFFECTS.md#kiểm-tra-trực-tiếp-trên-macos--08122026). [Lượt kiểm tra lại sau khi sửa](ROSE_BODY_EFFECTS.md#kiểm-tra-lại-sau-khi-sửa-trên-macos) xác nhận hai lỗi cửa sổ đã được xử lý; kết quả thoại dưới đây vẫn thuộc lượt ban đầu.
 
 | Mục | Kết quả | Bằng chứng và phạm vi |
 |---|---|---|
-| Bong bóng không đè avatar trên 1× và 2× | **PASS** | Khung 260×96 điểm và cây trợ năng xác nhận lời thoại; bong bóng hở 8 điểm phía trên avatar ở 1× và 8 điểm bên trái ở 2×. Cả hai cửa sổ ở trong màn Retina khi đo ở 2×. [`shared-retina2.log`](/home/workspace/u2ac-evidence/release-checks/macos/shared-retina2.log), [`voice-off.log`](/home/workspace/u2ac-evidence/release-checks/macos/voice-off.log). Chỉ xác nhận các vị trí đã đo, không xác minh điểm ảnh hay chuyển động. |
+| Bong bóng không đè avatar trên 1× và 2× | **PASS** | Khung 260×96 điểm và cây trợ năng xác nhận lời thoại; bong bóng hở 8 điểm phía trên avatar ở 1× và 8 điểm bên trái ở 2×. Cả hai cửa sổ ở trong màn Retina khi đo ở 2×. [`retina-live.log`, dòng 3–25 (1×)](/home/workspace/u2ac-evidence/release-checks/macos/retina-live.log#L3-L25), [`shared-retina2.log` (2×)](/home/workspace/u2ac-evidence/release-checks/macos/shared-retina2.log), [`voice-off.log`](/home/workspace/u2ac-evidence/release-checks/macos/voice-off.log). Chỉ xác nhận các vị trí đã đo, không xác minh điểm ảnh hay chuyển động. |
 | Thoại chữ khi tắt giọng | **PASS** cho giao diện | Câu thoại vẫn hiện trong cây trợ năng, không có điều khiển media trong mẫu. Xem [kết quả trình phát và giới hạn kiểm tra âm thanh](ROSE_EXTENDED.md). |
 | Chờ duyệt và lỗi | **NOT VERIFIED** | Không thử các trạng thái này trên macOS. |
 

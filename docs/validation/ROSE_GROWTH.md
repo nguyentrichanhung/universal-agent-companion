@@ -29,9 +29,9 @@ Riêng G3, PSS khi Sổ tay đóng quan sát **đạt** trần +5 MB so với G1
 |---|---|---|
 | Mở Sổ tay và số nguyên (macOS) | **PASS** | Từ khay, cửa sổ 760×560 và cây trợ năng có `70 / 100`, `0 / 10000`, `80 / 100`. [`notebook-probe.log`](/home/workspace/u2ac-evidence/release-checks/macos/notebook-probe.log), [`notebook-ax.log`](/home/workspace/u2ac-evidence/release-checks/macos/notebook-ax.log). |
 | Thanh chỉ số phẳng trên macOS | **NOT VERIFIED** | Ba `AXLevelIndicator` không cho biết màu hoặc gradient; không có ảnh hợp lệ. [`notebook-ax.log`](/home/workspace/u2ac-evidence/release-checks/macos/notebook-ax.log). |
-| Một ván Hứng bánh bằng bàn phím (macOS) | **PASS** | Enter bắt đầu, gửi ←/→, kết quả `Hòa · Đã nhận thưởng`, 226 điểm, lượt thưởng 3 → 2. Đóng Sổ tay sau ván. [`game-retry.log`](/home/workspace/u2ac-evidence/release-checks/macos/game-retry.log). Không thay thế phép thử cả ba trò với chuột và bàn phím. |
+| Kết quả một ván Hứng bánh (macOS) | **PASS** | Hòa, 226 điểm, còn 2 lượt nhận thưởng. [`game-retry.log`, dòng 243–250](/home/workspace/u2ac-evidence/release-checks/macos/game-retry.log#L243-L250). Không thay thế phép thử cả ba trò với chuột và bàn phím. |
 
-Lượt macOS ngày 08/12/2026 trên `e85f4de`: **FAIL** toàn lượt do [hai lỗi cửa sổ avatar](ROSE_BODY_EFFECTS.md#kiểm-tra-trực-tiếp-trên-macos--08122026), không phải do các mục Sổ tay đã đạt. Xem [`MACOS.md`](/home/workspace/u2ac-evidence/release-checks/macos/MACOS.md). Các mục nghiệm thu còn lại không được xác nhận bởi lượt này.
+Lượt macOS ngày 08/12/2026 trên `e85f4de`: **FAIL** toàn lượt do [hai lỗi cửa sổ avatar](ROSE_BODY_EFFECTS.md#kiểm-tra-trực-tiếp-trên-macos--08122026), không phải do các mục Sổ tay đã đạt. Xem [`MACOS.md`](/home/workspace/u2ac-evidence/release-checks/macos/MACOS.md). [Lượt kiểm tra lại sau khi sửa](ROSE_BODY_EFFECTS.md#kiểm-tra-lại-sau-khi-sửa-trên-macos) xác nhận hai lỗi cửa sổ đã được xử lý, không mở rộng phạm vi kiểm tra Sổ tay.
 
 ## Original build and automated checks
 
