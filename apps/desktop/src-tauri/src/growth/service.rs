@@ -595,19 +595,29 @@ impl GrowthService {
         update.epoch == self.epoch && update.pack_generation == self.pack_generation
     }
 
-    pub fn take_update(&mut self) -> Option<GrowthSummary> {
+    pub fn take_update(&mut self, notebook_open: bool) -> Option<GrowthSummary> {
         let mut next = self.summary();
-        let notebook = NotebookProgress::from_data(self.store.data());
+        let notebook = notebook_open.then(|| NotebookProgress::from_data(self.store.data()));
+        // Without the notebook, satiety only affects strict comparisons with integer thresholds.
+        let satiety = next.satiety;
+        if !notebook_open && satiety.floor() == self.published.satiety.floor() {
+            next.satiety = self.published.satiety;
+        }
         if !std::mem::take(&mut self.feature_changed)
             && self.published == next
-            && self.published_notebook == notebook
+            && notebook
+                .as_ref()
+                .is_none_or(|progress| *progress == self.published_notebook)
             && self.pending == GrowthChange::default()
         {
             return None;
         }
+        next.satiety = satiety;
         next.seq = next.seq.saturating_add(1);
         self.published = next.clone();
-        self.published_notebook = notebook;
+        if let Some(progress) = notebook {
+            self.published_notebook = progress;
+        }
         let mut pending = std::mem::take(&mut self.pending);
         let mut distinct = HashSet::new();
         pending.newly_unlocked.retain(|id| distinct.insert(*id));
@@ -906,13 +916,13 @@ mod tests {
         svc.advance(now, 900, true);
         svc.advance(now, 1900, true);
         assert_eq!(svc.data().companion_ms, 1500);
-        let update = svc.take_update().unwrap();
+        let update = svc.take_update(true).unwrap();
         assert_eq!(update.seq, 1);
-        assert!(svc.take_update().is_none());
+        assert!(svc.take_update(true).is_none());
         svc.interaction("click.head", None, now, 2000).unwrap();
         let script = u2ac_companion_core::demo_script();
         svc.on_accepted(&script[2].1, now);
-        let update = svc.take_update().unwrap();
+        let update = svc.take_update(true).unwrap();
         assert_eq!(update.seq, 2);
         assert!(update.newly_unlocked.contains(&AchievementId::FirstPat));
         assert!(update.newly_unlocked.contains(&AchievementId::FirstTool));
@@ -926,7 +936,26 @@ mod tests {
         );
         assert!(svc.summary().newly_unlocked.is_empty());
         assert!(svc.summary().cues.is_empty());
-        assert!(svc.take_update().is_none());
+        assert!(svc.take_update(true).is_none());
+    }
+
+    #[test]
+    fn closed_notebook_skips_fractional_decay_but_publishes_speech_thresholds() {
+        let now = time(8);
+        let mut svc = GrowthService::open(None, now, 0);
+        svc.store.data_mut().satiety = 30.01;
+        let initial = svc.take_update(false).unwrap();
+        svc.advance(now, 0, true);
+        svc.advance(now, 1_000, true);
+        assert!(svc.data().satiety < initial.satiety);
+        assert!(
+            svc.take_update(false).is_none(),
+            "a fractional decay tick must not wake the overlay"
+        );
+        assert_eq!(svc.summary().satiety, svc.data().satiety);
+        assert_eq!(svc.take_update(true).unwrap().satiety, svc.data().satiety);
+        svc.advance(now, 5_000, true);
+        assert!(svc.take_update(false).unwrap().satiety < 30.0);
     }
 
     #[test]
@@ -936,17 +965,17 @@ mod tests {
         let data = svc.store.data_mut();
         data.satiety = 0.0;
         data.quests.slots[1].id = QuestId::Messages5;
-        let initial = svc.take_update().unwrap();
+        let initial = svc.take_update(true).unwrap();
         let script = u2ac_companion_core::demo_script();
         svc.on_accepted(&script[1].1, now);
         assert_eq!(svc.data().quests.slots[1].progress, 1);
         let next = svc
-            .take_update()
+            .take_update(true)
             .expect("quest progress must invalidate the notebook");
         assert_eq!(next.seq, initial.seq + 1);
         assert!(next.cues.is_empty());
         assert_eq!(next.satiety, initial.satiety);
-        assert!(svc.take_update().is_none());
+        assert!(svc.take_update(true).is_none());
     }
 
     #[test]
@@ -958,7 +987,7 @@ mod tests {
         svc.on_accepted(&script[1].1, now);
         svc.interaction("click.head", None, now, 0).unwrap();
         svc.reset(now, 1).unwrap();
-        let update = svc.take_update().unwrap();
+        let update = svc.take_update(true).unwrap();
         assert_eq!(update.epoch, 1);
         assert!(update.cues.is_empty());
         svc.on_accepted(&script[1].1, now);
@@ -1039,7 +1068,7 @@ mod tests {
         assert!(svc
             .confirm_import(preview.token.parse().unwrap(), now, 0)
             .is_err());
-        assert_eq!(svc.take_update().unwrap().epoch, 1);
+        assert_eq!(svc.take_update(true).unwrap().epoch, 1);
     }
 
     #[test]
@@ -1047,14 +1076,14 @@ mod tests {
         let now = time(8);
         let mut svc = GrowthService::open(None, now, 0);
         svc.queue_cue(GrowthCue::GameWin);
-        let scheduled = svc.take_update().unwrap();
+        let scheduled = svc.take_update(true).unwrap();
         assert!(svc.is_current_publication(&scheduled));
         svc.apply(GrowthAction::Comeback, now).unwrap();
         assert!(!svc.pending.newly_unlocked.is_empty());
 
         svc.pack_changed();
         assert!(!svc.is_current_publication(&scheduled));
-        let current = svc.take_update().unwrap();
+        let current = svc.take_update(true).unwrap();
         assert!(svc.is_current_publication(&current));
         assert!(current.cues.is_empty());
         assert!(current.newly_unlocked.is_empty());

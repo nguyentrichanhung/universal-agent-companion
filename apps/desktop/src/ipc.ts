@@ -10,6 +10,7 @@ export interface WeatherCity { name: string; latitude: number; longitude: number
 export interface CityCandidate { city: WeatherCity; admin1: string | null; country: string | null }
 export interface CitySearch { search_id: number; candidates: CityCandidate[] }
 export interface WeatherView { kind: WeatherKind | null; visible: boolean }
+export interface BubbleAck { displayed: boolean; voiceAuthorized: boolean }
 export interface Prefs {
   reduced_motion: boolean;
   scale: number;

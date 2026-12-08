@@ -224,7 +224,7 @@ mod tests {
     use u2ac_companion_core::{demo_script, Connection, NoticeKind, NoticeList, Source};
     use u2ac_event_protocol::{event::EventKind, presentation::PresentationState as P};
 
-    fn runtime_with_clock() -> (Runtime, Arc<AtomicU64>) {
+    pub(super) fn runtime_with_clock() -> (Runtime, Arc<AtomicU64>) {
         let mut runtime = Runtime::new(0);
         let (inbox, clock) = EventInbox::test_clock(0);
         runtime.queue = inbox;
@@ -674,6 +674,7 @@ fn accepted_prompt_growth_once() {
 #[cfg(test)]
 #[test]
 fn keyword_cues_expire_on_tick_and_pending_hints_stay_cleared_after_reenable() {
+    use std::sync::atomic::Ordering::Relaxed;
     use u2ac_event_protocol::{
         event::{Keyword, Topic},
         features::HookFeatures,
@@ -690,8 +691,9 @@ fn keyword_cues_expire_on_tick_and_pending_hints_stay_cleared_after_reenable() {
         event.payload.keywords = vec![Keyword::Cute];
         event
     };
-    let mut runtime = Runtime::new(0);
+    let (mut runtime, clock) = tests::runtime_with_clock();
     runtime.set_hook_features(flags);
+    clock.store(1, Relaxed);
     runtime.on_event(prompt(1));
     assert!(runtime
         .tick(1)
@@ -707,6 +709,7 @@ fn keyword_cues_expire_on_tick_and_pending_hints_stay_cleared_after_reenable() {
         .unwrap()
         .keyword_cue
         .is_none());
+    clock.store(3, Relaxed);
     runtime.on_event(prompt(2));
     runtime.set_hook_features(HookFeatures::default());
     runtime.set_hook_features(flags);
@@ -715,6 +718,7 @@ fn keyword_cues_expire_on_tick_and_pending_hints_stay_cleared_after_reenable() {
         assert!(event.payload.topic.is_none());
     });
     runtime.preview(PresentationState::Idle, 10, 4);
+    clock.store(4, Relaxed);
     runtime.on_event(prompt(3));
     assert!(runtime.tick(4).unwrap().context.is_none());
     assert!(runtime

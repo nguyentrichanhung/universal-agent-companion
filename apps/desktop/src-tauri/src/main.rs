@@ -1131,7 +1131,11 @@ fn register_snapshot_view(
         .collect::<tauri::Result<HashMap<_, _>>>()
         .map_err(|_| ASSET_ERROR)?;
     let scope = window.app_handle().asset_protocol_scope();
-    for path in urls.keys() {
+    // Voice grants are added individually when a line is actually spoken.
+    for path in urls
+        .keys()
+        .filter(|path| path.extension().is_none_or(|ext| ext != "mp3"))
+    {
         scope.allow_file(path).map_err(|_| ASSET_ERROR)?;
     }
     // Do not revoke old grants: the outgoing view may still be decoding an image.
@@ -1658,6 +1662,7 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
         }
         let ingress_status = statuses.try_iter().last();
         let status_changed = ingress_status.is_some();
+        let notebook_open = handle.get_webview_window(notebook::LABEL).is_some();
         let (snapshot, presentation_changed, notices, update, warning_changed, hook_stamp) = {
             let state = handle.state::<Mutex<GrowthService>>();
             let mut growth = state.lock().unwrap();
@@ -1703,7 +1708,7 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
                 snapshot,
                 changed,
                 notices,
-                growth.take_update(),
+                growth.take_update(notebook_open),
                 warning_before != growth.save_warning,
                 hook_stamp,
             )

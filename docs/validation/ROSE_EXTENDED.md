@@ -10,20 +10,59 @@ wire checks and playback checks have separate results below.
 
 | Check | Result | Evidence / scope |
 |---|---|---|
-| Build, lint, unit and integration gate | Pass | 485 Rust tests (4 designated ignored), 307 workspace Vitest tests, 2 explicit desktop notice tests, 10 voice pytest tests (9 subtests); desktop TypeScript/Vite build and typechecks passed. |
+| Gate build, lint và kiểm thử của đợt trước | Đạt | 485 Rust tests (4 designated ignored), 307 workspace Vitest tests, 2 explicit desktop notice tests, 10 voice pytest tests (9 subtests); desktop TypeScript/Vite build and typechecks passed. |
 | Missing/truncated capture, exact `1.1` bytes, typed hint allowlist | Pass | `python3 -m unittest discover -s tools/perf -p 'test_hook_extended.py'`; missing/partial socket captures rejected, duplicate keys rejected, p95 boundary tested. |
 | Old hook → new app (`1.1`); new hook with missing flags → old app (`1.1`) | Pass (isolated ingress) | Actual binaries, private Unix sockets, desktop ingress status counters. See matrix command below. |
 | Both switches enabled, new hook → new app (`1.2`); old app rejects the same `1.2` | Pass (isolated ingress) | New app published true/true from seeded disposable prefs; status incremented on the new app and did not increment on the old app. |
 | Restore the old hook (`1.1`); replay `1.0` → new app | Pass (isolated ingress); **pending owner** (provider reinstall) | Switching the emitter back to the compiled old hook incremented the old app's count. New `u2ac-replay` replayed the generated `1.0` fixture to the new app. This did not run `u2ac-setup install` with real providers. |
 | Hook performance (12,000 measured calls) | Pass (observed); **pending owner** (exclusive session) | [Workloads, command, p95 and deltas](PERFORMANCE.md#rose-nhóm-4--chi-phí-hook-opt-in). |
-| Enabled live Claude/Codex: prompts, tools, pose/voice, reward and badge; all-off fallback | **pending owner** | Real provider sessions and UI checklist below; wire fixtures are not live providers. |
+| Claude Code thật với hai cờ phân loại bật | **Đạt cho sự kiện, tư thế và thoại chữ** | 3 phiên thoát `0`, 18 sự kiện, 53 ảnh Rose và 13 ảnh lời thoại; [kết quả Claude](ROSE_DIALOGUE.md). Kiểm riêng âm thanh bên dưới. |
+| Codex thật, thưởng/huy hiệu và hành vi khi tắt mọi tuỳ chọn | **Chưa kiểm trực tiếp** | Các mục còn lại trong danh sách kiểm tra nhà cung cấp bên dưới. |
 | Weather hidden, stale or disabled | Pass (automated); **pending owner** (live) | Rust mock-transport polling, invalidation and stale-ticket tests; targeted private-Xvfb Tauri delivery test passed (main only). Run the live city/visibility checklist below. |
 | Weather disabled, app and descendant network trace | Pass (private debug run); **pending owner** (installed release) | Full 600 s trace with WebKit descendants; zero traced Internet-family sockets/addresses. |
-| Ubuntu package dependency metadata | Pass (built artifact); **pending owner** (system install) | `dpkg-deb -f` verified the dependency in the rebuilt `.deb`; no system installation performed. |
-| Local mono MP3 + missing codec | Pass (standalone WebKitGTK); **pending owner** (fresh VM package-only baseline) | Synthetic 1 s/440 Hz MP3, 24 kHz mono 48 kb/s. Real WebKitGTK playback reached `ended`, zero player errors with a private null sink. With the MP3 decoders excluded from the test process's registry, two start requests produced one failure callback from the actual `createVoicePlayer`. The first standalone harness attempt failed with `NotAllowedError`; setting the WebKit website autoplay policy to Allow, as Wry does, fixed the probe. This is not a clean VM, not the Tauri asset protocol, and not proof of installed playback. |
-| Candidate `.deb` local MP3 (`asset://`) | **Mixed / provisional** (extracted release); fresh install **pending owner** | Query-free asset URLs fixed the filename error. The original fixture produced PCM on retry but several post-fix runs opened the asset and captured silence. See the repeat-run conditions below. |
-| macOS WKWebView local MP3 | **pending owner** | Not run; check with the same fixture, no added macOS dependency. |
-| Approved Rose voice on a freshly installed `.deb` | **pending owner** | The extracted release delivered PCM for five approved lines across both addresses; a fresh VM install and human listening/UI gate are still required. |
+| Phụ thuộc gói Ubuntu | **Đạt** (cài bằng apt trong container Ubuntu sạch) | `gstreamer1.0-plugins-good` cung cấp bộ giải mã MP3 và đầu ra PulseAudio. Không cài trên hệ thống của chủ máy. |
+| MP3 mono cục bộ và trường hợp thiếu bộ giải mã | **Đạt với WebKitGTK độc lập**; chưa so hai gói trước/sau thay đổi phụ thuộc | MP3 tổng hợp 1 s, 440 Hz, 24 kHz, 48 kb/s phát đến `ended` qua null sink. Khi loại các bộ giải mã MP3 khỏi tiến trình thử, 2 yêu cầu phát chỉ sinh 1 lần báo lỗi từ `createVoicePlayer`. Lượt đầu gặp `NotAllowedError`; cho phép tự phát như Wry thì phép thử chạy được. Đây không phải phép thử qua `asset://` trong gói đã cài. |
+| MP3 qua `asset://` với giọng Rose đã duyệt — lịch sử (`bfe17bd`) | **Đạt trên Ubuntu sạch trong Docker** | **25/25** lượt đủ điều kiện phát PCM, gồm 24 lượt chính chia đều giữa «anh» và «chị»; 7 lượt đối chứng không phát clip mới (6 bản thu im lặng hoàn toàn; lượt lặp thăm dò còn đuôi PCM trước sự kiện lặp). Chưa nghe trực tiếp. |
+| Thoại và giọng Rose trên gói cuối (`33fcc8b`) | **Đạt trên Ubuntu sạch trong Docker** | Voice ON **24/24**; voice OFF **2/2** hiện chữ, PCM bằng 0 và không mở clip. [Kết quả vòng 2](#phát-âm-thanh-gói-cuối--vòng-2). |
+| MP3 qua WKWebView trên macOS | **Còn chờ** | SSH tới máy Mac báo `No route to host` (mã `255`; [`mac-ssh.log`](/home/workspace/u2ac-evidence/release-checks/owner/mac-ssh.log)). Dùng cùng dữ liệu thử, không thêm phụ thuộc macOS. |
+
+**Chưa kiểm khả năng phục hồi sau mất điện thật:** chủ dự án miễn phép thử này ([`DECISIONS.md`](/home/workspace/u2ac-evidence/release-checks/owner/DECISIONS.md)).
+
+## Lịch sử: kiểm tra trên Ubuntu sạch — 07/12/2026 (UTC)
+
+Bản `bfe17bda433d0dd15d12d3cd6b8e81e12f23e065`, U2AC `0.2.0` amd64, `.deb` SHA-256 `bafac114b9c72e87f2f17bb92290e366cdd247edb56809d603c2640ca3413802`; cách đóng gói theo CI và log tại [`BUILD.md`](/home/workspace/u2ac-evidence/release-checks/build/BUILD.md). Pack Rose Chibi `0.1.0` dùng thoại đã duyệt từ `1ec72043e94770261d1345398fae98bb0bd73a33` và ảnh thay thế tổng hợp.
+
+Cài bằng `apt-get install -y --no-install-recommends /tmp/u2ac_0.2.0_amd64.deb` trong Docker (Ubuntu 22.04.5 LTS amd64), trước khi thêm bộ công cụ đo; danh sách GStreamer không đổi sau bước đó. Không thấy thiếu thư viện phát MP3. GStreamer mở đúng asset ở **24/24** lượt chính (19 clip từ 13 câu thoại); đo PCM 24 kHz mono trên monitor PulseAudio, RMS **2.020,686–3.586,587**, peak **13.538–19.534** (s16). Lượt thăm dò phát thêm 1 lần. Cả bảy lượt đối chứng đều không mở clip mới: chế độ Im lặng hoặc gửi lặp khi vẫn xử lý, chưa qua khoảng nghỉ. Sáu bản thu im lặng hoàn toàn; riêng `probe/01/repeat` có 367 mẫu PCM khác 0 trong 22,1 ms đầu bản thu, trước sự kiện lặp khoảng 0,4 giây (phần đuôi của clip trước). Không tái hiện lỗi im lặng trước đây; thiếu log cũ để kết luận nguyên nhân. Null sink xác nhận có tín hiệu, không thay thế nghe trực tiếp.
+
+**Hồ sơ lượt chạy gốc, không phải hướng dẫn chạy lại từ đầu.** [`AUDIO.md`](/home/workspace/u2ac-evidence/release-checks/audio/AUDIO.md) lưu các lệnh đã chạy, PCM, RMS/peak từng lượt và log GStreamer. `verify.sh` đọc các tệp `.exit` và kết quả do lượt chạy gốc tạo; không dùng lại các tệp đó để xác minh một lượt mới. `verify.log` của lượt gốc ghi mã `0` và xác nhận không còn tiến trình U2AC của phép thử.
+
+## Phát âm thanh gói cuối — vòng 2
+
+**Đạt (PASS)** trên Ubuntu 22.04 sạch. Đối chứng dương với gói `bfe17bd` phát PCM trước khi thử gói cuối. Gói `33fcc8b` với voice ON phát PCM ở **24/24** lượt đủ điều kiện (**12 anh, 12 chị; 12 câu thoại khác nhau**). Cả hai lượt voice OFF vẫn hiện thoại chữ, PCM bằng 0 và không mở clip. Xác minh qua monitor PulseAudio, không phải qua loa thật hay trên nền tảng khác.
+
+[Báo cáo AUDIO.md](/home/workspace/u2ac-evidence/release-checks/round2/audio/AUDIO.md) liên kết `.deb`, SHA-256, [RMS/peak từng lượt](/home/workspace/u2ac-evidence/release-checks/round2/audio/results.tsv), ảnh voice OFF và log. `.deb` âm thanh có SHA-256 `d5952ee5ffa9c233a29538f19f1473e7fc9d91c78d868ed7e09002beb4fc443b`; nội dung sau giải nén [giống từng byte](/home/workspace/u2ac-evidence/release-checks/round2/audio/compare-perf-payload.log) với gói đo hiệu năng dù mã băm archive khác nhau.
+
+**Gate gói cuối: đạt ngay lượt đầu, không chạy lại tuần tự.** [Log gate âm thanh](/home/workspace/u2ac-evidence/release-checks/round2/audio/gate.log) và [gate build gói đo hiệu năng](/home/workspace/u2ac-evidence/release-checks/round2/BUILD.md) xác nhận build desktop, fmt, Clippy `-D warnings`, kiểm thử Rust workspace, npm, notice và typecheck đạt. Gate **passed on serial retry** của [bản tối ưu thăm dò không giữ lại](/home/workspace/u2ac-evidence/release-checks/round2/ATTRIBUTION.md#optimisation-decision-not-retained) là lượt riêng.
+
+**Gate khi cập nhật tài liệu vòng 2: passed on serial retry.** Build desktop, fmt và Clippy đạt; `cargo test --workspace` chạy song song vấp ngưỡng 150 ms của `stale_socket_fails_open`. Chạy lại Rust workspace với `RUST_TEST_THREADS=1` đạt (494 đạt, 4 bỏ qua), rồi npm (310), notice (1) và typecheck đều đạt. Xem [log lượt đầu](/home/workspace/u2ac-evidence/release-checks/round2/docs-round2-gate.log) và [log chạy lại](/home/workspace/u2ac-evidence/release-checks/round2/docs-round2-gate-serial.log). Đây không phải lượt gate khi build gói cuối.
+
+## Lịch sử: gate của `bfe17bd` — 07/12/2026 (UTC)
+
+Chạy [`gate.sh`](/home/workspace/u2ac-evidence/release-checks/docs/gate.sh) trên `bfe17bda433d0dd15d12d3cd6b8e81e12f23e065` với Node 22.23.3 và Rust 1.100.1. Lượt đầu dừng ở `cargo test --workspace` (mã `101`): `runtime::keyword_cues_expire_on_tick_and_pending_hints_stay_cleared_after_reenable` thất bại tại `runtime.rs:719`. Kiểm thử riêng và lượt chạy lại toàn bộ đều đạt mà không đổi mã nguồn. Lượt cuối thoát `0`: **490 kiểm thử Rust đạt, 4 bỏ qua**, **309 kiểm thử Vitest** và **1 kiểm thử notice** đạt; build, format, Clippy và typecheck đều đạt. Log: [`lượt đầu`](/home/workspace/u2ac-evidence/release-checks/docs/gate.log), [`kiểm tra riêng`](/home/workspace/u2ac-evidence/release-checks/docs/follow-up.log), [`lượt chạy lại`](/home/workspace/u2ac-evidence/release-checks/docs/gate-retry.log).
+
+**Tái diễn trên Xvfb riêng:** cùng kiểm thử Rust thất bại tại `runtime.rs:719` (`cargo test --workspace`, mã `101`) rồi lượt chạy lại đạt (mã `0`) mà không đổi mã nguồn. Nguyên nhân được xác nhận ở vòng 2: kiểm thử trộn thời gian mô phỏng với dấu thời gian nhận sự kiện thực; `33fcc8b` chuyển sang đồng hồ kiểm thử có kiểm soát ([tái hiện và xác minh](/home/workspace/u2ac-evidence/release-checks/round2/CORRECTNESS.md)). Xem [lượt lỗi](/home/workspace/u2ac-evidence/release-checks/docs/rose-xvfb-gate.Sj0wy7.log) và [lượt chạy lại](/home/workspace/u2ac-evidence/release-checks/docs/rose-xvfb-retry.j72Jwk/gate.log).
+
+## Hiệu năng phát hành — 08/12/2026 (UTC+09:00)
+
+**Trước khi sửa (`bfe17bd`): không đạt (FAIL).** Trên Xvfb riêng, ba cặp, cả sáu lượt đo CPU ≥600 giây. So với 0.2.0 đã cài, lúc rảnh USS **+27,96 MB** (trần +15 MB), CPU **+1,3617 điểm phần trăm** (nhiễu baseline 0,2900 điểm); USS khi hiện bong bóng **+28,48 MB** so với 0.2.0 đã cài cùng tải; chỉ là đối chiếu lịch sử, không phải kết luận đặc tả thoại §6. Xem [phép đo ban đầu](PERFORMANCE.md#kiểm-tra-phát-hành--08122026-utc0900).
+
+Đăng ký trước 1.272 đường dẫn MP3 tốn 10,7 MB heap riêng dù tắt giọng; `3e00c1a` chỉ cấp quyền khi cần phát clip. `ea73b99` bỏ các lần gửi phần lẻ độ no và đồng hồ chỉ dùng trong Sổ tay sang WebKit khoảng mỗi giây khi Sổ tay đóng; phép thử có kiểm soát giảm CPU 0,56 điểm phần trăm. Chưa cô lập được phần hồi quy CPU còn lại. Xem [nguyên nhân và bản sửa](PERFORMANCE.md#nguyên-nhân-và-bản-sửa).
+
+**Lượt đo lịch sử sau khi sửa (`bbec487`): không đạt theo ngân sách cũ (FAIL).** Ba cặp xen kẽ cho mỗi phép so sánh, cả 9 lượt đo CPU lúc rảnh ≥600 giây trên Xvfb riêng. So với binary đã cài 0.2.0, USS lúc rảnh **+15,83 MB** (trần +15 MB) và CPU **+0,5100 điểm phần trăm** (nhiễu baseline 0,2433 điểm). Bong bóng so với bản sau Nhóm 1 (`5414954`) cùng tải: **+9,72 MB USS — PASS** (trần +40 MB); PSS quan sát **+10,68 MB**, dưới +40 MB nhưng **chưa xác minh nghiệm thu PSS theo §6** vì cây WebKitGTK 4.1 của chủ dự án vẫn chạy. Xvfb kết xuất phần mềm; không suy rộng CPU sang màn hình thật. Xem [SHA-256, phương pháp và dữ liệu đo lại](PERFORMANCE.md#đo-lại-sau-khi-sửa).
+
+**Gói cuối vòng 2 (`33fcc8b`): đạt (PASS) ngân sách hiệu năng tổng hợp do chủ dự án chốt.** So với 0.2.0 đã cài trên Xvfb riêng, USS lúc rảnh **+15,05 MB** (trần **+20 MB**), CPU **+0,71 điểm phần trăm** (trần **+1,0 điểm**). So tổng hợp vẫn vượt mốc +15 MB và CPU vẫn tăng; [trạng thái theo đặc tả từng nhóm](PERFORMANCE.md#ngân-sách-theo-từng-đặc-tả-rose) không thay đổi.
+
+Bong bóng so với bản sau Nhóm 1 `5414954` cùng tải: **+11,40 MB USS — PASS** (trần +40 MB); PSS quan sát **+12,18 MB**, dưới +40 MB nhưng **chưa xác minh nghiệm thu PSS theo §6** vì cây WebKitGTK 4.1 của chủ dự án vẫn chạy. Kết quả này không xác nhận yêu cầu CPU idle không tăng của §6. Gate gói cuối đạt ngay lượt đầu. Xem [nguồn baseline, quy kết và dữ liệu vòng 2](PERFORMANCE.md#vòng-2-gói-cuối-33fcc8b).
 
 ## Reproduce release checks
 
@@ -70,7 +109,7 @@ Depends: gstreamer1.0-plugins-good, libayatana-appindicator3-1, libwebkit2gtk-4.
 via `gst-inspect-1.0`; this host already had other decoders and cannot be
 used as the dependency-only baseline.
 
-### Clean package baseline and after (pending owner)
+### So sánh hai gói trước/sau thay đổi phụ thuộc (chưa chạy)
 
 Build the pre-dependency `.deb` using the same recipe on `10869e4`, which
 already contains the playback code, and save it as `OLD_DEB`. On a clean
@@ -169,7 +208,7 @@ query for voice URLs; each snapshot already has a unique directory. Image
 cache-busting and the asset allowlist are unchanged. See the fix-round
 results below.
 
-### Live providers and weather (pending owner)
+### Danh sách kiểm tra nhà cung cấp và thời tiết
 
 Use a fresh test account with provider access, an isolated profile and a
 scratch Git repository. Do not capture raw provider events or paste real
@@ -244,9 +283,7 @@ not a designed voice. The owner is responsible for distribution rights for
 the reference voice. The reference audio and transcript are not in Git;
 only the generated clips are present (asset commit `1ec7204`).
 
-Clean Ubuntu `.deb` install and human audition: **pending owner**. In a
-fresh profile with the app closed, use the matching release `u2ac-pack`
-with approved local art, then start the installed app:
+Cài gói và đo tín hiệu trên Ubuntu sạch đã đạt; **còn chờ nghe trực tiếp và kiểm tra giao diện**. Trong hồ sơ thử mới, đóng ứng dụng, cài ảnh đã duyệt bằng `u2ac-pack` cùng bản phát hành rồi mở ứng dụng đã cài:
 
 ```sh
 PATH="/usr/bin:$PATH" sh tools/install-rose-chibi.sh /absolute/path/to/approved-rose-art
@@ -305,11 +342,7 @@ sink monitor as 24 kHz mono signed 16-bit PCM. The recorded repeats were:
 | Query-free retry, original MP3, detailed GStreamer tracing | File opened, no file-open error | 229,274 samples, peak **2,343** |
 | Separate query-free process with decoder rank selecting `mpg123audiodec` | Same fixture played | Peak **2,342** |
 
-These are mixed results on the shared host. Neither the traced retry nor
-changing decoder rank explains the intermittent silence. No new playback
-was performed in the final review fix wave. Treat the extracted release as
-provisional; keep the fresh-VM package-only baseline and human listening
-checks pending.
+Đây là kết quả lịch sử trên máy dùng chung. Lượt có trace và việc đổi thứ tự bộ giải mã không giải thích được lỗi im lặng. Kiểm tra phát hành trên Ubuntu sạch trong Docker ở trên không tái hiện lỗi; không đủ log cũ để kết luận nguyên nhân từng lượt.
 
 The rebuilt `u2ac-pack` also installed the full Rose Chibi `0.1.0` pack
 into a private data directory. The release app selected it from prefs and
@@ -338,5 +371,4 @@ no clip also showed a bubble with voice enabled and no media load.
 rather than mute. The workspace gate also covers playback acknowledgement
 and keyed bubble-close handling.
 
-This is packaged WebKitGTK output evidence, not a human audition, a clean
-VM package-only baseline, or macOS validation. Those checks remain pending.
+Các số trên thuộc bản giải nén. Lượt cài trên Ubuntu sạch trong Docker được ghi riêng ở đầu tài liệu; nghe trực tiếp, so hai gói trước/sau thay đổi phụ thuộc và kiểm tra macOS vẫn chưa thực hiện.

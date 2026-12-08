@@ -1,6 +1,87 @@
 # Phương pháp đo hiệu năng P4
 
-Viết trước khi đo; bảng dưới không phải kết quả. Đo bản release đã gộp trên Ubuntu 22.04 Xorg và macOS Apple Silicon, mỗi máy ghi model CPU/RAM, OS và phiên bản, phiên bản app và cách build; ghi tải nền, nguồn điện, DPI, kích thước ảnh từng pose và số nhân vật hiển thị (một). Dùng pack thử hợp lệ, không ghi art hay dữ liệu thật vào repo. Dùng HOME, XDG và socket riêng tạm thời; không dùng cấu hình thật.
+Phương pháp P4 được viết trước khi đo. Đo bản release đã gộp trên Ubuntu 22.04 Xorg và macOS Apple Silicon, mỗi máy ghi model CPU/RAM, OS và phiên bản, phiên bản app và cách build; ghi tải nền, nguồn điện, DPI, kích thước ảnh từng pose và số nhân vật hiển thị (một). Dùng pack thử hợp lệ, không ghi art hay dữ liệu thật vào repo. Dùng HOME, XDG và socket riêng tạm thời; không dùng cấu hình thật.
+
+## Kiểm tra phát hành — 08/12/2026 (UTC+09:00)
+
+**Trước khi sửa: không đạt theo ngân sách cũ (FAIL), 3/3 cặp hợp lệ trên Xvfb riêng `:97`, cả 6 lượt đo CPU ≥600 giây.** Xem [kết quả đo lại](#đo-lại-sau-khi-sửa). Theo [quyết định của chủ dự án](/home/workspace/u2ac-evidence/release-checks/owner/DECISIONS.md) sau lần thử thứ hai, dùng USS toàn cây để chấm ngân sách bộ nhớ; PSS phụ thuộc vào các trang WebKitGTK/JSC dùng chung và không dùng để chấm ngân sách bộ nhớ phát hành, nhưng vẫn là chỉ số của đặc tả thoại §6.
+
+- Bản ứng viên `bfe17bda433d0dd15d12d3cd6b8e81e12f23e065` chạy từ gói `u2ac_0.2.0_amd64.deb` giải nén, không cài. Bản đối chiếu (baseline) là `/usr/bin/u2ac-companion` 0.2.0, chạy trong phiên thử riêng; chưa xác định được commit Git của binary này. Xem mã băm trong [`PERF.md`](/home/workspace/u2ac-evidence/release-checks/perf/PERF.md).
+- Hai bản dùng cùng Rose, hình học và cấu hình tương đương, với HOME/XDG, D-Bus và socket riêng. Làm nóng 30 giây rồi lấy 21 mẫu bộ nhớ mỗi lượt. USS là tổng `Private_Clean + Private_Dirty` của cây app và các tiến trình WebKit; CPU tính từ `utime+stime` của cây, không tính Xvfb hay D-Bus.
+- Số USS khi hiện lời thoại chỉ là so sánh với **0.2.0 đã cài** cùng tải (`session.started → turn.started → tool.started`, cùng ở trạng thái `reading`). Kiểm bằng `xwininfo`: có bong bóng ở 9/9 mẫu ứng viên, không có ở 9/9 mẫu baseline. Không dùng số này để chấm [đặc tả thoại §6](../superpowers/specs/2026-12-07-rose-dialogue-design.md#6-kiểm-chứng): đặc tả so PSS với bản **sau Nhóm 1** cùng tải, như trong các lượt đo sau khi sửa.
+
+| Chỉ số | Trung vị chênh lệch ứng viên − baseline theo cặp [min đến max] | Ngân sách / kết luận |
+|---|---:|---|
+| USS lúc rảnh | +27,96 MB [+27,31 đến +30,20] | ≤ +15 MB — **FAIL** |
+| CPU lúc rảnh | +1,3617 điểm phần trăm [+0,9950 đến +1,8517] | ≤ 0,2900 điểm phần trăm (max − min của baseline) — **FAIL** |
+| USS khi hiện lời thoại so với 0.2.0 đã cài cùng tải | +28,48 MB [+27,99 đến +32,01] | Chỉ đối chiếu lịch sử; không chấm §6 |
+
+**Giới hạn:** Xvfb kết xuất phần mềm, không có compositor của phiên thật; không suy rộng số CPU sang `:0`. Máy vẫn có tải chung. [`PERF.md`](/home/workspace/u2ac-evidence/release-checks/perf/PERF.md) lưu dữ liệu từng PID, PSS, ảnh, `xwininfo` và `cleanup.log` trong `perf/xvfb/`. [Log dọn dẹp](/home/workspace/u2ac-evidence/release-checks/perf/xvfb/cleanup.log) xác nhận không còn tiến trình đo hoặc Xvfb riêng; cây U2AC của chủ máy (PID `2732576`) vẫn chạy.
+
+**Thăm dò lịch sử, chỉ trên bản ứng viên:** PSS tăng **+5,03 MB** khi hiện bong bóng so với chính ứng viên lúc rảnh trong lượt 2,00 giây. Không có baseline cùng tải trong lượt này, nên không dùng để chấm trần +40 MB. Các lượt cũ không hợp lệ trên `:0` vẫn được lưu trong `PERF.md`.
+
+### Nguyên nhân và bản sửa
+
+- Đăng ký trước **1.272 đường dẫn MP3** vào phạm vi asset của Tauri tốn **10,7 MB heap riêng** ngay cả khi tắt giọng. `3e00c1a` chỉ cấp quyền cho đúng clip đã xác thực khi cần phát câu thoại.
+- Nhóm 4 gửi thay đổi độ no phần lẻ và đồng hồ chỉ dùng trong Sổ tay sang WebKit khoảng một lần mỗi giây. `ea73b99` bỏ các lần gửi không làm đổi overlay khi Sổ tay đóng, nhưng vẫn gửi khi vượt ngưỡng độ no và giữ số liệu chính xác trong Sổ tay. Trong phép thử có kiểm soát, bỏ các lần gửi growth này giảm CPU **0,56 điểm phần trăm**; chưa cô lập được phần hồi quy CPU còn lại.
+
+Hai commit hiệu năng nằm trong `5ce1b3d..ea73b99`. Xem [phép thử cô lập](/home/workspace/u2ac-evidence/release-checks/perffix/DEBUG.md).
+
+### Đo lại sau khi sửa
+
+**Lượt lịch sử `bbec487`: vẫn không đạt theo ngân sách cũ (FAIL).** Ba cặp xen kẽ cho mỗi phép so sánh, dùng chung ba lượt ứng viên; cả **9/9 lượt** đo CPU lúc rảnh ít nhất **600 giây** trên Xvfb riêng `:97`. Làm nóng 30 giây trước mỗi lượt. Đo toàn cây app gồm WebKit, không tính Xvfb hay D-Bus.
+
+- Ứng viên là gói giải nén từ `bbec487`, gồm hai commit hiệu năng cùng bản sửa giữ thoại chữ khi tắt giọng. Đối chiếu lúc rảnh: `/usr/bin/u2ac-companion` đã cài, gói nguồn Debian `u2ac` `0.2.0`, SHA-256 binary `071e56f724731f7b4b692e6c32a2712b82ccf4318cef16e82a15a6c99a7d994d`; chưa xác định được commit Git nguồn.
+- Đối chiếu bong bóng: bản sau Nhóm 1 tại `5414954` (`5414954110bb4e4a6feaff61e9e0f47e2fa032d6`), chạy từ gói giải nén. Hai bản cùng nhận `session.started → turn.started → tool.started` và vào trạng thái `reading`; ứng viên có bong bóng ở 9/9 mẫu, baseline không có. Xem [nguồn build và SHA-256 của các gói](/home/workspace/u2ac-evidence/release-checks/perffix/BUILD.md).
+
+| Chỉ số | Trung vị chênh lệch theo cặp [min đến max] | Ngân sách / kết luận |
+|---|---:|---|
+| USS lúc rảnh so với 0.2.0 đã cài | +15,83 MB [+14,35 đến +16,25] | ≤ +15 MB — **FAIL** |
+| CPU lúc rảnh so với 0.2.0 đã cài | +0,5100 điểm phần trăm [+0,1983 đến +0,6183] | ≤ 0,2433 điểm phần trăm (max − min của baseline) — **FAIL** |
+| USS khi hiện bong bóng so với sau Nhóm 1 cùng tải | +9,72 MB [+8,68 đến +11,00] | ≤ +40 MB — **PASS** |
+| PSS khi hiện bong bóng so với sau Nhóm 1 cùng tải | +10,68 MB [+8,17 đến +13,87] | Quan sát dưới +40 MB; **chưa xác minh nghiệm thu PSS theo đặc tả thoại §6** |
+
+Cây WebKitGTK 4.1 của chủ dự án vẫn chạy; không xác lập được [điều kiện cô lập PSS](#đổi-chỉ-tiêu-ram-06122026). Kết quả USS của bong bóng không xác nhận PSS hay yêu cầu CPU idle không tăng của §6. Xvfb kết xuất phần mềm; không suy rộng số CPU sang màn hình thật. Kết quả lưu trữ trước quyết định cuối của chủ dự án: [báo cáo đo lại](/home/workspace/u2ac-evidence/release-checks/perf/PERF.md#sau-khi-sửa), [kết quả JSON](/home/workspace/u2ac-evidence/release-checks/perffix/measure/results.json) và [chuỗi mẫu](/home/workspace/u2ac-evidence/release-checks/perffix/measure/series.jsonl). Nhãn PSS **PASS** trong báo cáo và JSON chỉ cho biết số đo dưới +40 MB, không xác nhận nghiệm thu §6. Worktree đối chiếu Nhóm 1 đã được gỡ; [kiểm tra dọn dẹp](/home/workspace/u2ac-evidence/release-checks/perffix/measure/cleanup-verified.log) chỉ còn cây U2AC của chủ máy.
+
+### Vòng 2: gói cuối `33fcc8b`
+
+**Hiệu năng phát hành: đạt (PASS) ngân sách tổng hợp theo [quyết định cuối của chủ dự án](/home/workspace/u2ac-evidence/release-checks/owner/DECISIONS.md).** Áp dụng cho cả bốn nhóm Rose so với 0.2.0 đã cài trên Xvfb riêng, lấy USS làm chỉ số bộ nhớ chính: USS lúc rảnh **≤ +20 MB**, CPU lúc rảnh **≤ +1,0 điểm phần trăm của một lõi**. Gói cuối tăng **+15,05 MB USS** và **+0,71 điểm phần trăm CPU** (số làm tròn). Quyết định này chỉ áp dụng cho ngân sách tổng hợp, không miễn các ngưỡng đặc tả từng nhóm.
+
+[Gate build và kiểm thử của gói](/home/workspace/u2ac-evidence/release-checks/round2/BUILD.md) đạt ngay lượt đầu, không cần chạy lại tuần tự. Gói `.deb` amd64 được đóng theo CI, giải nén để đo, không cài; SHA-256 `14afbefe0713094dec9a06ac8c373299dd72e8e656d63cd51a39cea793143555`.
+
+- **Lúc rảnh:** so với `/usr/bin/u2ac-companion` từ gói Debian `u2ac` 0.2.0 đã cài (SHA-256 binary `071e56f724731f7b4b692e6c32a2712b82ccf4318cef16e82a15a6c99a7d994d`; chưa xác minh commit Git nguồn). Binary này dùng chung trang thực thi với cây của chủ máy, có thể hạ USS baseline. Giữ nguyên baseline đã chốt. Xem [mã băm xác minh trước khi đo](/home/workspace/u2ac-evidence/release-checks/round2/final/preflight.log).
+- **Bong bóng:** so với gói sau Nhóm 1 `5414954` đã xác minh mã băm ([nguồn build](/home/workspace/u2ac-evidence/release-checks/perffix/BUILD.md)). Cùng kích hoạt và trạng thái `reading`; ứng viên có bong bóng ở 9/9 mẫu, baseline không có. Đây là tải và baseline của phép so PSS trong §6, không phải so với 0.2.0 đã cài hay với ứng viên lúc rảnh. Cây WebKitGTK 4.1 của chủ dự án vẫn chạy, nên [điều kiện cô lập PSS](#đổi-chỉ-tiêu-ram-06122026) chưa được xác lập, như ở lượt `bbec487`. PASS của USS không xác nhận PSS hay yêu cầu CPU idle không tăng của §6.
+
+| Chỉ số | Trung vị chênh lệch theo cặp | Ngân sách / kết luận |
+|---|---:|---|
+| USS lúc rảnh | +15,048704 MB | Tổng hợp ≤ +20 MB — **PASS**; vượt ngưỡng USS lịch sử +15 MB đúng 48.704 byte |
+| CPU lúc rảnh | +0,7133 điểm phần trăm | Tổng hợp ≤ +1,0 điểm — **PASS**; vượt cả mức không tăng và dải nhiễu baseline dùng trước đây (0,4900 điểm) |
+| PSS lúc rảnh | +14,29 MB | Số bổ sung; không dùng để chấm phát hành |
+| USS khi hiện bong bóng | +11,40 MB | ≤ +40 MB — **PASS** |
+| PSS khi hiện bong bóng | +12,18 MB | Quan sát dưới +40 MB; **chưa xác minh nghiệm thu PSS theo đặc tả thoại §6** |
+
+Ba cặp xen kẽ cho mỗi phép so sánh, dùng chung ba lượt ứng viên; cả **9/9 lượt đo CPU ≥600 giây**, không đo lại. Dùng trung vị chênh lệch từng cặp, so ngưỡng trước khi làm tròn (MB thập phân). Xvfb riêng `:108` kết xuất phần mềm; không suy rộng CPU sang compositor thật. [Chuỗi mẫu](/home/workspace/u2ac-evidence/release-checks/round2/final/series.jsonl) · [kiểm tra dọn dẹp](/home/workspace/u2ac-evidence/release-checks/round2/final/cleanup.log) (chỉ còn cây U2AC của chủ máy).
+
+Kết quả lưu trữ trước quyết định cuối của chủ dự án: [báo cáo vòng 2](/home/workspace/u2ac-evidence/release-checks/perf/PERF.md#vòng-2) và [kết quả JSON](/home/workspace/u2ac-evidence/release-checks/round2/final/results.json). Hai tệp giữ nguyên kết quả tổng thể **FAIL** theo ngưỡng idle cũ (+15 MB USS và +0,4900 điểm CPU); kết quả phát hành theo ngân sách tổng hợp cuối cùng là **PASS** như trên. Nhãn PSS **PASS** trong hai tệp chỉ cho biết số đo dưới +40 MB, không xác nhận nghiệm thu §6.
+
+#### Ngân sách theo từng đặc tả Rose
+
+[Ngân sách, baseline và phương pháp riêng](/home/workspace/u2ac-evidence/release-checks/round2/BUDGETS.md) vẫn được giữ nguyên. Nếu áp các mức riêng cho cả gói, số đo tổng hợp vượt mốc +15 MB của G1 và không đáp ứng yêu cầu CPU không tăng của G2. Tuy nhiên, so sánh tổng hợp dùng USS và bản 0.2.0 đã cài, không thay thế phép so theo từng đặc tả.
+
+| Nhóm | Ngưỡng đặc tả và trạng thái đo |
+|---|---|
+| G1 | PSS lúc rảnh ≤ +15 MB và CPU không tăng, trước/sau G1. [Tóm tắt lịch sử vòng sửa 4](#vòng-sửa-4-đo-lại-trên-màn-hình-thật-với-đầu-vào-chuột-tách-khỏi-cửa-sổ-thử) ghi +1,50 MB PSS (dưới trần về số học) và +0,04 điểm phần trăm CPU. Không có log và mẫu gốc để xác minh việc lấy mẫu và cô lập PSS trong lần rà soát này; CPU không tăng vẫn chưa kết luận. |
+| G2 | CPU lúc rảnh không tăng so với sau G1: [lượt G2 riêng](ROSE_DIALOGUE.md) quan sát +0,23 điểm phần trăm, **không đạt**. PSS khi hiện bong bóng ≤ +40 MB so với sau G1 cùng tải: quan sát dưới trần ở hai lượt Xvfb, chưa xác minh nghiệm thu §6. |
+| G3 | PSS lúc rảnh khi Sổ tay đóng ≤ +5 MB so với G1+G2: [đo riêng G3](ROSE_GROWTH.md) quan sát **đạt** (+1,12 MB); [sàng lọc vòng 2](/home/workspace/u2ac-evidence/release-checks/round2/ATTRIBUTION.md) cũng dưới trần (162,49 → 160,75 MB, **−1,74 MB**, `054c09a` → `656a50d`), không phải phép nghiệm thu gói cuối. Các ngưỡng mở/đóng lại được báo riêng trong báo cáo G3. |
+| G4 | Không có ngưỡng idle; [p95 hook opt-in](#rose-nhóm-4--chi-phí-hook-opt-in) ≤ +2 ms: quan sát đạt, còn chờ lượt đo độc quyền của chủ dự án. |
+
+**Mục còn chờ:** kiểm tra trực tiếp trên macOS; [SSH báo `No route to host` (mã `255`)](/home/workspace/u2ac-evidence/release-checks/owner/mac-ssh.log). Chủ dự án [miễn thử mất điện thật](/home/workspace/u2ac-evidence/release-checks/owner/DECISIONS.md); khả năng phục hồi trong tình huống đó vẫn chưa được kiểm.
+
+#### Quy kết vòng 2 (sàng lọc, không chấm ngân sách)
+
+[ATTRIBUTION.md](/home/workspace/u2ac-evidence/release-checks/round2/ATTRIBUTION.md) tách nhiễu baseline khỏi thay đổi theo nhóm: bản sao byte-identical của binary đã cài nhưng khác inode tăng **4,54 MB USS** so với lượt lặp đường dẫn cài, trong khi heap gần như không đổi. Trong sàng lọc nguồn, G1–G3 khoảng **99–101 MB USS**; G3→G4 tăng **16,96 MB** (heap native từ **8,11 lên 20,22 MB**), rồi G4→`33fcc8b` giảm **10,18 MB**, phù hợp phép loại bỏ cấp quyền MP3 trước có đối chứng. Phần chênh còn lại nằm ở nhiều loại ánh xạ; chưa quy được nguyên nhân cho phần CPU còn tăng. Không lặp lượt dài G3→G4 vì đã có sàng lọc và phép thử đối chứng cho bước nhảy lịch sử này.
+
+Thử trì hoãn tạo WebView bong bóng không giữ được dư địa lúc rảnh với pack thật: câu chủ động làm nóng bong bóng ngay cả khi không có đầu vào. Không giữ bản thử; gate của riêng bản thử **passed on serial retry**, không phải gate gói cuối. [BUDGETS.md](/home/workspace/u2ac-evidence/release-checks/round2/BUDGETS.md) phân biệt PSS trước/sau G1, PSS bong bóng G2 so với sau G1, PSS Sổ tay đóng G3 so với G1+G2 và phép đo p95 hook G4 (không có ngân sách idle G4) với quy tắc phát hành USS/CPU so với 0.2.0 đã cài.
 
 ## Cách đo
 
@@ -105,15 +186,17 @@ Các lượt baseline này không có thao tác app, và lần quét trước m�
 
 ### Vòng sửa 3: phép đo dừng trước mẫu đầu
 
-Thử lại cặp `main`/Nhóm 1 trên `:0` với bus D-Bus riêng không kích hoạt dịch vụ, để icon thử không nhận lệnh từ khay của phiên đang dùng. Bật click-through cho cả hai bằng lệnh kiểm qua socket riêng trước thời gian chờ ổn định. Ngay trong 30 s chờ của baseline, app ghi `DRAG result=ok` và prefs trở về `click_through: false`; harness không gửi chuột hoặc lệnh tắt. Dừng trước mẫu đầu và thoát bản thử, không dùng lượt này để so CPU/PSS. Log và prefs: `/tmp/u2ac-live-g1/r3-perf.log`, `perf-r3-main.log`, `evidence/r3/perf-interference-prefs.json`. Chưa có kết luận **+15 MB PSS / CPU idle không tăng**; **pending owner**: dành màn hình không có thao tác khác cho đủ ba lượt 60 s mỗi bản.
+Thử lại cặp `main`/Nhóm 1 trên `:0` với bus D-Bus riêng không kích hoạt dịch vụ, để icon thử không nhận lệnh từ khay của phiên đang dùng. Bật click-through cho cả hai bằng lệnh kiểm qua socket riêng trước thời gian chờ ổn định. Ngay trong 30 s chờ của baseline, app ghi `DRAG result=ok` và prefs trở về `click_through: false`; harness không gửi chuột hoặc lệnh tắt. Dừng trước mẫu đầu và thoát bản thử, không dùng lượt này để so CPU/PSS. Log và prefs: `/tmp/u2ac-live-g1/r3-perf.log`, `perf-r3-main.log`, `evidence/r3/perf-interference-prefs.json`. Vòng này chưa kết luận được **+15 MB PSS / CPU idle không tăng**.
 
 ### Vòng sửa 4: đo lại trên màn hình thật với đầu vào chuột tách khỏi cửa sổ thử
 
+**Tóm tắt lịch sử:** log và mẫu gốc không còn ở các đường dẫn tạm được ghi và không có trong bằng chứng của lần rà soát này. Hai ảnh còn lưu ([`main`](/home/workspace/u2ac-evidence/live-g1/evidence/r4/perf-b-main.png), [Nhóm 1](/home/workspace/u2ac-evidence/live-g1/evidence/r4/perf-b-g1.png)) chỉ cho thấy Rose lúc chụp, không xác minh cách lấy mẫu hay điều kiện cô lập PSS. Thiết lập và các kiểm tra dưới đây là ghi chép của lượt đo, không phải kết quả đã được xác minh lại.
+
 So sánh baseline release `main` (`15287ee`, chỉ đặt `focusable: false` ở cấu hình build kiểm chứng để không lấy focus) với `.deb` release Nhóm 1 (mã `2e92e6d`). Chạy tuần tự trên `DISPLAY=:0`; một Rose cỡ Vừa 320×320 tại `(900,390)`, không bám mép, giảm chuyển động tắt, không gửi sự kiện, không hiện dòng tin. Mỗi bản dùng config/cache riêng, bus D-Bus riêng không kích hoạt dịch vụ; không bật lệnh điều khiển thử qua socket. Harness đặt vùng nhận đầu vào X11 rỗng cho riêng cửa sổ thử của **cả hai** bản, không sửa prefs click-through, để thao tác chuột ngoài kịch bản không đổi tải của Rose. Thấy một cảnh báo GDK ở lúc khởi động baseline, trước khi bắt đầu lấy mẫu (`perf-r4-main.log`); không dùng giai đoạn khởi động làm mẫu.
 
-Sau 30 s chờ, đo PSS của cây qua `smaps_rollup` mỗi 5 s và CPU bằng `perf.py tree` mỗi 1 s, trong 60 s mỗi lượt. Trước và sau mỗi lượt kiểm tra tiến trình ánh xạ WebKitGTK 4.1 / JSC trong `/proc/*/maps` đọc được, cây WebKit, geometry, prefs và log thao tác. Bằng chứng ở `/tmp/u2ac-live-g1/perf-r4-*`, `/tmp/u2ac-live-g1/r4-perf.log` và ảnh `evidence/r4/perf-*.png` (ngoài Git).
+Sau 30 s chờ, đo PSS của cây qua `smaps_rollup` mỗi 5 s và CPU bằng `perf.py tree` mỗi 1 s, trong 60 s mỗi lượt. Trước và sau mỗi lượt kiểm tra tiến trình ánh xạ WebKitGTK 4.1 / JSC trong `/proc/*/maps` đọc được, cây WebKit, geometry, prefs và log thao tác. Đường dẫn tạm được ghi cho log và mẫu: `/tmp/u2ac-live-g1/perf-r4-*` và `/tmp/u2ac-live-g1/r4-perf.log`.
 
-Chỉ thiết lập vùng nhận chuột rỗng một lần không đủ: baseline vẫn ghi `DRAG result=ok` cuối lượt thứ ba và prefs đổi sang `(1536,745)`. Loại lượt ba và không dùng hai lượt đầu làm tập đối chiếu hoàn chỉnh. Lượt lặp dùng thêm bộ lọc GDK **chỉ trong tiến trình đo** (`r4/idle-gtk.c`, `LD_PRELOAD` giống nhau ở cả hai bản) để bỏ sự kiện phím và chuột/chạm trước khi giao cho GTK. Không sửa binary, không lọc đầu vào của màn hình hay ứng dụng khác. Tập lặp và ảnh dùng tiền tố `perf-r4b-*` và `evidence/r4/perf-b-*.png`.
+Chỉ thiết lập vùng nhận chuột rỗng một lần không đủ: baseline vẫn ghi `DRAG result=ok` cuối lượt thứ ba và prefs đổi sang `(1536,745)`. Loại lượt ba và không dùng hai lượt đầu làm tập đối chiếu hoàn chỉnh. Lượt lặp dùng thêm bộ lọc GDK **chỉ trong tiến trình đo** (`r4/idle-gtk.c`, `LD_PRELOAD` giống nhau ở cả hai bản) để bỏ sự kiện phím và chuột/chạm trước khi giao cho GTK. Không sửa binary, không lọc đầu vào của màn hình hay ứng dụng khác. Tập mẫu lặp được ghi với tiền tố `perf-r4b-*`.
 
 | Bản | Lượt | PSS, MB thập phân: trung bình (min–max) | CPU, % một lõi: trung bình [khoảng] |
 |---|---:|---:|---:|
@@ -126,7 +209,7 @@ Chỉ thiết lập vùng nhận chuột rỗng một lần không đủ: baseli
 
 Cả sáu lượt có đủ 13 mẫu PSS, WebKitWebProcess ổn định, không tiến trình con nào thoát theo mẫu CPU và không tìm thấy ánh xạ WebKitGTK 4.1/JSC bên ngoài cây trong 12 lần quét trước/sau. Tải nền 1 phút khoảng 29–46. Ảnh idle sau warm-up giống hệt ở hai bản; geometry/prefs không đổi, không có `CLICK`, `DRAG` hay `POSE_MENU`. Bộ lọc đã bỏ 2 lần nhấn chuột ở `main`, 6 ở Nhóm 1. Cả hai bản đều có một cảnh báo `gdk_window_thaw_toplevel_updates` lúc khởi động, trước mẫu đầu; không có lại trong phép đo. Lượt tìm ID lúc khởi động baseline gặp `BadWindow` một lần rồi tìm lại đúng ID trước warm-up; không dùng ID cũ để lấy mẫu.
 
-**PSS: đạt trần +15 MB trong phép đo có kiểm soát.** Trung bình 143,66 → 145,17 MB, tăng **1,50 MB** (tính từ số chưa làm tròn). **CPU không tăng: chưa kết luận.** Trung bình 1,14% → 1,18% (+0,04 điểm phần trăm), hai khoảng sai số bộ đếm trung bình chồng nhau (1,04–1,24% và 1,08–1,28%) và các lượt dao động. Các khoảng này không bao hàm nhiễu tải nền. Không xác nhận ngưỡng CPU; cần phiên yên tĩnh không cần lọc đầu vào để đo lại nếu dùng kết quả làm điều kiện nghiệm thu (**pending owner**).
+**PSS: số ghi trong bảng thấp hơn trần +15 MB, chưa xác minh nghiệm thu.** Trung bình 143,66 → 145,17 MB, chênh lệch lịch sử **+1,50 MB** (được báo từ số chưa làm tròn). Bảng đủ để đối chiếu chênh lệch gần đúng, nhưng không xác minh việc lấy mẫu hay cô lập PSS. **CPU không tăng: chưa kết luận.** Trung bình 1,14% → 1,18% (+0,04 điểm phần trăm), hai khoảng sai số bộ đếm trung bình chồng nhau (1,04–1,24% và 1,08–1,28%) và các lượt dao động. Các khoảng này không bao hàm nhiễu tải nền. Số liệu vòng này không xác nhận ngưỡng CPU; xem kết quả kiểm tra phát hành ở đầu tài liệu.
 
 ## Rose Nhóm 4 — chi phí hook opt-in
 

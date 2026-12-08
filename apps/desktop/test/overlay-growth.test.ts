@@ -93,7 +93,7 @@ async function overlay(options: { initial?: Partial<GrowthSummary>; mode?: strin
     if (cmd === 'get_prefs') return prefs;
     if (cmd === 'get_pack_view') return pack;
     if (cmd === 'get_avatar_visible') return true;
-    if (cmd === 'show_bubble') return options.showBubble?.() ?? true;
+    if (cmd === 'show_bubble') return { displayed: await (options.showBubble?.() ?? true), voiceAuthorized: false };
     if (cmd === 'get_snapshot') return snapshot;
     if (cmd === 'get_growth_summary') {
       expect(handlers['u2ac://growth']).toBeDefined();

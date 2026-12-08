@@ -5,7 +5,7 @@ import { listen } from '@tauri-apps/api/event';
 import packView from '../../../fixtures/golden/pack-view.test-pack.json';
 import type { UiSnapshot } from '@u2ac/character-engine';
 import { weatherEffect } from '@u2ac/character-engine';
-import type { CitySearch, Prefs } from '../src/ipc';
+import type { BubbleAck, CitySearch, Prefs } from '../src/ipc';
 import { mountNotebook, notebookApi, type NotebookView } from '../src/notebook';
 import { canPlayVoice, createVoicePlayer } from '../src/voice';
 import { renderWeather } from '../src/weather-effects';
@@ -172,7 +172,8 @@ it('weather_layer_is_clipped_and_cleared', () => {
   expect(csp.split('; ')).toEqual(["default-src 'self'", "img-src 'self' asset: http://asset.localhost", "media-src 'self' asset: http://asset.localhost"]);
 });
 
-async function voiceOverlay(show: () => boolean | Promise<boolean> = () => true) {
+async function voiceOverlay(show: (voiced: boolean) => BubbleAck | Promise<BubbleAck> =
+  voiced => ({ displayed: true, voiceAuthorized: voiced })) {
   vi.resetModules();
   vi.useFakeTimers();
   vi.setSystemTime(new Date(2026, 11, 7, 12));
@@ -204,8 +205,8 @@ async function voiceOverlay(show: () => boolean | Promise<boolean> = () => true)
     schema_version: '1.0', seq: 1, state: 'idle', active_sessions: 0, pending_approvals: 0,
     connection: 'listening', source: 'live', transient_until_ms: null,
   };
-  const pack = { ...packView, dialogue: { schema_version: '1.0', address: { default: 'anh', choices: ['anh', 'chị'] }, lines: {
-    'menu.feed': [{ text: 'Cảm ơn!', audio: { anh: 'asset://voice-a.mp3', chị: 'asset://voice-b.mp3' } }],
+  const pack = { ...packView, poses: { speech: { asset_url: 'speech.png', animation: 'none' } }, dialogue: { schema_version: '1.0', address: { default: 'anh', choices: ['anh', 'chị'] }, lines: {
+    'menu.feed': [{ text: 'Cảm ơn!', pose: 'speech', audio: { anh: 'asset://voice-a.mp3', chị: 'asset://voice-b.mp3' } }],
     'keyword.thanks': [{ text: 'Em vui lắm!' }],
     'weather.rain': [{ text: 'Trời đang mưa!' }],
   } } };
@@ -214,20 +215,22 @@ async function voiceOverlay(show: () => boolean | Promise<boolean> = () => true)
     events.set(event, payload => handler({ payload } as never));
     return () => {};
   });
-  vi.mocked(invoke).mockImplementation(async cmd => {
+  vi.mocked(invoke).mockImplementation(async (cmd, args) => {
     if (cmd === 'get_prefs') return prefs;
     if (cmd === 'get_pack_view') return pack;
     if (cmd === 'get_snapshot') return snapshot;
     if (cmd === 'get_avatar_visible') return true;
     if (cmd === 'get_weather') return { kind: null, visible: true };
     if (cmd === 'get_user_idle_ms') return 'unknown';
-    if (cmd === 'show_bubble') return show();
+    if (cmd === 'show_bubble') return show(typeof args?.voiceId === 'number');
   });
+  const { PoseDirector } = await import('@u2ac/character-engine');
+  const react = vi.spyOn(PoseDirector.prototype, 'reactToSpeech');
   await import('../src/overlay');
   await vi.advanceTimersByTimeAsync(0);
   const emit = (event: string, payload: unknown) => events.get(event)?.(payload);
   return {
-    audio, emit, pack, weatherLayer,
+    audio, emit, pack, react, weatherLayer,
     show: () => emit('u2ac://pose-menu', 'feed'),
     lastShow: () => vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === 'show_bubble').at(-1)?.[1],
     prefs(next: Partial<Prefs>) { prefs = { ...prefs, ...next }; emit('u2ac://prefs', prefs); },
@@ -237,17 +240,29 @@ async function voiceOverlay(show: () => boolean | Promise<boolean> = () => true)
   };
 }
 
+it('accepts text-only acknowledgement for a stale voiced request without starting audio', async () => {
+  const overlay = await voiceOverlay(() => ({ displayed: true, voiceAuthorized: false }));
+  overlay.show();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(overlay.lastShow()).toMatchObject({ text: 'Cảm ơn!', voiceId: expect.any(Number), audioUrl: 'asset://voice-a.mp3' });
+  expect(overlay.react).toHaveBeenCalledExactlyOnceWith('speech', expect.any(Number));
+  expect(overlay.audio.play).not.toHaveBeenCalled();
+});
+
 it('starts only on acknowledgement; the native lifetime stops the matching audio, not its replacement', async () => {
-  const first = Promise.withResolvers<boolean>();
+  const first = Promise.withResolvers<BubbleAck>();
   let calls = 0;
-  const overlay = await voiceOverlay(() => ++calls === 1 ? first.promise : true);
+  const shown = { displayed: true, voiceAuthorized: true };
+  const overlay = await voiceOverlay(() => ++calls === 1 ? first.promise : shown);
   overlay.show();
   expect(overlay.audio.play).not.toHaveBeenCalled();
   const firstId = overlay.lastShow()?.voiceId;
-  expect(overlay.lastShow()).toMatchObject({ text: 'Cảm ơn!', durationMs: expect.any(Number), voiceId: expect.any(Number) });
+  expect(overlay.lastShow()).toMatchObject({
+    text: 'Cảm ơn!', durationMs: expect.any(Number), voiceId: expect.any(Number), audioUrl: 'asset://voice-a.mp3',
+  });
   // A native timeout/hide can get to main before the original command acknowledgement.
   overlay.emit('u2ac://bubble-hidden', firstId);
-  first.resolve(true);
+  first.resolve(shown);
   await vi.advanceTimersByTimeAsync(0);
   expect(overlay.audio.play).not.toHaveBeenCalled();
   overlay.show();
