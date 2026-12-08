@@ -41,7 +41,7 @@ Hai commit hiệu năng nằm trong `5ce1b3d..ea73b99`. Xem [phép thử cô l�
 | USS khi hiện bong bóng so với sau Nhóm 1 cùng tải | +9,72 MB [+8,68 đến +11,00] | ≤ +40 MB — **PASS** |
 | PSS khi hiện bong bóng so với sau Nhóm 1 cùng tải | +10,68 MB [+8,17 đến +13,87] | Quan sát dưới +40 MB; **chưa xác minh nghiệm thu PSS theo đặc tả thoại §6** |
 
-Cây WebKitGTK 4.1 của chủ dự án vẫn chạy; không xác lập được [điều kiện cô lập PSS](#đổi-chỉ-tiêu-ram-06122026). Kết quả USS của bong bóng không xác nhận PSS hay yêu cầu CPU idle không tăng của §6. Xvfb kết xuất phần mềm; không suy rộng số CPU sang màn hình thật. Xem [báo cáo đo lại](/home/workspace/u2ac-evidence/release-checks/perf/PERF.md#sau-khi-sửa), [dữ liệu gốc](/home/workspace/u2ac-evidence/release-checks/perffix/measure/series.jsonl) và [kết quả JSON](/home/workspace/u2ac-evidence/release-checks/perffix/measure/results.json). Worktree đối chiếu Nhóm 1 đã được gỡ; [kiểm tra dọn dẹp](/home/workspace/u2ac-evidence/release-checks/perffix/measure/cleanup-verified.log) chỉ còn cây U2AC của chủ máy.
+Cây WebKitGTK 4.1 của chủ dự án vẫn chạy; không xác lập được [điều kiện cô lập PSS](#đổi-chỉ-tiêu-ram-06122026). Kết quả USS của bong bóng không xác nhận PSS hay yêu cầu CPU idle không tăng của §6. Xvfb kết xuất phần mềm; không suy rộng số CPU sang màn hình thật. Kết quả lưu trữ trước quyết định cuối của chủ dự án: [báo cáo đo lại](/home/workspace/u2ac-evidence/release-checks/perf/PERF.md#sau-khi-sửa), [kết quả JSON](/home/workspace/u2ac-evidence/release-checks/perffix/measure/results.json) và [chuỗi mẫu](/home/workspace/u2ac-evidence/release-checks/perffix/measure/series.jsonl). Nhãn PSS **PASS** trong báo cáo và JSON chỉ cho biết số đo dưới +40 MB, không xác nhận nghiệm thu §6. Worktree đối chiếu Nhóm 1 đã được gỡ; [kiểm tra dọn dẹp](/home/workspace/u2ac-evidence/release-checks/perffix/measure/cleanup-verified.log) chỉ còn cây U2AC của chủ máy.
 
 ### Vòng 2: gói cuối `33fcc8b`
 
@@ -60,7 +60,9 @@ Cây WebKitGTK 4.1 của chủ dự án vẫn chạy; không xác lập được
 | USS khi hiện bong bóng | +11,40 MB | ≤ +40 MB — **PASS** |
 | PSS khi hiện bong bóng | +12,18 MB | Quan sát dưới +40 MB; **chưa xác minh nghiệm thu PSS theo đặc tả thoại §6** |
 
-Ba cặp xen kẽ cho mỗi phép so sánh, dùng chung ba lượt ứng viên; cả **9/9 lượt đo CPU ≥600 giây**, không đo lại. Dùng trung vị chênh lệch từng cặp, so ngưỡng trước khi làm tròn (MB thập phân). Xvfb riêng `:108` kết xuất phần mềm; không suy rộng CPU sang compositor thật. [Báo cáo Vòng 2](/home/workspace/u2ac-evidence/release-checks/perf/PERF.md#vòng-2) · [kết quả JSON](/home/workspace/u2ac-evidence/release-checks/round2/final/results.json) · [chuỗi mẫu](/home/workspace/u2ac-evidence/release-checks/round2/final/series.jsonl) · [kiểm tra dọn dẹp](/home/workspace/u2ac-evidence/release-checks/round2/final/cleanup.log) (chỉ còn cây U2AC của chủ máy).
+Ba cặp xen kẽ cho mỗi phép so sánh, dùng chung ba lượt ứng viên; cả **9/9 lượt đo CPU ≥600 giây**, không đo lại. Dùng trung vị chênh lệch từng cặp, so ngưỡng trước khi làm tròn (MB thập phân). Xvfb riêng `:108` kết xuất phần mềm; không suy rộng CPU sang compositor thật. [Chuỗi mẫu](/home/workspace/u2ac-evidence/release-checks/round2/final/series.jsonl) · [kiểm tra dọn dẹp](/home/workspace/u2ac-evidence/release-checks/round2/final/cleanup.log) (chỉ còn cây U2AC của chủ máy).
+
+Kết quả lưu trữ trước quyết định cuối của chủ dự án: [báo cáo vòng 2](/home/workspace/u2ac-evidence/release-checks/perf/PERF.md#vòng-2) và [kết quả JSON](/home/workspace/u2ac-evidence/release-checks/round2/final/results.json). Hai tệp giữ nguyên kết quả tổng thể **FAIL** theo ngưỡng idle cũ (+15 MB USS và +0,4900 điểm CPU); kết quả phát hành theo ngân sách tổng hợp cuối cùng là **PASS** như trên. Nhãn PSS **PASS** trong hai tệp chỉ cho biết số đo dưới +40 MB, không xác nhận nghiệm thu §6.
 
 #### Ngân sách theo từng đặc tả Rose
 
@@ -68,7 +70,7 @@ Ba cặp xen kẽ cho mỗi phép so sánh, dùng chung ba lượt ứng viên; 
 
 | Nhóm | Ngưỡng đặc tả và trạng thái đo |
 |---|---|
-| G1 | PSS lúc rảnh ≤ +15 MB và CPU không tăng, trước/sau G1. [Lượt G1 có kiểm soát](#vòng-sửa-4-đo-lại-trên-màn-hình-thật-với-đầu-vào-chuột-tách-khỏi-cửa-sổ-thử) đạt PSS (+1,50 MB); CPU +0,04 điểm phần trăm, chưa kết luận vì dao động giữa các lượt. |
+| G1 | PSS lúc rảnh ≤ +15 MB và CPU không tăng, trước/sau G1. [Tóm tắt lịch sử vòng sửa 4](#vòng-sửa-4-đo-lại-trên-màn-hình-thật-với-đầu-vào-chuột-tách-khỏi-cửa-sổ-thử) ghi +1,50 MB PSS (dưới trần về số học) và +0,04 điểm phần trăm CPU. Không có log và mẫu gốc để xác minh việc lấy mẫu và cô lập PSS trong lần rà soát này; CPU không tăng vẫn chưa kết luận. |
 | G2 | CPU lúc rảnh không tăng so với sau G1: [lượt G2 riêng](ROSE_DIALOGUE.md) quan sát +0,23 điểm phần trăm, **không đạt**. PSS khi hiện bong bóng ≤ +40 MB so với sau G1 cùng tải: quan sát dưới trần ở hai lượt Xvfb, chưa xác minh nghiệm thu §6. |
 | G3 | PSS lúc rảnh khi Sổ tay đóng ≤ +5 MB so với G1+G2: [đo riêng G3](ROSE_GROWTH.md) quan sát **đạt** (+1,12 MB); [sàng lọc vòng 2](/home/workspace/u2ac-evidence/release-checks/round2/ATTRIBUTION.md) cũng dưới trần (162,49 → 160,75 MB, **−1,74 MB**, `054c09a` → `656a50d`), không phải phép nghiệm thu gói cuối. Các ngưỡng mở/đóng lại được báo riêng trong báo cáo G3. |
 | G4 | Không có ngưỡng idle; [p95 hook opt-in](#rose-nhóm-4--chi-phí-hook-opt-in) ≤ +2 ms: quan sát đạt, còn chờ lượt đo độc quyền của chủ dự án. |
@@ -188,11 +190,13 @@ Thử lại cặp `main`/Nhóm 1 trên `:0` với bus D-Bus riêng không kích 
 
 ### Vòng sửa 4: đo lại trên màn hình thật với đầu vào chuột tách khỏi cửa sổ thử
 
+**Tóm tắt lịch sử:** log và mẫu gốc không còn ở các đường dẫn tạm được ghi và không có trong bằng chứng của lần rà soát này. Hai ảnh còn lưu ([`main`](/home/workspace/u2ac-evidence/live-g1/evidence/r4/perf-b-main.png), [Nhóm 1](/home/workspace/u2ac-evidence/live-g1/evidence/r4/perf-b-g1.png)) chỉ cho thấy Rose lúc chụp, không xác minh cách lấy mẫu hay điều kiện cô lập PSS. Thiết lập và các kiểm tra dưới đây là ghi chép của lượt đo, không phải kết quả đã được xác minh lại.
+
 So sánh baseline release `main` (`15287ee`, chỉ đặt `focusable: false` ở cấu hình build kiểm chứng để không lấy focus) với `.deb` release Nhóm 1 (mã `2e92e6d`). Chạy tuần tự trên `DISPLAY=:0`; một Rose cỡ Vừa 320×320 tại `(900,390)`, không bám mép, giảm chuyển động tắt, không gửi sự kiện, không hiện dòng tin. Mỗi bản dùng config/cache riêng, bus D-Bus riêng không kích hoạt dịch vụ; không bật lệnh điều khiển thử qua socket. Harness đặt vùng nhận đầu vào X11 rỗng cho riêng cửa sổ thử của **cả hai** bản, không sửa prefs click-through, để thao tác chuột ngoài kịch bản không đổi tải của Rose. Thấy một cảnh báo GDK ở lúc khởi động baseline, trước khi bắt đầu lấy mẫu (`perf-r4-main.log`); không dùng giai đoạn khởi động làm mẫu.
 
-Sau 30 s chờ, đo PSS của cây qua `smaps_rollup` mỗi 5 s và CPU bằng `perf.py tree` mỗi 1 s, trong 60 s mỗi lượt. Trước và sau mỗi lượt kiểm tra tiến trình ánh xạ WebKitGTK 4.1 / JSC trong `/proc/*/maps` đọc được, cây WebKit, geometry, prefs và log thao tác. Bằng chứng ở `/tmp/u2ac-live-g1/perf-r4-*`, `/tmp/u2ac-live-g1/r4-perf.log` và ảnh `evidence/r4/perf-*.png` (ngoài Git).
+Sau 30 s chờ, đo PSS của cây qua `smaps_rollup` mỗi 5 s và CPU bằng `perf.py tree` mỗi 1 s, trong 60 s mỗi lượt. Trước và sau mỗi lượt kiểm tra tiến trình ánh xạ WebKitGTK 4.1 / JSC trong `/proc/*/maps` đọc được, cây WebKit, geometry, prefs và log thao tác. Đường dẫn tạm được ghi cho log và mẫu: `/tmp/u2ac-live-g1/perf-r4-*` và `/tmp/u2ac-live-g1/r4-perf.log`.
 
-Chỉ thiết lập vùng nhận chuột rỗng một lần không đủ: baseline vẫn ghi `DRAG result=ok` cuối lượt thứ ba và prefs đổi sang `(1536,745)`. Loại lượt ba và không dùng hai lượt đầu làm tập đối chiếu hoàn chỉnh. Lượt lặp dùng thêm bộ lọc GDK **chỉ trong tiến trình đo** (`r4/idle-gtk.c`, `LD_PRELOAD` giống nhau ở cả hai bản) để bỏ sự kiện phím và chuột/chạm trước khi giao cho GTK. Không sửa binary, không lọc đầu vào của màn hình hay ứng dụng khác. Tập lặp và ảnh dùng tiền tố `perf-r4b-*` và `evidence/r4/perf-b-*.png`.
+Chỉ thiết lập vùng nhận chuột rỗng một lần không đủ: baseline vẫn ghi `DRAG result=ok` cuối lượt thứ ba và prefs đổi sang `(1536,745)`. Loại lượt ba và không dùng hai lượt đầu làm tập đối chiếu hoàn chỉnh. Lượt lặp dùng thêm bộ lọc GDK **chỉ trong tiến trình đo** (`r4/idle-gtk.c`, `LD_PRELOAD` giống nhau ở cả hai bản) để bỏ sự kiện phím và chuột/chạm trước khi giao cho GTK. Không sửa binary, không lọc đầu vào của màn hình hay ứng dụng khác. Tập mẫu lặp được ghi với tiền tố `perf-r4b-*`.
 
 | Bản | Lượt | PSS, MB thập phân: trung bình (min–max) | CPU, % một lõi: trung bình [khoảng] |
 |---|---:|---:|---:|
@@ -205,7 +209,7 @@ Chỉ thiết lập vùng nhận chuột rỗng một lần không đủ: baseli
 
 Cả sáu lượt có đủ 13 mẫu PSS, WebKitWebProcess ổn định, không tiến trình con nào thoát theo mẫu CPU và không tìm thấy ánh xạ WebKitGTK 4.1/JSC bên ngoài cây trong 12 lần quét trước/sau. Tải nền 1 phút khoảng 29–46. Ảnh idle sau warm-up giống hệt ở hai bản; geometry/prefs không đổi, không có `CLICK`, `DRAG` hay `POSE_MENU`. Bộ lọc đã bỏ 2 lần nhấn chuột ở `main`, 6 ở Nhóm 1. Cả hai bản đều có một cảnh báo `gdk_window_thaw_toplevel_updates` lúc khởi động, trước mẫu đầu; không có lại trong phép đo. Lượt tìm ID lúc khởi động baseline gặp `BadWindow` một lần rồi tìm lại đúng ID trước warm-up; không dùng ID cũ để lấy mẫu.
 
-**PSS: đạt trần +15 MB trong phép đo có kiểm soát.** Trung bình 143,66 → 145,17 MB, tăng **1,50 MB** (tính từ số chưa làm tròn). **CPU không tăng: chưa kết luận.** Trung bình 1,14% → 1,18% (+0,04 điểm phần trăm), hai khoảng sai số bộ đếm trung bình chồng nhau (1,04–1,24% và 1,08–1,28%) và các lượt dao động. Các khoảng này không bao hàm nhiễu tải nền. Số liệu vòng này không xác nhận ngưỡng CPU; xem kết quả kiểm tra phát hành ở đầu tài liệu.
+**PSS: số ghi trong bảng thấp hơn trần +15 MB, chưa xác minh nghiệm thu.** Trung bình 143,66 → 145,17 MB, chênh lệch lịch sử **+1,50 MB** (được báo từ số chưa làm tròn). Bảng đủ để đối chiếu chênh lệch gần đúng, nhưng không xác minh việc lấy mẫu hay cô lập PSS. **CPU không tăng: chưa kết luận.** Trung bình 1,14% → 1,18% (+0,04 điểm phần trăm), hai khoảng sai số bộ đếm trung bình chồng nhau (1,04–1,24% và 1,08–1,28%) và các lượt dao động. Các khoảng này không bao hàm nhiễu tải nền. Số liệu vòng này không xác nhận ngưỡng CPU; xem kết quả kiểm tra phát hành ở đầu tài liệu.
 
 ## Rose Nhóm 4 — chi phí hook opt-in
 
