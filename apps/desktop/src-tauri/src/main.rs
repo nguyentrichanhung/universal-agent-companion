@@ -4,6 +4,8 @@ mod extended_desktop;
 #[path = "growth/commands.rs"]
 mod growth_commands;
 mod keyboard;
+#[cfg(any(test, target_os = "macos"))]
+mod macos_geometry;
 mod notebook;
 #[cfg(target_os = "linux")]
 mod x11_drag;
@@ -23,16 +25,18 @@ use std::{
 use tauri::{
     menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu},
     tray::TrayIconBuilder,
-    App, AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, WebviewUrl, WebviewWindow,
-    WebviewWindowBuilder, WindowEvent,
+    App, AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, Position, WebviewUrl,
+    WebviewWindow, WebviewWindowBuilder, WindowEvent,
 };
 use tauri_plugin_dialog::{DialogExt, FilePath};
 use u2ac_character_pack::{
     dialogue::Dialogue, recover, PackEntry, PackView, ValidPack, BUNDLED_ID,
 };
 use u2ac_companion_core::{NoticeList, Source, UiSnapshot};
+#[cfg(any(test, not(target_os = "macos")))]
+use u2ac_desktop::body::dock_target_on_monitors;
 use u2ac_desktop::{
-    body::{dock_target_on_monitors, on_drag_start, resized_position, DockSide, Rect},
+    body::{on_drag_start, resized_position, DockSide, Rect},
     growth::service::{local_time, receipt_time, GrowthService, GrowthSummary},
     ingress::{self, ControlMsg, EventInbox},
     notice::{self, NOTICE_WINDOW},
@@ -725,6 +729,22 @@ fn monitor_rect(monitor: &tauri::Monitor) -> Rect {
     }
 }
 
+#[cfg(target_os = "macos")]
+fn mac_screen(monitor: &tauri::Monitor) -> macos_geometry::Screen {
+    macos_geometry::Screen::from_backing(
+        monitor_rect(monitor),
+        work_rect(monitor),
+        monitor.scale_factor(),
+    )
+}
+
+fn avatar_position(x: i32, y: i32) -> Position {
+    #[cfg(target_os = "macos")]
+    return tauri::LogicalPosition::new(f64::from(x), f64::from(y)).into();
+    #[cfg(not(target_os = "macos"))]
+    PhysicalPosition::new(x, y).into()
+}
+
 fn monitor_dock_target(
     win: Rect,
     monitor: &tauri::Monitor,
@@ -732,20 +752,29 @@ fn monitor_dock_target(
     available: &[DockSide],
     threshold: i32,
 ) -> Option<(DockSide, i32, i32)> {
-    let (others, physical_others): (Vec<_>, Vec<_>) = monitors
+    let others = monitors
         .iter()
-        .filter(|other| other.position() != monitor.position() || other.size() != monitor.size())
-        .map(|other| (work_rect(other), monitor_rect(other)))
-        .unzip();
-    dock_target_on_monitors(
-        win,
-        work_rect(monitor),
-        &others,
-        available,
-        threshold,
-        monitor_rect(monitor),
-        &physical_others,
-    )
+        .filter(|other| other.position() != monitor.position() || other.size() != monitor.size());
+    #[cfg(target_os = "macos")]
+    {
+        let frames: Vec<_> = others.map(|m| mac_screen(m).frame).collect();
+        macos_geometry::dock_target(win, mac_screen(monitor), &frames, available, threshold)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let (other_work, other_frames): (Vec<_>, Vec<_>) = others
+            .map(|other| (work_rect(other), monitor_rect(other)))
+            .unzip();
+        dock_target_on_monitors(
+            win,
+            work_rect(monitor),
+            &other_work,
+            available,
+            threshold,
+            monitor_rect(monitor),
+            &other_frames,
+        )
+    }
 }
 
 #[tauri::command]
@@ -769,20 +798,25 @@ fn dock_on_drop(
             .collect()
     };
     let win = window_rect(&window).map_err(|_| "Không tìm được cửa sổ")?;
-    let target = monitor_dock_target(
-        win,
-        &monitor,
-        &monitors,
-        &available,
-        (24.0 * monitor.scale_factor()).round() as i32,
+    #[cfg(target_os = "macos")]
+    let (win, threshold) = (
+        macos_geometry::point_rect(
+            win,
+            window
+                .scale_factor()
+                .map_err(|_| "Không đọc được tỉ lệ màn hình")?,
+        ),
+        24,
     );
+    #[cfg(not(target_os = "macos"))]
+    let threshold = (24.0 * monitor.scale_factor()).round() as i32;
+    let target = monitor_dock_target(win, &monitor, &monitors, &available, threshold);
     if let Some((_, x, y)) = target {
-        let target = PhysicalPosition::new(x, y);
         window
-            .set_position(target)
+            .set_position(avatar_position(x, y))
             .map_err(|_| "Không di chuyển được cửa sổ")?;
         #[cfg(target_os = "linux")]
-        x11_drag::rebase(&window, target);
+        x11_drag::rebase(&window, PhysicalPosition::new(x, y));
     }
     let side = target.map(|(side, _, _)| side);
     let (updated, new_snap) = {
@@ -803,7 +837,17 @@ fn dock_on_drop(
     }
     sync_notices(window.app_handle());
     let _ = window.app_handle().emit(PREFS_EVENT, updated);
-    Ok(target.map(|(_, x, y)| (x, y)))
+    Ok(target.map(|(_, x, y)| {
+        // The frontend matches this against Tauri's physical move events.
+        #[cfg(target_os = "macos")]
+        {
+            let pixels = tauri::LogicalPosition::new(f64::from(x), f64::from(y))
+                .to_physical::<i32>(monitor.scale_factor());
+            (pixels.x, pixels.y)
+        }
+        #[cfg(not(target_os = "macos"))]
+        (x, y)
+    }))
 }
 
 #[tauri::command]
@@ -1441,7 +1485,12 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
     let old_prefs = settings.prefs.clone();
     clear_unsupported_dock(&mut settings.prefs, &pack);
     let monitors = main.available_monitors()?;
-    // Saved positions are physical pixels, as are Tauri's monitor rectangles.
+    #[cfg(target_os = "macos")]
+    let saved_monitor = {
+        let screens: Vec<_> = monitors.iter().map(mac_screen).collect();
+        macos_geometry::restore_screen(&mut settings.prefs, &screens).map(|i| &monitors[i])
+    };
+    #[cfg(not(target_os = "macos"))]
     let saved_monitor = settings.prefs.x.zip(settings.prefs.y).and_then(|(x, y)| {
         monitors
             .iter()
@@ -1454,17 +1503,21 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
             .or_else(|| monitors.first().cloned()),
     };
     if let Some(monitor) = monitor {
-        let (size, position) = startup_geometry(
-            &mut settings.prefs,
-            work_rect(&monitor),
-            monitor.scale_factor(),
-            |win, side| {
-                saved_monitor.is_some()
-                    && monitor_dock_target(win, &monitor, &monitors, &[side], 2).is_some()
-            },
-        );
+        #[cfg(target_os = "macos")]
+        let (work, scale) = (mac_screen(&monitor).work, 1.0);
+        #[cfg(not(target_os = "macos"))]
+        let (work, scale) = (work_rect(&monitor), monitor.scale_factor());
+        let (size, position) = startup_geometry(&mut settings.prefs, work, scale, |win, side| {
+            saved_monitor.is_some()
+                && monitor_dock_target(win, &monitor, &monitors, &[side], 2).is_some()
+        });
         resize_avatar(&main, size)?;
-        main.set_position(position)?;
+        // A hidden window can still have the initial monitor's backing scale here.
+        main.set_position(avatar_position(position.x, position.y))?;
+        #[cfg(target_os = "macos")]
+        if settings.prefs.x.zip(settings.prefs.y).is_some() {
+            settings.prefs.position_in_points = true;
+        }
     } else {
         settings.prefs.docked = None;
         let side = 320.0 * settings.prefs.scale;
@@ -1914,12 +1967,25 @@ fn main() -> tauri::Result<()> {
             if policy == ClosePolicy::HideAvatar {
                 match event {
                     WindowEvent::Focused(focused) => keyboard::on_focus(window, *focused),
-                    WindowEvent::Moved(position) => {
-                        if let Some(shell) = window.try_state::<Shell>() {
+                    WindowEvent::Moved(_position) => {
+                        #[cfg(target_os = "macos")]
+                        let position = window
+                            .outer_position()
+                            .ok()
+                            .zip(window.scale_factor().ok())
+                            .map(|(position, scale)| macos_geometry::point_origin(position, scale));
+                        #[cfg(not(target_os = "macos"))]
+                        let position = Some((_position.x, _position.y));
+                        if let (Some(shell), Some((x, y))) = (window.try_state::<Shell>(), position)
+                        {
                             let mut settings = shell.settings.lock().unwrap();
                             let prefs = &mut settings.prefs;
-                            if (prefs.x, prefs.y) != (Some(position.x), Some(position.y)) {
-                                (prefs.x, prefs.y) = (Some(position.x), Some(position.y));
+                            let in_points = cfg!(target_os = "macos");
+                            if (prefs.x, prefs.y, prefs.position_in_points)
+                                != (Some(x), Some(y), in_points)
+                            {
+                                (prefs.x, prefs.y, prefs.position_in_points) =
+                                    (Some(x), Some(y), in_points);
                                 settings.changed();
                             }
                         }
