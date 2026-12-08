@@ -58,7 +58,7 @@ Bong bóng so với bản sau Nhóm 1 `5414954` cùng tải: **+11,40 MB USS —
 | Mở lại sau khi kéo sang Retina | **FAIL** | Tại `(1551,1485)` điểm, prefs lưu `(3102,2970)` pixel vật lý. Mở lại dùng `(3102,2970)` làm tọa độ **điểm**, đặt avatar ngoài cả hai màn. [`retina-saved-reopen.log`](/home/workspace/u2ac-evidence/release-checks/macos/retina-saved-reopen.log), [`keyboard-alone.log`](/home/workspace/u2ac-evidence/release-checks/macos/keyboard-alone.log). |
 | Bốn kích cỡ | **PASS** | Mini 160, Nhỏ 240, Vừa 320, Lớn 480 điểm; giữ `y + height = 1440` khi bám dưới ở 1×. Chưa kiểm khi không bám hoặc trên Retina. [`sizes.log`](/home/workspace/u2ac-evidence/release-checks/macos/sizes.log). |
 | Điều khiển bàn phím qua khay và Escape | **PASS** | Enter tạo `CLICK` sau khi chọn Rose từ khay. Sau Escape, Enter không tạo thêm `CLICK`; app vẫn active (chỉ bỏ focus điều khiển Rose, không chuyển app). [`keyboard-tray.log`](/home/workspace/u2ac-evidence/release-checks/macos/keyboard-tray.log). |
-| Phím toàn cục Ctrl+Alt+R | **NOT VERIFIED** | Sau khi gửi tổ hợp phím tổng hợp, Enter không tạo `CLICK`; chưa phân biệt được lỗi phím tắt với giới hạn nhập liệu tổng hợp. Cần thử bàn phím thật. [`keyboard-tray.log`](/home/workspace/u2ac-evidence/release-checks/macos/keyboard-tray.log), [`keyboard-alone.log`](/home/workspace/u2ac-evidence/release-checks/macos/keyboard-alone.log). |
+| Phím tắt toàn cục | **NOT VERIFIED** | Lượt này gửi Ctrl+Alt+R bằng phím tổng hợp và Enter không tạo `CLICK`. Đây không phải tổ hợp macOS; xem lượt thử Cmd+Alt+R bên dưới. [`keyboard-tray.log`](/home/workspace/u2ac-evidence/release-checks/macos/keyboard-tray.log), [`keyboard-alone.log`](/home/workspace/u2ac-evidence/release-checks/macos/keyboard-alone.log). |
 | Mép vùng làm việc khi menu bar/Dock dành chỗ | **NOT VERIFIED** | `visibleFrame` trùng `frame` trên cấu hình thử; chưa đo cấu hình có vùng dành riêng. [`keyboard-alone.log`](/home/workspace/u2ac-evidence/release-checks/macos/keyboard-alone.log), [`voice-setting.log`](/home/workspace/u2ac-evidence/release-checks/macos/voice-setting.log). |
 | Tư thế, hạt, khe hở ảnh Rose; chờ duyệt/lỗi | **NOT VERIFIED** | Log tương tác không xác minh điểm ảnh, hạt hay khe hở ảnh ở mép; chưa thử trạng thái chờ duyệt/lỗi. |
 
@@ -68,14 +68,14 @@ App thử không ghi đè gói đang cài. Tuy nhiên, app của chủ máy dừ
 
 Hai bản sửa (`dca977d`, `db89a8d`) dùng tọa độ điểm màn hình macOS để xét mép, lưu và khôi phục vị trí thay vì trộn với pixel vật lý; khi đổi kích cỡ, app kiểm tra lại mép chung trước khi giữ trạng thái bám.
 
-**PASS** cho lượt kiểm tra lại trực tiếp trên Mac, với bản build từ `db89a8d55805d4ab63ed61c0e1f80925c5f663ca`. Xem [`MACOS.md` — Sau khi sửa](/home/workspace/u2ac-evidence/release-checks/macos/MACOS.md#sau-khi-sửa) và [log build, kiểm tra trực tiếp và dọn dẹp](/home/workspace/u2ac-evidence/release-checks/macos/after-fix/).
+**PASS tổng hợp cho các mục hình học** trên bản build Mac từ `db89a8d55805d4ab63ed61c0e1f80925c5f663ca`, không phải một lượt chạy đạt toàn bộ. [Lượt đầu sau khi sửa (`live.log`)](/home/workspace/u2ac-evidence/release-checks/macos/after-fix/live.log) kết thúc với `LIVE_EXIT=1`; các ca còn thiếu đạt khi thử lại riêng [mép dưới 1×](/home/workspace/u2ac-evidence/release-checks/macos/after-fix/outer-final.log) và [mép trái/phải Retina](/home/workspace/u2ac-evidence/release-checks/macos/after-fix/retina-sides.log). Xem [`MACOS.md` — Sau khi sửa](/home/workspace/u2ac-evidence/release-checks/macos/MACOS.md#sau-khi-sửa).
 
 | Mục | Kết quả | Quan sát |
 |---|---|---|
 | Mép chung và mép ngoài | **PASS** | Không bám ở mép chung 1×/2×; bám trái, phải và mép dưới không chung trên cả hai màn. |
 | Mở lại trên Retina | **PASS** | Avatar 320×320 điểm hiện trọn vẹn trên Retina đúng tại tọa độ đã lưu `(1580,1485)`. |
 | Vùng làm việc | **PASS** với Dock | Bám đúng mép vùng làm việc khi Dock dành chỗ. Chưa kiểm vùng dành riêng của thanh menu. |
-| Phím tắt toàn cục | **PASS** với phím tổng hợp theo ánh xạ macOS | Cmd+Alt+R kích hoạt; Ctrl+Alt+R không kích hoạt. Chưa thử bàn phím thật. |
+| Phím tắt trên macOS | **PASS** giới hạn | Với Rose đang ở foreground, gửi Cmd+Alt+R bằng phím tổng hợp rồi Enter tạo một `CLICK`; Ctrl+Alt+R không kích hoạt. Chưa xác minh kích hoạt khi ứng dụng khác ở foreground hoặc bằng bàn phím thật. |
 | Khôi phục và dọn dẹp | **PASS** | App của chủ máy đã mở lại (PID 12839), prefs khớp từng byte và toàn bộ tệp của bản thử đã được xóa. |
 
 Nghiệm thu của chủ dự án vẫn còn chờ; chưa kiểm đổi bố trí màn hình.

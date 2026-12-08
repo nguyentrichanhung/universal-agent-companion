@@ -94,6 +94,15 @@ pub(crate) fn dock_target(
     snap(win, screen.work, &[], &outer, threshold)
 }
 
+pub(crate) fn nudge_keeps_dock(
+    win: Rect,
+    screen: Screen,
+    screens: impl IntoIterator<Item = Screen>,
+    side: DockSide,
+) -> bool {
+    dock_target(win, screen, screens, &[side], 2).is_some()
+}
+
 pub(crate) fn resize_target(
     old: Rect,
     size: LogicalSize<u32>,
@@ -262,6 +271,26 @@ mod tests {
             ),
             ((2440, 1160), Some(Bottom))
         );
+    }
+
+    #[test]
+    fn nudging_along_a_bottom_dock_clears_it_only_when_crossing_the_seam() {
+        use u2ac_desktop::body::nudged_position;
+
+        let external = Screen::from_backing(rect(0, 0, 3440, 1440), rect(0, 0, 3440, 1400), 1.0);
+        let backing = rect(1884, 2880, 2880, 1800);
+        let retina = Screen::from_backing(backing, backing, 2.0);
+        let screens = [external, retina];
+        let old = rect(2400, 1080, 320, 320);
+        // The shared segment ends at x=2382. Touching is fine; overlapping is not.
+        for (dx, expected_x, keeps_dock) in [(-18, 2382, true), (-40, 2360, false)] {
+            let (x, y) = nudged_position(old, external.work, dx, 0);
+            assert_eq!((x, y), (expected_x, 1080));
+            assert_eq!(
+                nudge_keeps_dock(Rect { x, y, ..old }, external, screens, Bottom),
+                keeps_dock
+            );
+        }
     }
 
     #[test]

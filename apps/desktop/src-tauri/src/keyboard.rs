@@ -5,14 +5,19 @@ use std::{
 };
 use tauri::{
     menu::{CheckMenuItem, MenuItem},
-    AppHandle, Emitter, LogicalPosition, Manager, PhysicalPosition, WebviewWindow, Window,
+    AppHandle, Emitter, Manager, WebviewWindow, Window,
 };
 use tauri_plugin_global_shortcut::{Error as ShortcutError, GlobalShortcutExt, ShortcutState};
-use u2ac_desktop::body::{nudged_position, still_docked, Rect};
+use u2ac_desktop::body::{nudged_position, Rect};
+
+#[cfg(target_os = "macos")]
+use crate::{mac_screen, macos_geometry, GrowthService};
+#[cfg(not(target_os = "macos"))]
+use {crate::work_rect, tauri::LogicalPosition, u2ac_desktop::body::still_docked};
 
 use crate::{
-    require_window, size_fits_work_area, sync_avatar_visibility, window_rect, work_rect, Shell,
-    PREFS_EVENT,
+    avatar_position, require_window, size_fits_work_area, sync_avatar_visibility, window_rect,
+    Shell, PREFS_EVENT,
 };
 
 const SHORTCUT: &str = "CommandOrControl+Alt+R";
@@ -333,30 +338,50 @@ pub fn nudge_window(
         .current_monitor()
         .map_err(|_| "Không tìm được màn hình")?
         .ok_or("Không tìm được màn hình")?;
-    let work = work_rect(&monitor);
     let win = window_rect(&window).map_err(|_| "Không tìm được cửa sổ")?;
-    if !size_fits_work_area(win.w, win.h, work.w, work.h) {
-        return Err("Kích cỡ không vừa vùng làm việc");
-    }
     let scale = window
         .scale_factor()
         .map_err(|_| "Không đọc được tỉ lệ màn hình")?;
-    let delta = LogicalPosition::new(dx, dy).to_physical::<i32>(scale);
-    let (x, y) = nudged_position(win, work, delta.x, delta.y);
+    #[cfg(target_os = "macos")]
+    let screen = mac_screen(&monitor);
+    #[cfg(target_os = "macos")]
+    let (win, work) = (macos_geometry::point_rect(win, scale), screen.work);
+    #[cfg(not(target_os = "macos"))]
+    let work = work_rect(&monitor);
+    if !size_fits_work_area(win.w, win.h, work.w, work.h) {
+        return Err("Kích cỡ không vừa vùng làm việc");
+    }
+    #[cfg(not(target_os = "macos"))]
+    let (dx, dy) = {
+        let delta = LogicalPosition::new(dx, dy).to_physical::<i32>(scale);
+        (delta.x, delta.y)
+    };
+    let (x, y) = nudged_position(win, work, dx, dy);
     if (x, y) == (win.x, win.y) {
         return Ok(());
     }
+    let moved = Rect { x, y, ..win };
+    #[cfg(target_os = "macos")]
+    let monitors = if shell.settings.lock().unwrap().prefs.docked.is_some() {
+        window
+            .available_monitors()
+            .map_err(|_| "Không tìm được màn hình")?
+    } else {
+        Vec::new()
+    };
+    #[cfg(target_os = "macos")]
+    let keeps_dock = |side| {
+        macos_geometry::nudge_keeps_dock(moved, screen, monitors.iter().map(mac_screen), side)
+    };
+    #[cfg(not(target_os = "macos"))]
+    let keeps_dock = |side| still_docked(moved, work, side);
     // The existing Moved handler saves the actual position, just like a drag.
     window
-        .set_position(PhysicalPosition::new(x, y))
+        .set_position(avatar_position(x, y))
         .map_err(|_| "Không di chuyển được cửa sổ")?;
     let updated = {
         let mut settings = shell.settings.lock().unwrap();
-        if settings
-            .prefs
-            .docked
-            .is_some_and(|side| !still_docked(Rect { x, y, ..win }, work, side))
-        {
+        if settings.prefs.docked.is_some_and(|side| !keeps_dock(side)) {
             settings.prefs.docked = None;
             settings.changed();
             Some(settings.prefs.clone())
@@ -365,6 +390,12 @@ pub fn nudge_window(
         }
     };
     if let Some(prefs) = updated {
+        #[cfg(target_os = "macos")]
+        window
+            .state::<std::sync::Mutex<GrowthService>>()
+            .lock()
+            .unwrap()
+            .invalidate_dock();
         let _ = window.app_handle().emit(PREFS_EVENT, prefs);
     }
     Ok(())
