@@ -8,7 +8,7 @@ pub enum DockSide {
     Bottom,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Rect {
     pub x: i32,
     pub y: i32,
@@ -105,7 +105,7 @@ pub fn dock_target(
     best.map(|(_, side, x, y)| (side, x, y))
 }
 
-fn edge_shared(area: Rect, others: &[Rect], side: DockSide) -> bool {
+pub fn edge_shared(area: Rect, others: &[Rect], side: DockSide) -> bool {
     let x = i64::from(area.x);
     let y = i64::from(area.y);
     let right = x + i64::from(area.w);

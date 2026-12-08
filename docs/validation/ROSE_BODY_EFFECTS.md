@@ -45,7 +45,40 @@ Bong bóng so với bản sau Nhóm 1 `5414954` cùng tải: **+11,40 MB USS —
 
 **Phát âm thanh gói cuối (`33fcc8b`): đạt trên Ubuntu 22.04 sạch.** Voice ON **24/24**; cả hai lượt voice OFF hiện thoại chữ, PCM bằng 0 và không mở clip. Xem [phương pháp, đối chứng và bằng chứng](ROSE_EXTENDED.md#phát-âm-thanh-gói-cuối--vòng-2).
 
-**Còn chờ:** nghiệm thu của chủ dự án trên máy thật, đổi bố trí màn hình và kiểm tra trực tiếp trên macOS (SSH tới máy Mac báo `No route to host` (mã `255`; [`mac-ssh.log`](/home/workspace/u2ac-evidence/release-checks/owner/mac-ssh.log))). Trên macOS, hành vi dự kiến là Esc chỉ bỏ focus trong Rose, không chuyển về cửa sổ trước đó.
+## Kiểm tra trực tiếp trên macOS — 08/12/2026
+
+**Lượt ban đầu: FAIL** trên `e85f4de` (macOS 15.7.7 arm64, màn ngoài 1× và Retina 2×). [`MACOS.md`](/home/workspace/u2ac-evidence/release-checks/macos/MACOS.md) ghi SHA, lệnh, số đo cửa sổ, cây trợ năng và cách lặp lại hai lỗi. Không có ảnh cửa sổ hợp lệ do giới hạn Screen Recording.
+
+| Mục | Kết quả | Bằng chứng và phạm vi |
+|---|---|---|
+| Build, cài Rose riêng, nhận sự kiện | **PASS** | Build `.app` release arm64 và `codesign --verify --deep --strict` đạt; cài Rose Chibi 0.1.0 vào HOME riêng. Fixture Claude qua socket riêng đổi `processing` → `completed`. [`build.log`](/home/workspace/u2ac-evidence/release-checks/macos/build.log), [`prepare.log`](/home/workspace/u2ac-evidence/release-checks/macos/prepare.log), [`voice-tray-candidate.err`](/home/workspace/u2ac-evidence/release-checks/macos/voice-tray-candidate.err). Không thử DMG, công chứng hay CLI thật. |
+| Bấm avatar và Cho ăn | **PASS** | Log ghi `CLICK` và `POSE_MENU pick=feed` sau khi mở menu chuột phải. Chưa kiểm đủ đầu/bụng/đuôi, Chọc hay Khen. [`click2.log`](/home/workspace/u2ac-evidence/release-checks/macos/click2.log), [`voice-off.log`](/home/workspace/u2ac-evidence/release-checks/macos/voice-off.log). |
+| Kéo và bám trái/phải/dưới ở cạnh không chung (1×) | **PASS** | Cửa sổ 320×320 bám trái `x=0`, phải `x=3120`, dưới `y=1120` ngoài đoạn cạnh chung; kéo được sang Retina. [`dock-retry.log`](/home/workspace/u2ac-evidence/release-checks/macos/dock-retry.log), [`bottom-work.log`](/home/workspace/u2ac-evidence/release-checks/macos/bottom-work.log), [`shared-retina2.log`](/home/workspace/u2ac-evidence/release-checks/macos/shared-retina2.log). |
+| Bám mép chung 1×/2× | **FAIL** | Thả Rose tại `x=1551` gần mép dưới của màn 1×, trong đoạn chung `x=942–2382`, vẫn lưu `docked=bottom`; đúng ra phải bỏ qua mép chung. [`shared-retry.log`](/home/workspace/u2ac-evidence/release-checks/macos/shared-retry.log), [`shared-retina2.log`](/home/workspace/u2ac-evidence/release-checks/macos/shared-retina2.log). |
+| Mở lại sau khi kéo sang Retina | **FAIL** | Tại `(1551,1485)` điểm, prefs lưu `(3102,2970)` pixel vật lý. Mở lại dùng `(3102,2970)` làm tọa độ **điểm**, đặt avatar ngoài cả hai màn. [`retina-saved-reopen.log`](/home/workspace/u2ac-evidence/release-checks/macos/retina-saved-reopen.log), [`keyboard-alone.log`](/home/workspace/u2ac-evidence/release-checks/macos/keyboard-alone.log). |
+| Bốn kích cỡ | **PASS** | Mini 160, Nhỏ 240, Vừa 320, Lớn 480 điểm; giữ `y + height = 1440` khi bám dưới ở 1×. Chưa kiểm khi không bám hoặc trên Retina. [`sizes.log`](/home/workspace/u2ac-evidence/release-checks/macos/sizes.log). |
+| Điều khiển bàn phím qua khay và Escape | **PASS** | Enter tạo `CLICK` sau khi chọn Rose từ khay. Sau Escape, Enter không tạo thêm `CLICK`; app vẫn active (chỉ bỏ focus điều khiển Rose, không chuyển app). [`keyboard-tray.log`](/home/workspace/u2ac-evidence/release-checks/macos/keyboard-tray.log). |
+| Phím tắt toàn cục | **NOT VERIFIED** | Lượt này gửi Ctrl+Alt+R bằng phím tổng hợp và Enter không tạo `CLICK`. Đây không phải tổ hợp macOS; xem lượt thử Cmd+Alt+R bên dưới. [`keyboard-tray.log`](/home/workspace/u2ac-evidence/release-checks/macos/keyboard-tray.log), [`keyboard-alone.log`](/home/workspace/u2ac-evidence/release-checks/macos/keyboard-alone.log). |
+| Mép vùng làm việc khi menu bar/Dock dành chỗ | **NOT VERIFIED** | `visibleFrame` trùng `frame` trên cấu hình thử; chưa đo cấu hình có vùng dành riêng. [`keyboard-alone.log`](/home/workspace/u2ac-evidence/release-checks/macos/keyboard-alone.log), [`voice-setting.log`](/home/workspace/u2ac-evidence/release-checks/macos/voice-setting.log). |
+| Tư thế, hạt, khe hở ảnh Rose; chờ duyệt/lỗi | **NOT VERIFIED** | Log tương tác không xác minh điểm ảnh, hạt hay khe hở ảnh ở mép; chưa thử trạng thái chờ duyệt/lỗi. |
+
+App thử không ghi đè gói đang cài. Tuy nhiên, app của chủ máy dừng và prefs đổi trong lượt thử, chưa rõ thao tác nào gây ra. Prefs đã được khôi phục và đối chiếu SHA-256 ban đầu; `/Applications/U2AC.app` đã mở lại. [`owner-restore.log`](/home/workspace/u2ac-evidence/release-checks/macos/owner-restore.log), [`verify-after.log`](/home/workspace/u2ac-evidence/release-checks/macos/verify-after.log). [`cleanup.log`, dòng 10–29](/home/workspace/u2ac-evidence/release-checks/macos/cleanup.log#L10-L29) ghi việc xóa app thử, dữ liệu riêng và `target/` của lượt thử.
+
+### Kiểm tra lại sau khi sửa trên macOS
+
+Hai bản sửa (`dca977d`, `db89a8d`) dùng tọa độ điểm màn hình macOS để xét mép, lưu và khôi phục vị trí thay vì trộn với pixel vật lý; khi đổi kích cỡ, app kiểm tra lại mép chung trước khi giữ trạng thái bám.
+
+**PASS tổng hợp cho các mục hình học** trên bản build Mac từ `db89a8d55805d4ab63ed61c0e1f80925c5f663ca`, không phải một lượt chạy đạt toàn bộ. [Lượt đầu sau khi sửa (`live.log`)](/home/workspace/u2ac-evidence/release-checks/macos/after-fix/live.log) kết thúc với `LIVE_EXIT=1`; các ca còn thiếu đạt khi thử lại riêng [mép dưới 1×](/home/workspace/u2ac-evidence/release-checks/macos/after-fix/outer-final.log) và [mép trái/phải Retina](/home/workspace/u2ac-evidence/release-checks/macos/after-fix/retina-sides.log). Xem [`MACOS.md` — Sau khi sửa](/home/workspace/u2ac-evidence/release-checks/macos/MACOS.md#sau-khi-sửa).
+
+| Mục | Kết quả | Quan sát |
+|---|---|---|
+| Mép chung và mép ngoài | **PASS** | Không bám ở mép chung 1×/2×; bám trái, phải và mép dưới không chung trên cả hai màn. |
+| Mở lại trên Retina | **PASS** | Avatar 320×320 điểm hiện trọn vẹn trên Retina đúng tại tọa độ đã lưu `(1580,1485)`. |
+| Vùng làm việc | **PASS** với Dock | Bám đúng mép vùng làm việc khi Dock dành chỗ. Chưa kiểm vùng dành riêng của thanh menu. |
+| Phím tắt trên macOS | **PASS** giới hạn | Với Rose đang ở foreground, gửi Cmd+Alt+R bằng phím tổng hợp rồi Enter tạo một `CLICK`; Ctrl+Alt+R không kích hoạt. Chưa xác minh kích hoạt khi ứng dụng khác ở foreground hoặc bằng bàn phím thật. |
+| Khôi phục và dọn dẹp | **PASS** | App của chủ máy đã mở lại (PID 12839), prefs khớp từng byte và toàn bộ tệp của bản thử đã được xóa. |
+
+Nghiệm thu của chủ dự án vẫn còn chờ; chưa kiểm đổi bố trí màn hình.
 
 **Chưa kiểm khả năng phục hồi sau mất điện thật:** chủ dự án miễn phép thử này ([`DECISIONS.md`](/home/workspace/u2ac-evidence/release-checks/owner/DECISIONS.md)).
 

@@ -56,6 +56,8 @@ impl FeatureFlags {
 pub struct Prefs {
     pub x: Option<i32>,
     pub y: Option<i32>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub position_in_points: bool,
     pub click_through: bool,
     pub reduced_motion: bool,
     pub scale: f64,
@@ -76,6 +78,7 @@ impl Default for Prefs {
         Self {
             x: None,
             y: None,
+            position_in_points: false,
             click_through: false,
             reduced_motion: false,
             scale: 1.0,
