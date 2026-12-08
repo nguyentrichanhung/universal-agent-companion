@@ -29,6 +29,10 @@ Ngày: 05/12/2026. Bản kiểm: `0.2.0-rc.2` (cài, nâng cấp, gỡ, rollback
 | Retina, Spaces, fullscreen, đổi màn hình | chạy trên M1 có màn hình Retina; chưa đo hiển thị | — | untested |
 | Prompt Claude thật trên Mac | Claude qua SSH chưa đăng nhập | — | untested |
 
+## Cập nhật: kiểm tra Rose trên macOS — 08/12/2026
+
+**FAIL** (`e85f4de`, macOS 15.7.7 arm64): Rose bám nhầm mép chung 1×/2× và mở lại ngoài cả hai màn sau khi lưu vị trí trên Retina. Build `.app` riêng, nhận fixture qua socket và vị trí bong bóng tại các điểm đo trên cả hai màn **PASS**; kích hoạt trình phát khi bật giọng và hiển thị thoại chữ khi tắt giọng **PASS** cho giao diện, không xác nhận tiếng ra loa hay độ im lặng. Xem [`MACOS.md`](/home/workspace/u2ac-evidence/release-checks/macos/MACOS.md) và [chi tiết từng mục](ROSE_BODY_EFFECTS.md#kiểm-tra-trực-tiếp-trên-macos--08122026). Lượt này không kiểm lại DMG, Spaces, fullscreen hay nội dung dòng tin nhiều phiên.
+
 ## Phiên bản CLI đã dùng
 
 Mac: Claude Code 2.1.326, Codex 0.173.0. Linux: Claude Code 2.1.334, Codex 0.172.0.

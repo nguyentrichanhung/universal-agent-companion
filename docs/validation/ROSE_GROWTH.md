@@ -1,4 +1,4 @@
-# Rose growth — Linux X11 validation
+# Rose growth — Linux X11 validation and macOS smoke
 
 Release acceptance: **pending owner**. The Task 6f visual and avatar-menu fixes passed the private real-X11 retest below. This does not replace the owner-run installed `.deb` session, art review, or release sign-off.
 
@@ -23,7 +23,15 @@ Riêng G3, PSS khi Sổ tay đóng quan sát **đạt** trần +5 MB so với G1
 | `assert pss_open - pss_closed <= 80_000_000 bytes` | untested | Compare G3 open vs. closed; also report open vs. baseline. |
 | `assert pss_after_30s - pss_closed <= 10_000_000 bytes` | untested | After each close, sample at 30 s and note whether notebook resource/process disappeared. |
 | Notebook meters render with no gradients | untested | After Task 6 fixes the meters, open Tổng quan in the installed build on X11 with each meter partly filled (use a disposable profile). Check that the tracks and fills of Tâm trạng, Độ thân and Độ no are flat and their labels and numeric values are still available. Installed-build verification: pending owner. |
-| Kiểm tra nhanh trên macOS (tuỳ chọn) | **Còn chờ** | SSH tới máy Mac báo `No route to host` (mã `255`; [`mac-ssh.log`](/home/workspace/u2ac-evidence/release-checks/owner/mac-ssh.log)); kết quả Linux không thay thế kiểm tra này. |
+## Kiểm tra nhanh trên macOS
+
+| Mục | Kết quả | Bằng chứng và phạm vi |
+|---|---|---|
+| Mở Sổ tay và số nguyên (macOS) | **PASS** | Từ khay, cửa sổ 760×560 và cây trợ năng có `70 / 100`, `0 / 10000`, `80 / 100`. [`notebook-probe.log`](/home/workspace/u2ac-evidence/release-checks/macos/notebook-probe.log), [`notebook-ax.log`](/home/workspace/u2ac-evidence/release-checks/macos/notebook-ax.log). |
+| Thanh chỉ số phẳng trên macOS | **NOT VERIFIED** | Ba `AXLevelIndicator` không cho biết màu hoặc gradient; không có ảnh hợp lệ. [`notebook-ax.log`](/home/workspace/u2ac-evidence/release-checks/macos/notebook-ax.log). |
+| Một ván Hứng bánh bằng bàn phím (macOS) | **PASS** | Enter bắt đầu, gửi ←/→, kết quả `Hòa · Đã nhận thưởng`, 226 điểm, lượt thưởng 3 → 2. Đóng Sổ tay sau ván. [`game-retry.log`](/home/workspace/u2ac-evidence/release-checks/macos/game-retry.log). Không thay thế phép thử cả ba trò với chuột và bàn phím. |
+
+Lượt macOS ngày 08/12/2026 trên `e85f4de`: **FAIL** toàn lượt do [hai lỗi cửa sổ avatar](ROSE_BODY_EFFECTS.md#kiểm-tra-trực-tiếp-trên-macos--08122026), không phải do các mục Sổ tay đã đạt. Xem [`MACOS.md`](/home/workspace/u2ac-evidence/release-checks/macos/MACOS.md). Các mục nghiệm thu còn lại không được xác nhận bởi lượt này.
 
 ## Original build and automated checks
 
@@ -186,7 +194,7 @@ These checks drove the same release binary with XTest pointer and keyboard input
 
 On real `:0`, `resource.sh` found the open notebook added one `WebKitWebProcess`; the notebook XID and that PID were absent at close + 30 s. Raw single samples: closed 160,450,560 bytes, open 196,543,488, reclosed 159,780,864; all three map scans reported no external WebKitGTK/JSC 4.1 matches among readable `/proc` entries. This was a quick lifecycle check, **not** a warm, three-trial budget comparison. The four matched PSS states and limits above are historical (`fb3b5bc`/`aa36168`); the budgets for `379c022` are not requalified by these samples.
 
-**Pending owner:** installed Linux `.deb` acceptance (including native tray refocus), real-focus pointer/keyboard games and reduced-motion soak, assistive technology and full accessibility review, speech/notification and prompt/privacy acceptance with real agents, release sign-off, and optional macOS smoke. Repeat the matched PSS trials on the release candidate before relying on the three budgets for that build.
+**Pending owner:** installed Linux `.deb` acceptance (including native tray refocus), real-focus pointer/keyboard games and reduced-motion soak, assistive technology and full accessibility review, speech/notification and prompt/privacy acceptance with real agents, and release sign-off. Repeat the matched PSS trials on the release candidate before relying on the three budgets for that build.
 
 ### Review round 1 — 2026-12-07
 

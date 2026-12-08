@@ -36,9 +36,19 @@ Exit 0 (silent); both input hashes in `corpus.sha256`, and the checker's Python 
 | Preview (supplementary Xvfb) | To avoid moving the owner's focus, opened private preview on disposable `:82` for both the variant and Rose. **Thử câu** mapped a line; an adjacent key replaced it; approval unmapped it and showed the notice. Foreground on `:0` did not change. This is preview evidence only. `preview.log`, `preview-*-{try,second,attention}.png`. |
 | Polling-triggered comeback, X11 | After the G2 resting runs, XScreenSaver confirmed ≥190 s without input (threshold only; no idle samples logged). A one-pixel pointer move, no click, produced a visible `greet.comeback` line within the 12.5 s check window. `g2-perf.log`, `g2-idle-idle-return.png`. |
 | Claude Code thật | **Đạt** cho đọc tệp, chạy shell, chờ duyệt và hoàn tất trong hồ sơ riêng; xem kết quả phát hành bên dưới. |
-| Các mục còn chờ | Nghiệm thu của chủ dự án và cài trên máy thật chưa thực hiện; đã có [kiểm tra cài gói trong Ubuntu sạch](ROSE_EXTENDED.md). Kiểm tra trực tiếp trên macOS còn chờ: SSH tới máy Mac báo `No route to host` (mã `255`; [`mac-ssh.log`](/home/workspace/u2ac-evidence/release-checks/owner/mac-ssh.log)). Chưa chạy Wayland thuần (không có phiên phù hợp; kiểm thử tự động cho trường hợp không hỗ trợ đã đạt), nhiều màn hình hoặc đổi DPI. |
+| Các mục còn chờ | Nghiệm thu của chủ dự án chưa thực hiện; đã có [kiểm tra cài gói trong Ubuntu sạch](ROSE_EXTENDED.md) và kết quả macOS riêng bên dưới. Chưa chạy Wayland thuần (không có phiên phù hợp; kiểm thử tự động cho trường hợp không hỗ trợ đã đạt). Các lượt Linux ở bảng này không kiểm nhiều màn hình hoặc đổi DPI. |
 
 **Chưa kiểm khả năng phục hồi sau mất điện thật:** chủ dự án miễn phép thử này ([`DECISIONS.md`](/home/workspace/u2ac-evidence/release-checks/owner/DECISIONS.md)).
+
+## Kiểm tra thoại trên macOS — 08/12/2026
+
+Bản `e85f4de`, macOS 15.7.7 arm64, với fixture qua socket riêng. Báo cáo [`MACOS.md`](/home/workspace/u2ac-evidence/release-checks/macos/MACOS.md): **FAIL** toàn lượt do [hai lỗi bám mép và mở lại trên Retina](ROSE_BODY_EFFECTS.md#kiểm-tra-trực-tiếp-trên-macos--08122026); kết quả thoại dưới đây không thay đổi kết luận đó.
+
+| Mục | Kết quả | Bằng chứng và phạm vi |
+|---|---|---|
+| Bong bóng không đè avatar trên 1× và 2× | **PASS** | Khung 260×96 điểm và cây trợ năng xác nhận lời thoại; bong bóng hở 8 điểm phía trên avatar ở 1× và 8 điểm bên trái ở 2×. Cả hai cửa sổ ở trong màn Retina khi đo ở 2×. [`shared-retina2.log`](/home/workspace/u2ac-evidence/release-checks/macos/shared-retina2.log), [`voice-off.log`](/home/workspace/u2ac-evidence/release-checks/macos/voice-off.log). Chỉ xác nhận các vị trí đã đo, không xác minh điểm ảnh hay chuyển động. |
+| Thoại chữ khi tắt giọng | **PASS** cho giao diện | Câu thoại vẫn hiện trong cây trợ năng, không có điều khiển media trong mẫu. Xem [kết quả trình phát và giới hạn kiểm tra âm thanh](ROSE_EXTENDED.md). |
+| Chờ duyệt và lỗi | **NOT VERIFIED** | Không thử các trạng thái này trên macOS. |
 
 ## Kiểm tra phát hành với Claude Code — 07/12/2026 (UTC)
 
