@@ -26,7 +26,7 @@ wire checks and playback checks have separate results below.
 | Thoại và giọng Rose trên gói cuối (`33fcc8b`) | **Đạt trên Ubuntu sạch trong Docker** | Voice ON **24/24**; voice OFF **2/2** hiện chữ, PCM bằng 0 và không mở clip. [Kết quả vòng 2](#phát-âm-thanh-gói-cuối--vòng-2). |
 | MP3 qua WKWebView trên macOS | **Còn chờ** | SSH tới máy Mac báo `No route to host` (mã `255`; [`mac-ssh.log`](/home/workspace/u2ac-evidence/release-checks/owner/mac-ssh.log)). Dùng cùng dữ liệu thử, không thêm phụ thuộc macOS. |
 
-**Chưa kiểm khả năng phục hồi sau mất điện thật:** chủ dự án quyết định không chạy phép thử ([`DECISIONS.md`](/home/workspace/u2ac-evidence/release-checks/owner/DECISIONS.md)).
+**Chưa kiểm khả năng phục hồi sau mất điện thật:** chủ dự án miễn phép thử này ([`DECISIONS.md`](/home/workspace/u2ac-evidence/release-checks/owner/DECISIONS.md)).
 
 ## Lịch sử: kiểm tra trên Ubuntu sạch — 07/12/2026 (UTC)
 
@@ -58,9 +58,11 @@ Chạy [`gate.sh`](/home/workspace/u2ac-evidence/release-checks/docs/gate.sh) tr
 
 Đăng ký trước 1.272 đường dẫn MP3 tốn 10,7 MB heap riêng dù tắt giọng; `3e00c1a` chỉ cấp quyền khi cần phát clip. `ea73b99` bỏ các lần gửi phần lẻ độ no và đồng hồ chỉ dùng trong Sổ tay sang WebKit khoảng mỗi giây khi Sổ tay đóng; phép thử có kiểm soát giảm CPU 0,56 điểm phần trăm. Chưa cô lập được phần hồi quy CPU còn lại. Xem [nguyên nhân và bản sửa](PERFORMANCE.md#nguyên-nhân-và-bản-sửa).
 
-**Lượt đo lịch sử sau khi sửa (`bbec487`): vẫn không đạt (FAIL).** Ba cặp xen kẽ cho mỗi phép so sánh, cả 9 lượt đo CPU lúc rảnh ≥600 giây trên Xvfb riêng. So với binary đã cài 0.2.0, USS lúc rảnh **+15,83 MB** (trần +15 MB) và CPU **+0,5100 điểm phần trăm** (nhiễu baseline 0,2433 điểm). Bong bóng **đạt** so với bản sau Nhóm 1 (`5414954`) cùng tải: **+9,72 MB USS**, **+10,68 MB PSS** (PSS đạt trần +40 MB theo đặc tả thoại §6). Xvfb kết xuất phần mềm; không suy rộng CPU sang màn hình thật. Xem [SHA-256, phương pháp và dữ liệu đo lại](PERFORMANCE.md#đo-lại-sau-khi-sửa).
+**Lượt đo lịch sử sau khi sửa (`bbec487`): không đạt theo ngân sách cũ (FAIL).** Ba cặp xen kẽ cho mỗi phép so sánh, cả 9 lượt đo CPU lúc rảnh ≥600 giây trên Xvfb riêng. So với binary đã cài 0.2.0, USS lúc rảnh **+15,83 MB** (trần +15 MB) và CPU **+0,5100 điểm phần trăm** (nhiễu baseline 0,2433 điểm). Bong bóng so với bản sau Nhóm 1 (`5414954`) cùng tải: **+9,72 MB USS — PASS** (trần +40 MB); PSS quan sát **+10,68 MB**, dưới +40 MB nhưng **chưa xác minh nghiệm thu PSS theo §6** vì cây WebKitGTK 4.1 của chủ dự án vẫn chạy. Xvfb kết xuất phần mềm; không suy rộng CPU sang màn hình thật. Xem [SHA-256, phương pháp và dữ liệu đo lại](PERFORMANCE.md#đo-lại-sau-khi-sửa).
 
-**Gói cuối vòng 2 (`33fcc8b`): hiệu năng phát hành không đạt (FAIL).** So với 0.2.0 đã cài, USS lúc rảnh **+15,048704 MB** (vượt trần 48.704 byte), CPU **+0,7133 điểm phần trăm** (nhiễu baseline 0,4900 điểm). Bong bóng **đạt §6** khi so PSS với bản sau Nhóm 1 `5414954` cùng tải (**+12,18 MB**; USS **+11,40 MB**). Gate gói cuối đạt ngay lượt đầu. Xem [nguồn baseline, quy kết và dữ liệu vòng 2](PERFORMANCE.md#vòng-2-gói-cuối-33fcc8b).
+**Gói cuối vòng 2 (`33fcc8b`): đạt (PASS) ngân sách hiệu năng tổng hợp do chủ dự án chốt.** So với 0.2.0 đã cài trên Xvfb riêng, USS lúc rảnh **+15,05 MB** (trần **+20 MB**), CPU **+0,71 điểm phần trăm** (trần **+1,0 điểm**). So tổng hợp vẫn vượt mốc +15 MB và CPU vẫn tăng; [trạng thái theo đặc tả từng nhóm](PERFORMANCE.md#ngân-sách-theo-từng-đặc-tả-rose) không thay đổi.
+
+Bong bóng so với bản sau Nhóm 1 `5414954` cùng tải: **+11,40 MB USS — PASS** (trần +40 MB); PSS quan sát **+12,18 MB**, dưới +40 MB nhưng **chưa xác minh nghiệm thu PSS theo §6** vì cây WebKitGTK 4.1 của chủ dự án vẫn chạy. Kết quả này không xác nhận yêu cầu CPU idle không tăng của §6. Gate gói cuối đạt ngay lượt đầu. Xem [nguồn baseline, quy kết và dữ liệu vòng 2](PERFORMANCE.md#vòng-2-gói-cuối-33fcc8b).
 
 ## Reproduce release checks
 

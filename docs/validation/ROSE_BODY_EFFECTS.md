@@ -27,7 +27,7 @@
 | Bấm chuột không lấy focus | **Đạt trong lượt kiểm** | ID active giữ nguyên qua `r3/zones-final.log` khi tắt keyboard mode. Khi bật nhưng chưa chọn Rose, kiểm ở vòng 1. |
 | Giảm chuyển động; ẩn/hiện; bóng ảnh | **Đạt các mẫu đã quan sát** | Bản cuối ghi giảm chuyển động bật, Enter phản ứng (`r3/keys-final.log`), `IsUnMapped`/`IsViewable` và hai ảnh đứng yên trước/sau ẩn giống từng điểm ảnh (`r3/passive-final.log`). Kiểm thử tự động và `r1/r1e-reduced.png` xác nhận phản ứng không hạt. Không thấy bóng trong các mẫu phản ứng, chưa kiểm toàn bộ chuỗi đổi ảnh. |
 
-[Hiệu năng](PERFORMANCE.md): vòng 4 ghi PSS tăng **1,50 MB** và CPU tăng quan sát **0,04 điểm phần trăm**. Đây là số lịch sử, không dùng để nghiệm thu.
+[Hiệu năng](PERFORMANCE.md): vòng 4 ghi PSS tăng **1,50 MB** và CPU tăng quan sát **0,04 điểm phần trăm**. Lượt trước/sau G1 đạt trần PSS +15 MB; CPU không tăng vẫn chưa kết luận. Đây là số lịch sử, không dùng để nghiệm thu gói cuối.
 
 Phép đo trước khi sửa ngày 08/12/2026 (UTC+09:00) trên bản `bfe17bda433d0dd15d12d3cd6b8e81e12f23e065`: **không đạt (FAIL)** trên Xvfb riêng `:97`. Đủ 3 cặp hợp lệ, cả 6 lượt đo CPU ≥600 giây. Trung vị chênh lệch theo cặp: USS lúc rảnh **+27,96 MB** [+27,31 đến +30,20] — FAIL (trần +15 MB); CPU lúc rảnh **+1,3617 điểm phần trăm** [+0,9950 đến +1,8517] — FAIL (nhiễu baseline 0,2900 điểm); USS khi ứng viên hiện lời thoại so với 0.2.0 đã cài cùng tải **+28,48 MB** [+27,99 đến +32,01] — chỉ là đối chiếu lịch sử, không phải kết luận đặc tả thoại §6.
 
@@ -35,9 +35,11 @@ Theo [quyết định của chủ dự án](/home/workspace/u2ac-evidence/releas
 
 Đăng ký trước 1.272 đường dẫn MP3 tốn 10,7 MB heap riêng dù tắt giọng; `3e00c1a` chỉ cấp quyền khi cần phát clip. `ea73b99` bỏ các lần gửi phần lẻ độ no và đồng hồ chỉ dùng trong Sổ tay sang WebKit khoảng mỗi giây khi Sổ tay đóng; phép thử có kiểm soát giảm CPU 0,56 điểm phần trăm. Chưa cô lập được phần hồi quy CPU còn lại. Xem [nguyên nhân và bản sửa](PERFORMANCE.md#nguyên-nhân-và-bản-sửa).
 
-**Lượt đo lịch sử sau khi sửa (`bbec487`): vẫn không đạt (FAIL).** Ba cặp xen kẽ cho mỗi phép so sánh, cả 9 lượt đo CPU lúc rảnh ≥600 giây trên Xvfb riêng. So với binary đã cài 0.2.0, USS lúc rảnh **+15,83 MB** (trần +15 MB) và CPU **+0,5100 điểm phần trăm** (nhiễu baseline 0,2433 điểm). Bong bóng **đạt** so với bản sau Nhóm 1 (`5414954`) cùng tải: **+9,72 MB USS**, **+10,68 MB PSS** (PSS đạt trần +40 MB theo đặc tả thoại §6). Xvfb kết xuất phần mềm; không suy rộng CPU sang màn hình thật. Xem [SHA-256, phương pháp và dữ liệu đo lại](PERFORMANCE.md#đo-lại-sau-khi-sửa).
+**Lượt đo lịch sử sau khi sửa (`bbec487`): không đạt theo ngân sách cũ (FAIL).** Ba cặp xen kẽ cho mỗi phép so sánh, cả 9 lượt đo CPU lúc rảnh ≥600 giây trên Xvfb riêng. So với binary đã cài 0.2.0, USS lúc rảnh **+15,83 MB** (trần +15 MB) và CPU **+0,5100 điểm phần trăm** (nhiễu baseline 0,2433 điểm). Bong bóng so với bản sau Nhóm 1 (`5414954`) cùng tải: **+9,72 MB USS — PASS** (trần +40 MB); PSS quan sát **+10,68 MB**, dưới +40 MB nhưng **chưa xác minh nghiệm thu PSS theo §6** vì cây WebKitGTK 4.1 của chủ dự án vẫn chạy. Xvfb kết xuất phần mềm; không suy rộng CPU sang màn hình thật. Xem [SHA-256, phương pháp và dữ liệu đo lại](PERFORMANCE.md#đo-lại-sau-khi-sửa).
 
-**Gói cuối vòng 2 (`33fcc8b`): hiệu năng phát hành không đạt (FAIL).** So với 0.2.0 đã cài, USS lúc rảnh **+15,048704 MB** (vượt trần 48.704 byte), CPU **+0,7133 điểm phần trăm** (nhiễu baseline 0,4900 điểm). Bong bóng **đạt §6** khi so PSS với bản sau Nhóm 1 `5414954` cùng tải (**+12,18 MB**; USS **+11,40 MB**). Gate gói cuối đạt ngay lượt đầu. Xem [nguồn baseline, quy kết và dữ liệu vòng 2](PERFORMANCE.md#vòng-2-gói-cuối-33fcc8b). Phép so idle phát hành không thay thế [phép so trước/sau G1 trong đặc tả](/home/workspace/u2ac-evidence/release-checks/round2/BUDGETS.md).
+**Gói cuối vòng 2 (`33fcc8b`): đạt (PASS) ngân sách hiệu năng tổng hợp do chủ dự án chốt.** So với 0.2.0 đã cài trên Xvfb riêng, USS lúc rảnh **+15,05 MB** (trần **+20 MB**), CPU **+0,71 điểm phần trăm** (trần **+1,0 điểm**). So tổng hợp vẫn vượt mốc +15 MB và CPU vẫn tăng; [trạng thái theo đặc tả từng nhóm](PERFORMANCE.md#ngân-sách-theo-từng-đặc-tả-rose) không thay đổi.
+
+Bong bóng so với bản sau Nhóm 1 `5414954` cùng tải: **+11,40 MB USS — PASS** (trần +40 MB); PSS quan sát **+12,18 MB**, dưới +40 MB nhưng **chưa xác minh nghiệm thu PSS theo §6** vì cây WebKitGTK 4.1 của chủ dự án vẫn chạy. Kết quả này không xác nhận yêu cầu CPU idle không tăng của §6. Gate gói cuối đạt ngay lượt đầu. Xem [nguồn baseline, quy kết và dữ liệu vòng 2](PERFORMANCE.md#vòng-2-gói-cuối-33fcc8b).
 
 **Lịch sử (`bfe17bd`) — cài gói trong Ubuntu sạch: đạt** ngày 07/12/2026 (UTC). Cùng bản `bfe17bda433d0dd15d12d3cd6b8e81e12f23e065` được cài bằng `apt-get install -y --no-install-recommends /tmp/u2ac_0.2.0_amd64.deb` vào Ubuntu 22.04.5 trong Docker, dùng cơ sở dữ liệu gói của container; không cài đè máy thật. Giọng Rose phát ở **25/25** lượt đủ điều kiện. Xem [`AUDIO.md`](/home/workspace/u2ac-evidence/release-checks/audio/AUDIO.md).
 
@@ -45,7 +47,7 @@ Theo [quyết định của chủ dự án](/home/workspace/u2ac-evidence/releas
 
 **Còn chờ:** nghiệm thu của chủ dự án trên máy thật, đổi bố trí màn hình và kiểm tra trực tiếp trên macOS (SSH tới máy Mac báo `No route to host` (mã `255`; [`mac-ssh.log`](/home/workspace/u2ac-evidence/release-checks/owner/mac-ssh.log))). Trên macOS, hành vi dự kiến là Esc chỉ bỏ focus trong Rose, không chuyển về cửa sổ trước đó.
 
-**Chưa kiểm khả năng phục hồi sau mất điện thật:** chủ dự án quyết định không chạy phép thử ([`DECISIONS.md`](/home/workspace/u2ac-evidence/release-checks/owner/DECISIONS.md)).
+**Chưa kiểm khả năng phục hồi sau mất điện thật:** chủ dự án miễn phép thử này ([`DECISIONS.md`](/home/workspace/u2ac-evidence/release-checks/owner/DECISIONS.md)).
 
 ## Vòng sửa 4: gói Linux và mép trái dành riêng
 
