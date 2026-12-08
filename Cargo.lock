@@ -4301,7 +4301,7 @@ checksum = "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20"
 
 [[package]]
 name = "u2ac-character-pack"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "image",
  "imagesize",
@@ -4318,7 +4318,7 @@ dependencies = [
 
 [[package]]
 name = "u2ac-companion-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "chrono",
  "jsonschema",
@@ -4329,7 +4329,7 @@ dependencies = [
 
 [[package]]
 name = "u2ac-desktop"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -4353,7 +4353,7 @@ dependencies = [
 
 [[package]]
 name = "u2ac-event-protocol"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "jsonschema",
  "libc",
@@ -4366,7 +4366,7 @@ dependencies = [
 
 [[package]]
 name = "u2ac-hook-bridge"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "libc",
  "serde_json",
@@ -4377,7 +4377,7 @@ dependencies = [
 
 [[package]]
 name = "u2ac-setup"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "dirs",
  "libc",
