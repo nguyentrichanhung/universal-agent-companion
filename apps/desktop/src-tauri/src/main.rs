@@ -557,6 +557,7 @@ fn resize_safely<E>(
 fn update_resize_prefs(
     prefs: &mut Prefs,
     scale: f64,
+    resized_dock: Option<DockSide>,
     outcome: ResizeOutcome,
     moved: bool,
     missed_target: bool,
@@ -564,6 +565,7 @@ fn update_resize_prefs(
     let old = prefs.clone();
     if matches!(outcome, ResizeOutcome::Resized | ResizeOutcome::Positioned) {
         prefs.scale = scale;
+        prefs.docked = resized_dock;
     }
     if (outcome == ResizeOutcome::RestoreFailed && moved)
         || (outcome == ResizeOutcome::Resized && missed_target)
@@ -604,15 +606,17 @@ fn apply_scale(app: &AppHandle, scale: f64) {
         let monitor = window
             .current_monitor()?
             .ok_or_else(|| tauri::Error::WindowNotFound)?;
-        let area = monitor.work_area();
         let logical = LogicalSize::new(320.0 * scale, 320.0 * scale);
-        let physical = logical.to_physical::<u32>(monitor.scale_factor());
-        if !size_fits_work_area(
-            physical.width,
-            physical.height,
-            area.size.width,
-            area.size.height,
-        ) {
+        #[cfg(target_os = "macos")]
+        let screen = mac_screen(&monitor);
+        #[cfg(target_os = "macos")]
+        let (work, size) = (screen.work, logical.cast::<u32>());
+        #[cfg(not(target_os = "macos"))]
+        let (work, size) = (
+            work_rect(&monitor),
+            logical.to_physical::<u32>(monitor.scale_factor()),
+        );
+        if !size_fits_work_area(size.width, size.height, work.w, work.h) {
             eprintln!("Kích cỡ không vừa vùng làm việc");
             return Ok(());
         }
@@ -623,26 +627,41 @@ fn apply_scale(app: &AppHandle, scale: f64) {
             w: old_size.width,
             h: old_size.height,
         };
-        let work = Rect {
-            x: area.position.x,
-            y: area.position.y,
-            w: area.size.width,
-            h: area.size.height,
+        #[cfg(target_os = "macos")]
+        let old = macos_geometry::point_rect(old, window.scale_factor()?);
+        #[cfg(target_os = "macos")]
+        let (target, resized_dock) = {
+            let monitors = if docked.is_some() {
+                window.available_monitors()?
+            } else {
+                Vec::new()
+            };
+            macos_geometry::resize_target(
+                old,
+                size,
+                screen,
+                monitors.iter().map(mac_screen),
+                docked,
+            )
         };
-        let target = resized_position(old, physical.width, physical.height, work, docked);
+        #[cfg(not(target_os = "macos"))]
+        let (target, resized_dock) = (
+            resized_position(old, size.width, size.height, work, docked),
+            docked,
+        );
         let safe = safe_resize_position(old, target, work);
         #[cfg(target_os = "linux")]
         {
             // GTK configure is asynchronous. A move issued while shrinking can be
             // clamped by the WM against the old size, notably at the right/bottom.
-            *shell.resize_position.lock().unwrap() = (old_size != physical)
-                .then_some((physical, PhysicalPosition::new(target.0, target.1)));
+            *shell.resize_position.lock().unwrap() =
+                (old_size != size).then_some((size, PhysicalPosition::new(target.0, target.1)));
         }
         let outcome = resize_safely(
-            || window.set_position(PhysicalPosition::new(safe.0, safe.1)),
+            || window.set_position(avatar_position(safe.0, safe.1)),
             || resize_avatar(&window, logical),
-            || window.set_position(PhysicalPosition::new(target.0, target.1)),
-            || window.set_position(old_pos),
+            || window.set_position(avatar_position(target.0, target.1)),
+            || window.set_position(avatar_position(old.x, old.y)),
         );
         if outcome != ResizeOutcome::Positioned {
             #[cfg(target_os = "linux")]
@@ -654,6 +673,7 @@ fn apply_scale(app: &AppHandle, scale: f64) {
             if update_resize_prefs(
                 &mut settings.prefs,
                 scale,
+                resized_dock,
                 outcome,
                 safe != (old.x, old.y),
                 safe != target,
@@ -665,6 +685,13 @@ fn apply_scale(app: &AppHandle, scale: f64) {
             }
         };
         if let Some(updated) = updated {
+            #[cfg(target_os = "macos")]
+            if docked.is_some() && updated.docked.is_none() {
+                app.state::<Mutex<GrowthService>>()
+                    .lock()
+                    .unwrap()
+                    .invalidate_dock();
+            }
             let _ = app.emit(PREFS_EVENT, updated);
         }
         sync_notices(app);
@@ -752,16 +779,21 @@ fn monitor_dock_target(
     available: &[DockSide],
     threshold: i32,
 ) -> Option<(DockSide, i32, i32)> {
-    let others = monitors
-        .iter()
-        .filter(|other| other.position() != monitor.position() || other.size() != monitor.size());
     #[cfg(target_os = "macos")]
     {
-        let frames: Vec<_> = others.map(|m| mac_screen(m).frame).collect();
-        macos_geometry::dock_target(win, mac_screen(monitor), &frames, available, threshold)
+        macos_geometry::dock_target(
+            win,
+            mac_screen(monitor),
+            monitors.iter().map(mac_screen),
+            available,
+            threshold,
+        )
     }
     #[cfg(not(target_os = "macos"))]
     {
+        let others = monitors.iter().filter(|other| {
+            other.position() != monitor.position() || other.size() != monitor.size()
+        });
         let (other_work, other_frames): (Vec<_>, Vec<_>) = others
             .map(|other| (work_rect(other), monitor_rect(other)))
             .unzip();
@@ -2422,6 +2454,7 @@ mod tests {
             super::update_resize_prefs(
                 &mut prefs,
                 1.5,
+                Some(DockSide::Right),
                 result,
                 safe != (old.x, old.y),
                 safe != target,

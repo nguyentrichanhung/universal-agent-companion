@@ -1,6 +1,6 @@
-use tauri::{PhysicalPosition, PhysicalSize};
+use tauri::{LogicalSize, PhysicalPosition, PhysicalSize};
 use u2ac_desktop::{
-    body::{dock_target as snap, edge_shared, DockSide, Rect},
+    body::{dock_target as snap, edge_shared, resized_position, DockSide, Rect},
     prefs::Prefs,
 };
 
@@ -59,10 +59,15 @@ pub(crate) fn restore_screen(prefs: &mut Prefs, screens: &[Screen]) -> Option<us
 pub(crate) fn dock_target(
     win: Rect,
     screen: Screen,
-    others: &[Rect],
+    screens: impl IntoIterator<Item = Screen>,
     available: &[DockSide],
     threshold: i32,
 ) -> Option<(DockSide, i32, i32)> {
+    let others: Vec<_> = screens
+        .into_iter()
+        .map(|other| other.frame)
+        .filter(|&frame| frame != screen.frame)
+        .collect();
     let outer: Vec<_> = available
         .iter()
         .copied()
@@ -83,10 +88,33 @@ pub(crate) fn dock_target(
                     ..screen.frame
                 },
             };
-            !edge_shared(span, others, side)
+            !edge_shared(span, &others, side)
         })
         .collect();
     snap(win, screen.work, &[], &outer, threshold)
+}
+
+pub(crate) fn resize_target(
+    old: Rect,
+    size: LogicalSize<u32>,
+    screen: Screen,
+    screens: impl IntoIterator<Item = Screen>,
+    docked: Option<DockSide>,
+) -> ((i32, i32), Option<DockSide>) {
+    let position = |side| resized_position(old, size.width, size.height, screen.work, side);
+    if let Some(side) = docked {
+        let (x, y) = position(docked);
+        let resized = Rect {
+            x,
+            y,
+            w: size.width,
+            h: size.height,
+        };
+        if dock_target(resized, screen, screens, &[side], 0).is_some() {
+            return ((x, y), docked);
+        }
+    }
+    (position(None), None)
 }
 
 #[cfg(test)]
@@ -130,14 +158,30 @@ mod tests {
                 dock_target(
                     external_drop,
                     external,
-                    &[retina.frame],
+                    [external, retina],
                     &[external_side],
                     24
                 ),
                 None
             );
             assert_eq!(
-                dock_target(retina_drop, retina, &[external.frame], &[retina_side], 24),
+                dock_target(retina_drop, retina, [external, retina], &[retina_side], 24),
+                None
+            );
+        }
+    }
+
+    #[test]
+    fn identical_backing_rectangles_do_not_hide_a_shared_edge() {
+        let backing = rect(2000, 0, 2000, 1200);
+        let retina = Screen::from_backing(backing, backing, 2.0);
+        let external = Screen::from_backing(backing, backing, 1.0);
+        for (screen, win, side) in [
+            (retina, rect(1675, 100, 320, 320), Right),
+            (external, rect(2005, 100, 320, 320), Left),
+        ] {
+            assert_eq!(
+                dock_target(win, screen, [retina, external], &[side], 24),
                 None
             );
         }
@@ -157,7 +201,7 @@ mod tests {
                 dock_target(
                     rect(external_x + 1551, external_y + 1078, 320, 320),
                     external,
-                    &[retina.frame],
+                    [external, retina],
                     &[Bottom],
                     24
                 ),
@@ -167,7 +211,7 @@ mod tests {
                 dock_target(
                     rect(external_x + 2380, external_y + 1078, 320, 320),
                     external,
-                    &[retina.frame],
+                    [external, retina],
                     &[Bottom],
                     24
                 ),
@@ -178,13 +222,46 @@ mod tests {
                 dock_target(
                     rect(external_x + 3120, external_y + 1078, 320, 320),
                     external,
-                    &[retina.frame],
+                    [external, retina],
                     &[Bottom],
                     24
                 ),
                 Some((Bottom, external_x + 3120, external_y + 1080))
             );
         }
+    }
+
+    #[test]
+    fn growing_a_bottom_dock_rechecks_the_new_span() {
+        let external = Screen::from_backing(rect(0, 0, 3440, 1440), rect(0, 0, 3440, 1400), 1.0);
+        let backing = rect(1884, 2880, 2880, 1800);
+        let retina = Screen::from_backing(backing, backing, 2.0);
+        let screens = [external, retina];
+        let old = rect(2400, 1080, 320, 320);
+        assert_eq!(
+            dock_target(old, external, screens, &[Bottom], 0),
+            Some((Bottom, 2400, 1080))
+        );
+        assert_eq!(
+            resize_target(
+                old,
+                LogicalSize::new(480, 480),
+                external,
+                screens,
+                Some(Bottom)
+            ),
+            ((2320, 920), None)
+        );
+        assert_eq!(
+            resize_target(
+                old,
+                LogicalSize::new(240, 240),
+                external,
+                screens,
+                Some(Bottom)
+            ),
+            ((2440, 1160), Some(Bottom))
+        );
     }
 
     #[test]
