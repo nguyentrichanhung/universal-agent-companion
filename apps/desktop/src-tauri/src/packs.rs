@@ -129,9 +129,19 @@ pub fn select_pack(
     active: Option<&str>,
     bundled: &Path,
 ) -> Result<(ValidPack, Vec<String>), Vec<String>> {
+    select_pack_with_bundled(env_dir, data_dir, active, || validate_dir(bundled))
+}
+
+pub fn select_pack_with_bundled(
+    env_dir: Option<&Path>,
+    data_dir: &Path,
+    active: Option<&str>,
+    bundled: impl FnOnce() -> Result<ValidPack, Vec<PackError>>,
+) -> Result<(ValidPack, Vec<String>), Vec<String>> {
     let mut warnings = Vec::new();
     if let Some(dir) = env_dir {
-        if let Some(pack) = candidate(dir, "Gói nhân vật thử nghiệm", &mut warnings) {
+        if let Some(pack) = candidate(validate_dir(dir), "Gói nhân vật thử nghiệm", &mut warnings)
+        {
             return Ok((pack, warnings));
         }
     }
@@ -145,14 +155,18 @@ pub fn select_pack(
             ),
         }
     }
-    match candidate(bundled, "Gói nhân vật đi kèm", &mut warnings) {
+    match candidate(bundled(), "Gói nhân vật đi kèm", &mut warnings) {
         Some(pack) => Ok((pack, warnings)),
         None => Err(warnings),
     }
 }
 
-fn candidate(dir: &Path, label: &str, warnings: &mut Vec<String>) -> Option<ValidPack> {
-    match validate_dir(dir) {
+fn candidate(
+    result: Result<ValidPack, Vec<PackError>>,
+    label: &str,
+    warnings: &mut Vec<String>,
+) -> Option<ValidPack> {
+    match result {
         Ok(pack) => Some(pack),
         Err(errors) => {
             warnings.extend(
@@ -282,12 +296,18 @@ pub fn publish_switch(
     }
 }
 
-pub fn menu_entries(characters: Option<&Path>, bundled: &Path) -> Vec<PackEntry> {
+pub fn menu_entry(pack: &ValidPack) -> PackEntry {
+    PackEntry {
+        id: pack.manifest.id.clone(),
+        name: pack.manifest.name.clone(),
+        version: pack.manifest.version.clone(),
+    }
+}
+
+pub fn menu_entries(characters: Option<&Path>, bundled: Option<&PackEntry>) -> Vec<PackEntry> {
     let mut entries = characters.map(list_packs).unwrap_or_default();
     entries.retain(|entry| entry.id != BUNDLED_ID);
-    if let Ok(pack) = validate_dir(bundled) {
-        entries.push(pack.manifest.into());
-    }
+    entries.extend(bundled.cloned());
     entries
 }
 
@@ -313,9 +333,9 @@ mod tests {
             .unwrap()
             .success());
 
-        let entries = menu_entries(Some(&characters), &bundled);
-        assert_eq!(entries.iter().filter(|e| e.id == BUNDLED_ID).count(), 1);
         let (pack, warnings) = select_pack(None, data.path(), Some(BUNDLED_ID), &bundled).unwrap();
+        let entries = menu_entries(Some(&characters), Some(&menu_entry(&pack)));
+        assert_eq!(entries.iter().filter(|e| e.id == BUNDLED_ID).count(), 1);
         assert_eq!(pack.dir, bundled.canonicalize().unwrap());
         assert!(warnings.is_empty());
         assert!(installed.join("manifest.json").is_file());
