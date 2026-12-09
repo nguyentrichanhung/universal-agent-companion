@@ -187,7 +187,8 @@ it('declares flat meter track and fill styles', () => {
   for (const selector of ['meter::-webkit-meter-bar', 'meter::-webkit-meter-optimum-value', 'meter::-webkit-meter-suboptimum-value', 'meter::-webkit-meter-even-less-good-value', 'meter::-moz-meter-bar']) {
     const block = css.split(`${selector} {`)[1]?.split('}')[0];
     expect(block).toBeDefined();
-    expect(block).toMatch(/background(?:-image)?:\s*(?:none|#[0-9a-f]+)/i);
+    expect(block).toMatch(/background:\s*var\(--book-(?:disabled-bg|selected)\)/);
+    expect(css).toMatch(/--book-(?:disabled-bg|selected):\s*#[0-9a-f]+/i);
     expect(block).not.toMatch(/gradient/i);
   }
 });
