@@ -80,13 +80,13 @@ const HOP_FALLBACK_MS = 350;
 let dragTimer: ReturnType<typeof setTimeout> | undefined;
 let dragging = false;
 let dragId = 0;
+let lastStartedDragId: number | undefined;
 type Position = [number, number];
 interface NativeDrag {
   start: Promise<unknown>;
   id: number;
   revision: number;
   growthRevision?: number;
-  dropAbandoned?: boolean;
   drop?: 'ready-to-hop' | 'hopping' | 'ready-to-dock';
 }
 let nativeDrag: NativeDrag | undefined;
@@ -268,7 +268,7 @@ async function init() {
     prefersReducedMotion = prefs.reduced_motion;
     scale = prefs.scale;
     clickThrough = prefs.click_through;
-    if (clickThrough && dragging) cancelNativeDrag();
+    if (clickThrough) cancelNativeDrag();
     director.setDock(prefs.docked);
     speech.setPrefs({ mode: prefs.speech_mode, address: prefs.speech_address });
     updateMotion();
@@ -299,6 +299,9 @@ async function init() {
   await listen<{ id: number; flung: boolean }>('u2ac://drag-released', ({ payload }) => {
     if (payload.id === nativeDrag?.id) setDragging(false);
   });
+  await listen<number>('u2ac://drag-cancelled', ({ payload }) => {
+    if (payload === nativeDrag?.id || payload === buttonId) cancelNativeDrag();
+  });
   await listen<string>('u2ac://pose-menu', ({ payload }) => {
     const [x, y] = menuOrigin;
     menuOrigin = [0.5, 0.5];
@@ -322,7 +325,7 @@ function syncVisibility() {
   ticker = visible ? setInterval(() => { speech.tick(); render(); }, 1000) : undefined;
   speech.update();
   if (!visible) {
-    if (dragging) cancelNativeDrag();
+    cancelNativeDrag();
     director.clearKeyword();
     clearEffects();
   }
@@ -339,27 +342,37 @@ document.documentElement.classList.toggle('opaque-backdrop', /Linux/.test(naviga
 
 // Wait for motion before dragging so a stationary press still emits a click.
 let press: [number, number] | undefined;
+let buttonId: number | undefined;
+let buttonDown: Promise<void> | undefined;
+let buttonEdge: Promise<void> | undefined;
 let dragged = false;
 let menuOrigin: [number, number] = [0.5, 0.5];
 document.addEventListener('pointerdown', (event) => {
-  if (event.button === 0 && event.isTrusted !== false) {
-    press = [event.clientX, event.clientY];
-    dragged = false;
-  }
+  if (event.button !== 0 || event.isPrimary === false || event.isTrusted === false || clickThrough || !visibleWindow()) return;
+  // Invalidate queued native work immediately, not after crossing the drag threshold.
+  if (dragging) cancelNativeDrag();
+  buttonId = dragId = (dragId + 1) >>> 0;
+  buttonDown = sendButtonEdge(buttonId, true);
+  press = [event.screenX, event.screenY];
+  dragged = false;
 });
 document.addEventListener('pointermove', (event) => {
-  if (event.isTrusted === false) return;
+  if (event.isPrimary === false || event.isTrusted === false) return;
   if (!(event.buttons & 1)) {
     releasePress();
     return;
   }
-  if (press && Math.hypot(event.clientX - press[0], event.clientY - press[1]) >= 4) {
+  if (press && buttonId !== undefined && buttonDown && Math.hypot(event.screenX - press[0], event.screenY - press[1]) >= 4) {
     press = undefined;
     dragged = true;
+    const id = lastStartedDragId = buttonId;
     clearNativeDrag();
-    dragId = (dragId + 1) >>> 0;
     const drag: NativeDrag = {
-      start: invoke('start_drag', { id: dragId }), id: dragId, revision: speech.revision(),
+      id, revision: speech.revision(),
+      start: buttonDown.then(() => {
+        if (buttonId !== id || nativeDrag !== drag) throw new Error('drag superseded');
+        return invoke('start_drag', { id });
+      }),
       growthRevision: acceptsGrowthInput() ? growthRevision : undefined,
     };
     nativeDrag = drag;
@@ -375,7 +388,7 @@ document.addEventListener('pointermove', (event) => {
   }
 });
 document.addEventListener('pointerup', (event) => {
-  if (event.button !== 0 || event.isTrusted === false) return;
+  if (event.button !== 0 || event.isPrimary === false || event.isTrusted === false) return;
   releasePress();
 });
 document.addEventListener('pointercancel', cancelPress);
@@ -404,8 +417,7 @@ document.addEventListener('keydown', (event) => {
     case 'pat': pat(0.5, 0.5); break;
     case 'nudge':
       // A keyboard move is not a native drag/drop.
-      clearNativeDrag();
-      setDragging(false);
+      cancelNativeDrag();
       void invoke('nudge_window', { dx: action.dx, dy: action.dy }).catch(() => {});
       break;
     case 'menu':
@@ -446,7 +458,23 @@ document.addEventListener('contextmenu', (event) => {
 });
 globalThis.addEventListener?.('blur', cancelPress);
 
+function sendButtonEdge(id: number, pressed: boolean) {
+  const send = () => invoke<void>('drag_button', { id, pressed });
+  // Tauri's fetch-based IPC is asynchronous; deliver edges in DOM order.
+  const edge = buttonEdge = buttonEdge ? buttonEdge.then(send, send) : send();
+  const settled = () => {
+    if (buttonEdge !== edge) return;
+    buttonEdge = undefined;
+    advanceDrop();
+  };
+  void edge.then(settled, settled);
+  return edge;
+}
+
 function releasePress() {
+  if (buttonId !== undefined) sendButtonEdge(buttonId, false);
+  buttonId = undefined;
+  buttonDown = undefined;
   press = undefined;
   advanceDrop();
 }
@@ -455,11 +483,12 @@ function cancelPress() {
   if (!press) return; // An active native drag still tracks its own release.
   // Losing the stream doesn't prove release; discard the blocked drop instead of snapping.
   press = undefined;
-  if (dragging && nativeDrag) nativeDrag.dropAbandoned = true;
-  else clearNativeDrag();
+  clearNativeDrag();
 }
 
 function cancelNativeDrag() {
+  buttonId = undefined;
+  buttonDown = undefined;
   press = undefined;
   clearNativeDrag();
   setDragging(false);
@@ -481,8 +510,7 @@ function setDragging(on: boolean) {
     lastMove = undefined;
     clearTimeout(tiltIdle);
     setTilt(0);
-    if (nativeDrag?.dropAbandoned) clearNativeDrag();
-    else if (nativeDrag && !nativeDrag.drop) queueDrop(nativeDrag);
+    if (nativeDrag && !nativeDrag.drop) queueDrop(nativeDrag);
   }
   render();
 }
@@ -497,8 +525,13 @@ function queueDrop(drag: NativeDrag) {
 
 function advanceDrop() {
   const drag = nativeDrag;
-  if (!drag || press) return; // A new press can still become a native drag.
-  if (drag.drop === 'ready-to-hop' && !reducedMotion && visibleWindow() && !layers[active].hidden) {
+  if (!drag) return;
+  if (!visibleWindow() || clickThrough) {
+    cancelNativeDrag();
+    return;
+  }
+  if (press || buttonEdge) return; // Native must see button-up before docking.
+  if (drag.drop === 'ready-to-hop' && !reducedMotion && !layers[active].hidden) {
     playBodyEffect('hop-soft');
     drag.drop = 'hopping';
     dragTimer = setTimeout(() => finishHop(drag), HOP_FALLBACK_MS);
@@ -506,9 +539,10 @@ function advanceDrop() {
   }
   if (drag.drop === 'ready-to-hop' || drag.drop === 'ready-to-dock') {
     clearNativeDrag(); // Consume before invoking: a snap can itself emit move events.
-    void invoke<Position | null>('dock_on_drop').catch(() => null).then((target) => {
+    void invoke<Position | null>('dock_on_drop', { id: drag.id }).catch((error) => error === 'drop-cancelled' ? undefined : null).then((target) => {
+      if (target === undefined || !visibleWindow() || clickThrough) return;
       if (target) reportDragGrowth(drag, 'dock');
-      if (drag.id === dragId && drag.revision === speech.revision()) {
+      if (drag.id === lastStartedDragId && drag.revision === speech.revision()) {
         speech.update({ type: target ? 'dock.enter' : 'drag.drop' });
       }
     });

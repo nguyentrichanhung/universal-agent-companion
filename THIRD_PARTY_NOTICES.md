@@ -22,5 +22,6 @@ SOFTWARE.
 
 ## Rose Chibi — ảnh và giọng
 
-Ảnh và giọng Rose không thuộc giấy phép MIT ở trên. Xem giấy phép riêng tại
+Ảnh và giọng Rose không thuộc giấy phép MIT ở trên. Biểu tượng ứng dụng được
+làm từ ảnh Rose và cũng thuộc giấy phép riêng tại
 [`characters/rose-chibi/LICENSE`](characters/rose-chibi/LICENSE).

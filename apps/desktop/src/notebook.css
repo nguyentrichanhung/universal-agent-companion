@@ -12,6 +12,7 @@
   --book-week-border: #a3877c;
   --book-locked-bg: #e9e3df;
   --book-icon: #985a4b;
+  --book-meter-fill: var(--book-selected);
 }
 :root[data-theme="dark"] {
   --book-text: #f3ebe6;
@@ -27,6 +28,7 @@
   --book-week-border: #806f68;
   --book-locked-bg: #4a3f3b;
   --book-icon: #e1a28e;
+  --book-meter-fill: #c98c7c;
 }
 
 :root { font-family: system-ui, sans-serif; color: var(--book-text); background: var(--book-bg); }
@@ -35,8 +37,8 @@ body { margin: 0; } main { padding: 1rem; } [role=tablist] { display: flex; flex
 .grid [role=row] { display: contents; }
 
 meter::-webkit-meter-bar { background: var(--book-disabled-bg); }
-meter::-webkit-meter-optimum-value { background: var(--book-selected); }
-meter::-webkit-meter-suboptimum-value { background: var(--book-selected); }
-meter::-webkit-meter-even-less-good-value { background: var(--book-selected); }
-meter::-moz-meter-bar { background: var(--book-selected); }
+meter::-webkit-meter-optimum-value { background: var(--book-meter-fill); }
+meter::-webkit-meter-suboptimum-value { background: var(--book-meter-fill); }
+meter::-webkit-meter-even-less-good-value { background: var(--book-meter-fill); }
+meter::-moz-meter-bar { background: var(--book-meter-fill); }
 input, textarea { color: var(--book-text); background: var(--book-button); border: 1px solid var(--book-border); }

@@ -218,10 +218,13 @@ async function setupInteractive(failDrag = true, reducedMotion = false, systemRe
   const menuHandlers: ((event: { payload: string }) => void)[] = [];
   const moveHandlers: ((event: { payload: unknown }) => void)[] = [];
   let onRelease: ((event: { payload: unknown }) => void) | undefined;
+  let onPrefs: ((event: { payload: unknown }) => void) | undefined;
+  const prefs = { reduced_motion: reducedMotion, scale: 1, docked: null, keyboard_mode: false, click_through: false };
   vi.mocked(listen).mockImplementation(async (name, handler) => {
     if (name === 'u2ac://pose-menu') menuHandlers.push(handler as (event: { payload: string }) => void);
     if (name === 'tauri://move') moveHandlers.push(handler as (event: { payload: unknown }) => void);
     if (name === 'u2ac://drag-released') onRelease = handler as typeof onRelease;
+    if (name === 'u2ac://prefs') onPrefs = handler as typeof onPrefs;
     return () => {};
   });
   const interactive = {
@@ -231,7 +234,7 @@ async function setupInteractive(failDrag = true, reducedMotion = false, systemRe
   };
   vi.mocked(invoke).mockImplementation(async (cmd) => {
     if (cmd === 'get_avatar_visible') return true;
-    if (cmd === 'get_prefs') return { reduced_motion: reducedMotion, scale: 1, docked: null, keyboard_mode: false };
+    if (cmd === 'get_prefs') return prefs;
     if (cmd === 'get_snapshot') return snapshot;
     if (cmd === 'get_pack_view') return interactive;
     if (cmd === 'start_drag' && failDrag) throw new Error('no drag');
@@ -241,7 +244,8 @@ async function setupInteractive(failDrag = true, reducedMotion = false, systemRe
   await vi.waitFor(() => expect(layers.some((layer) => !layer.hidden && layer.src === view.states.idle.asset_url)).toBe(true));
   const shown = () => layers.filter((layer) => !layer.hidden).map((layer) => layer.src);
   const release = (id = 1, flung = false) => onRelease?.({ payload: { id, flung } });
-  return { handlers, menuHandlers, moveHandlers, release, shown, particles, visible: () => layers.find((image) => !image.hidden)! };
+  const setPrefs = (next: Partial<typeof prefs>) => onPrefs?.({ payload: { ...prefs, ...next } });
+  return { handlers, menuHandlers, moveHandlers, release, setPrefs, shown, particles, visible: () => layers.find((image) => !image.hidden)! };
 }
 
 it('click_on_head_shows_zone_pose', async () => {
@@ -272,12 +276,12 @@ it('contextmenu_invokes_show_pose_menu_and_menu_event_reacts', async () => {
 it('failed_drag_returns_to_state_pose', async () => {
   try {
     const { handlers, shown } = await setupInteractive();
-    handlers.pointerdown({ button: 0, clientX: 100, clientY: 100 });
-    handlers.pointermove({ buttons: 1, clientX: 120, clientY: 120 });
+    handlers.pointerdown({ button: 0, screenX: 100, screenY: 100 });
+    handlers.pointermove({ buttons: 1, screenX: 120, screenY: 120 });
     await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith('start_drag', { id: 1 }));
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(shown()).toEqual([view.states.idle.asset_url]);
-    expect(invoke).not.toHaveBeenCalledWith('dock_on_drop');
+    expect(invoke).not.toHaveBeenCalledWith('dock_on_drop', { id: 1 });
   } finally { vi.unstubAllGlobals(); }
 });
 
@@ -304,15 +308,15 @@ it('drag waits for its native release, even after pointerup and quiet', async ()
   await vi.advanceTimersByTimeAsync(90);
   expect(shown()).toEqual(['d.png']);
   handlers.pointerup({ button: 0 });
-  handlers.pointermove({ buttons: 0, clientX: 130, clientY: 130 });
+  handlers.pointermove({ buttons: 0, screenX: 130, screenY: 130 });
   await vi.advanceTimersByTimeAsync(1000);
   expect(shown()).toEqual(['d.png']);
-  expect(invoke).not.toHaveBeenCalledWith('dock_on_drop');
+  expect(invoke).not.toHaveBeenCalledWith('dock_on_drop', { id: 1 });
   release(1, true);
   await vi.advanceTimersByTimeAsync(0);
   expect(visible().classList.contains('anim-hop-soft')).toBe(true);
   handlers.animationend({ target: visible(), animationName: 'hop-soft' });
-  expect(invoke).toHaveBeenCalledWith('dock_on_drop');
+  expect(invoke).toHaveBeenCalledWith('dock_on_drop', { id: 1 });
 });
 
 async function setupMode(source: UiSnapshot['source'], state: UiSnapshot['state'], scale: number, { distinctWaiting = false, docked, decode }: {
@@ -646,8 +650,8 @@ async function setupSpeech(options: {
     tap: () => handlers.click({ clientX: 160, clientY: 160 }),
     keyPat: () => handlers.keydown?.({ key: 'Enter', preventDefault() {} }),
     drag: () => {
-      handlers.pointerdown({ button: 0, clientX: 100, clientY: 100 });
-      handlers.pointermove({ buttons: 1, clientX: 120, clientY: 120 });
+      handlers.pointerdown({ button: 0, screenX: 100, screenY: 100 });
+      handlers.pointermove({ buttons: 1, screenX: 120, screenY: 120 });
     },
   };
 }
@@ -949,9 +953,61 @@ it.each(['startup', 'media change'])('blocks speech after failed motion sync unt
 });
 
 function startDrag(handlers: Awaited<ReturnType<typeof setupInteractive>>['handlers']) {
-  handlers.pointerdown({ button: 0, clientX: 100, clientY: 100 });
-  handlers.pointermove({ buttons: 1, clientX: 120, clientY: 120 });
+  handlers.pointerdown({ button: 0, screenX: 100, screenY: 100 });
+  handlers.pointermove({ buttons: 1, screenX: 120, screenY: 120 });
 }
+
+it('stops a fling on primary press and measures the next threshold on screen', async () => {
+  const { handlers, release, shown } = await setupInteractive(false);
+  const calls = (command: string) => vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === command);
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  startDrag(handlers);
+  await vi.advanceTimersByTimeAsync(0);
+  handlers.pointerup({ button: 0 });
+  handlers.pointerdown({ button: 0, clientX: 100, clientY: 100, screenX: 300, screenY: 200 });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(calls('drag_button').map(([, args]) => args)).toEqual([
+    { id: 1, pressed: true }, { id: 1, pressed: false }, { id: 2, pressed: true },
+  ]);
+  release(1, true); // The old native completion was already queued.
+  handlers.pointermove({ buttons: 1, clientX: 130, clientY: 100, screenX: 301, screenY: 200 });
+  await vi.advanceTimersByTimeAsync(800);
+  expect(calls('start_drag')).toHaveLength(1);
+  expect(calls('dock_on_drop')).toHaveLength(0);
+  expect(shown()).toEqual([view.states.idle.asset_url]);
+  handlers.pointermove({ buttons: 1, clientX: 130, clientY: 100, screenX: 304, screenY: 200 });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(calls('start_drag').at(-1)?.[1]).toEqual({ id: 2 });
+});
+
+it('preserves up/down order when the first button IPC acknowledges late', async () => {
+  const { handlers } = await setupInteractive(false);
+  const down = deferred<void>();
+  const ipc = vi.mocked(invoke).getMockImplementation()!;
+  vi.mocked(invoke).mockImplementation((cmd, args) => cmd === 'drag_button' && args?.id === 1 && args.pressed ? down.promise : ipc(cmd, args));
+  const edges = () => vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === 'drag_button').map(([, args]) => args);
+  startDrag(handlers);
+  handlers.pointerup({ button: 0 });
+  startDrag(handlers);
+  expect(edges()).toEqual([{ id: 1, pressed: true }]);
+  expect(vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === 'start_drag')).toHaveLength(0);
+  down.resolve();
+  await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith('start_drag', { id: 2 }));
+  expect(edges()).toEqual([{ id: 1, pressed: true }, { id: 1, pressed: false }, { id: 2, pressed: true }]);
+  expect(invoke).not.toHaveBeenCalledWith('start_drag', { id: 1 });
+});
+
+it('click-through cancels a hop before it can dock', async () => {
+  const { handlers, release, visible, setPrefs } = await setupInteractive(false);
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  startDrag(handlers);
+  release();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(visible().classList.contains('anim-hop-soft')).toBe(true);
+  setPrefs({ click_through: true });
+  await vi.advanceTimersByTimeAsync(800);
+  expect(vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === 'dock_on_drop')).toHaveLength(0);
+});
 
 it('syncs OS reduced motion without pack dialogue', async () => {
   await setupInteractive(false, false, true);
@@ -972,7 +1028,7 @@ it.each([[true, false], [false, true]])('reduced_motion_spawns_no_particles (pre
   moveHandlers.forEach((handler) => handler({ payload: { x: 90, y: 5 } }));
   expect(visible().properties.has('--tilt')).toBe(false);
   release();
-  await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith('dock_on_drop'));
+  await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith('dock_on_drop', { id: 1 }));
   expect(visible().classList.contains('anim-hop-soft')).toBe(false);
 });
 
@@ -1015,7 +1071,7 @@ it('drop_calls_dock_on_drop_once', async () => {
   release(); // Duplicate completion cannot schedule another drop.
   await vi.waitFor(() => expect(shown()).toEqual([view.states.idle.asset_url]));
   expect(visible().classList.contains('anim-hop-soft')).toBe(true);
-  expect(invoke).not.toHaveBeenCalledWith('dock_on_drop');
+  expect(invoke).not.toHaveBeenCalledWith('dock_on_drop', { id: 1 });
   handlers.animationend({ target: visible(), animationName: 'hop-soft' });
   handlers.animationend({ target: visible(), animationName: 'hop-soft' });
   expect(vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === 'dock_on_drop')).toHaveLength(1);
@@ -1025,7 +1081,7 @@ it('own_moves_do_not_retrigger_drop', async () => {
   const { handlers, moveHandlers, release, shown, visible } = await setupInteractive(false);
   const move = (x: number) => moveHandlers.forEach((handler) => handler({ payload: { x, y: 0 } }));
   move(1);
-  expect(invoke).not.toHaveBeenCalledWith('dock_on_drop');
+  expect(invoke).not.toHaveBeenCalledWith('dock_on_drop', { id: 1 });
   startDrag(handlers);
   await vi.waitFor(() => expect(shown()).toEqual(['d.png']));
   move(2);
@@ -1063,10 +1119,10 @@ it('quick_click_after_native_release_still_docks_once', async () => {
   await vi.advanceTimersByTimeAsync(90);
   expect(shown()).toEqual(['d.png']);
 
-  // A click can arrive before native release (for example, during a fling).
-  const click = { button: 0, clientX: 160, clientY: 40 };
-  handlers.pointerdown(click);
+  // A completed native drop waits while a click is held, without reviving the fling.
   release(1, true);
+  const click = { button: 0, clientX: 160, clientY: 40, screenX: 160, screenY: 40 };
+  handlers.pointerdown(click);
   handlers.pointerup(click);
   handlers.click(click);
   await vi.advanceTimersByTimeAsync(0);
@@ -1076,7 +1132,7 @@ it('quick_click_after_native_release_still_docks_once', async () => {
   expect(shown()).toEqual(['r.png']);
   expect(visible().classList.contains('anim-pop')).toBe(true);
   expect(visible().classList.contains('anim-hop-soft')).toBe(true);
-  expect(invoke).not.toHaveBeenCalledWith('dock_on_drop');
+  expect(invoke).not.toHaveBeenCalledWith('dock_on_drop', { id: 1 });
   handlers.animationend({ target: visible(), animationName: 'hop-soft' });
   await vi.advanceTimersByTimeAsync(800);
   expect(vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === 'dock_on_drop')).toHaveLength(1);
@@ -1086,15 +1142,17 @@ it('stale_release_and_start_response_cannot_dock_during_a_newer_drag', async () 
   const { handlers, release, shown, visible } = await setupInteractive(false);
   let resolveStart!: () => void;
   const pending = new Promise<void>((resolve) => { resolveStart = resolve; });
-  vi.mocked(invoke).mockImplementationOnce(() => pending);
+  const ipc = vi.mocked(invoke).getMockImplementation()!;
+  vi.mocked(invoke).mockImplementation((cmd, args) => cmd === 'start_drag' && args?.id === 1 ? pending : ipc(cmd, args));
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
   startDrag(handlers);
+  await vi.advanceTimersByTimeAsync(0);
   handlers.pointerup({ button: 0 });
   startDrag(handlers);
   release(1, true);
   resolveStart();
   await vi.advanceTimersByTimeAsync(90);
-  expect(invoke).not.toHaveBeenCalledWith('dock_on_drop');
+  expect(invoke).not.toHaveBeenCalledWith('dock_on_drop', { id: 1 });
   expect(shown()).toEqual(['d.png']);
   expect(visible().classList.contains('anim-hop-soft')).toBe(false);
   release(2);
@@ -1103,22 +1161,22 @@ it('stale_release_and_start_response_cannot_dock_during_a_newer_drag', async () 
   expect(vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === 'dock_on_drop')).toHaveLength(1);
 });
 
-it.each(['hidden', 'interrupted'])('docks once if the pending hop is %s', async (reason) => {
+it.each(['hidden', 'interrupted'])('only docks the interrupted hop while visible (%s)', async (reason) => {
   const { handlers, release, visible } = await setupInteractive(false);
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
   startDrag(handlers);
   release();
   await vi.advanceTimersByTimeAsync(0);
   expect(visible().classList.contains('anim-hop-soft')).toBe(true);
-  expect(invoke).not.toHaveBeenCalledWith('dock_on_drop');
+  expect(invoke).not.toHaveBeenCalledWith('dock_on_drop', { id: 1 });
   if (reason === 'hidden') {
     Object.assign(document, { hidden: true });
     handlers.visibilitychange({});
-    expect(invoke).toHaveBeenCalledWith('dock_on_drop');
+    expect(invoke).not.toHaveBeenCalledWith('dock_on_drop', { id: 1 });
   }
   await vi.advanceTimersByTimeAsync(800);
   expect(visible().classList.contains('anim-hop-soft')).toBe(false);
-  expect(vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === 'dock_on_drop')).toHaveLength(1);
+  expect(vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === 'dock_on_drop')).toHaveLength(reason === 'hidden' ? 0 : 1);
 });
 
 it.each([
@@ -1131,13 +1189,13 @@ it.each([
   await vi.advanceTimersByTimeAsync(90);
   expect(shown()).toEqual(['d.png']);
 
-  // Release arrives while the next press is held.
-  handlers.pointerdown({ button: 0, clientX: 100, clientY: 100 });
+  // Native release was received before the next press, but the hop is not scheduled yet.
   release(1, true);
+  handlers.pointerdown({ button: 0, screenX: 100, screenY: 100 });
   await vi.advanceTimersByTimeAsync(800);
   expect(calls('dock_on_drop')).toHaveLength(0);
   if (next === 'drag') {
-    handlers.pointermove({ buttons: 1, clientX: 120, clientY: 120 });
+    handlers.pointermove({ buttons: 1, screenX: 120, screenY: 120 });
     await vi.advanceTimersByTimeAsync(90);
     expect(shown()).toEqual(['d.png']);
     expect(calls('dock_on_drop')).toHaveLength(0);
@@ -1162,14 +1220,14 @@ it.each(['pointercancel', 'blur'])('%s abandons a second press before native com
   await vi.advanceTimersByTimeAsync(90);
   handlers[event]({}); // Losing the original drag stream is not a release.
   expect(shown()).toEqual(['d.png']);
-  handlers.pointerdown({ button: 0, clientX: 100, clientY: 100 });
+  handlers.pointerdown({ button: 0, screenX: 100, screenY: 100 });
   handlers[event]({});
   release(1, true);
   await vi.advanceTimersByTimeAsync(90);
   expect(shown()).toEqual([view.states.idle.asset_url]);
   expect(visible().classList.contains('anim-hop-soft')).toBe(false);
   await vi.advanceTimersByTimeAsync(800);
-  expect(invoke).not.toHaveBeenCalledWith('dock_on_drop');
+  expect(invoke).not.toHaveBeenCalledWith('dock_on_drop', { id: 1 });
 });
 
 it.each([
@@ -1181,19 +1239,19 @@ it.each([
   await vi.advanceTimersByTimeAsync(0);
 
   // The next press loses its stream while it is blocking the first drop.
-  handlers.pointerdown({ button: 0, clientX: 100, clientY: 100 });
   release();
+  handlers.pointerdown({ button: 0, screenX: 100, screenY: 100 });
   await vi.advanceTimersByTimeAsync(0);
   handlers[event]({});
   await vi.advanceTimersByTimeAsync(800);
-  expect(invoke).not.toHaveBeenCalledWith('dock_on_drop');
+  expect(invoke).not.toHaveBeenCalledWith('dock_on_drop', { id: 1 });
   handlers.pointerup({ button: 0 });
   await vi.advanceTimersByTimeAsync(800);
-  expect(invoke).not.toHaveBeenCalledWith('dock_on_drop');
+  expect(invoke).not.toHaveBeenCalledWith('dock_on_drop', { id: 1 });
 
   // Abandoning the old drop does not prevent the next native drag from docking.
   startDrag(handlers);
-  release(2);
+  release(3);
   await vi.advanceTimersByTimeAsync(0);
   if (!reduced) handlers.animationend({ target: visible(), animationName: 'hop-soft' });
   expect(vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === 'dock_on_drop')).toHaveLength(1);
@@ -1207,11 +1265,11 @@ it('cancelling a second press abandons an already running hop', async () => {
   await vi.advanceTimersByTimeAsync(0);
   expect(visible().classList.contains('anim-hop-soft')).toBe(true);
 
-  handlers.pointerdown({ button: 0, clientX: 100, clientY: 100 });
+  handlers.pointerdown({ button: 0, screenX: 100, screenY: 100 });
   handlers.pointercancel({});
   handlers.animationend({ target: visible(), animationName: 'hop-soft' });
   await vi.advanceTimersByTimeAsync(800);
-  expect(invoke).not.toHaveBeenCalledWith('dock_on_drop');
+  expect(invoke).not.toHaveBeenCalledWith('dock_on_drop', { id: 1 });
 });
 
 it('a hop already running cannot dock while a later press is held', async () => {
@@ -1222,10 +1280,11 @@ it('a hop already running cannot dock while a later press is held', async () => 
   await vi.advanceTimersByTimeAsync(0);
   expect(visible().classList.contains('anim-hop-soft')).toBe(true);
 
-  handlers.pointerdown({ button: 0, clientX: 100, clientY: 100 });
+  handlers.pointerdown({ button: 0, screenX: 100, screenY: 100 });
   handlers.animationend({ target: visible(), animationName: 'hop-soft' });
   await vi.advanceTimersByTimeAsync(800);
-  expect(invoke).not.toHaveBeenCalledWith('dock_on_drop');
+  expect(invoke).not.toHaveBeenCalledWith('dock_on_drop', { id: 1 });
   handlers.pointerup({ button: 0 });
+  await vi.advanceTimersByTimeAsync(0);
   expect(vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === 'dock_on_drop')).toHaveLength(1);
 });

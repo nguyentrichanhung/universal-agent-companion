@@ -2,6 +2,7 @@ import contextlib
 import importlib.util
 import io
 import json
+import os
 import sys
 import tempfile
 import traceback
@@ -63,13 +64,70 @@ class RendererTests(unittest.TestCase):
         self.assertTrue((self.root.parent / '.pack-voice-owned.json').is_file())
         self.assertTrue((self.root.parent / '.other-voice-owned.json').is_file())
 
+    def test_retargeted_output_alias_does_not_own_the_other_packs_clip(self):
+        alias = self.root.parent / 'current'
+        alias.symlink_to(self.root, target_is_directory=True)
+        self.save(['old'])
+        r.render(alias / self.dialogue.name, alias, self.profile, self.encode)
+        ref = r.expected('old', 'anh', self.profile)[2]
+        other = self.root.parent / 'other'
+        foreign = other / ref
+        foreign.parent.mkdir(parents=True)
+        foreign.write_bytes(b'foreign')
+        (other / self.dialogue.name).write_text(json.dumps({'lines': {'greet': [{'text': 'new'}]}}))
+        alias.unlink()
+        alias.symlink_to(other, target_is_directory=True)
+        r.render(alias / self.dialogue.name, alias, self.profile, self.encode)
+        self.assertEqual(foreign.read_bytes(), b'foreign')
+        self.assertTrue((self.root / ref).is_file())
+
+    def test_cli_dot_output_keeps_record_beside_the_pack(self):
+        self.save(['hello'])
+        cwd = Path.cwd()
+        try:
+            os.chdir(self.root)
+            self.run_cli('--instruct', 'voice', '--out', '.')
+        finally:
+            os.chdir(cwd)
+        self.assertFalse(list(self.root.glob('.*-voice-owned.json')))
+        self.assertTrue((self.root.parent / '.pack-voice-owned.json').is_file())
+
+    def test_mismatched_and_unbound_sibling_records_do_not_own_clips(self):
+        self.save(['new'])
+        foreign_ref = r.expected('old', 'anh', self.profile)[2]
+        foreign = self.root / foreign_ref
+        foreign.parent.mkdir(parents=True)
+        foreign.write_bytes(b'foreign')
+        record = self.root.parent / '.pack-voice-owned.json'
+        for contents in ([foreign_ref], {'output': str(self.root / 'other'), 'clips': [foreign_ref]}):
+            with self.subTest(contents=contents):
+                record.write_text(json.dumps(contents))
+                self.render()
+                self.assertEqual(foreign.read_bytes(), b'foreign')
+
+    def test_output_alias_retargeted_during_encoding_cannot_redirect_publication(self):
+        self.save(['hello'])
+        alias = self.root.parent / 'current'
+        alias.symlink_to(self.root, target_is_directory=True)
+        other = self.root.parent / 'other'
+        other.mkdir()
+        def encode(text, profile, seed, path):
+            if not self.calls:
+                alias.unlink()
+                alias.symlink_to(other, target_is_directory=True)
+            self.encode(text, profile, seed, path)
+        r.render(alias / self.dialogue.name, alias, self.profile, encode)
+        self.assertEqual(list(other.iterdir()), [])
+        self.assertEqual(len(list(self.root.rglob('*.mp3'))), 2)
+
     def test_legacy_ownership_migrates_and_cleans_obsolete_clips(self):
         self.save(['{goi} old'])
         self.render()
         record = self.root.parent / '.pack-voice-owned.json'
-        refs = json.loads(record.read_text())
+        refs = json.loads(record.read_text())['clips']
         legacy = self.root / 'voice' / '.rose-voice-owned.json'
-        record.rename(legacy)
+        legacy.write_text(json.dumps(refs))
+        record.unlink()
         self.save(['{goi} new'])
         self.render()
         self.assertTrue(record.is_file())
@@ -103,7 +161,7 @@ class RendererTests(unittest.TestCase):
             sibling_ref = 'voice/anh/' + 'b' * 64 + '.mp3'
             sibling_clip = rose / sibling_ref
             sibling_clip.write_bytes(b'sibling')
-            record.write_text(json.dumps([sibling_ref]))
+            record.write_text(json.dumps({'output': 'characters/rose-chibi', 'clips': [sibling_ref]}))
             r.render(dialogue, rose, self.profile, self.encode)
         self.assertFalse(old.exists())
         self.assertFalse(sibling_clip.exists())

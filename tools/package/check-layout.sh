@@ -22,10 +22,16 @@ if ! diff -r -- "$root/integrations/plugin" "$2/$prefix/share/u2ac/plugin" >/dev
   echo 'Plugin trong gói không khớp với bản gốc.' >&2
   exit 1
 fi
-if [ ! -f "$2/$resources/rose-chibi/manifest.json" ]; then
+rose="$2/$resources/rose-chibi"
+if [ ! -f "$rose/manifest.json" ]; then
   echo "Thiếu bản mô tả gói Rose đi kèm: $resources/rose-chibi/manifest.json" >&2
   exit 1
 fi
+if ! cmp -s "$root/characters/rose-chibi/LICENSE" "$rose/LICENSE"; then
+  echo 'Giấy phép Rose trong gói bị thiếu hoặc không khớp với bản gốc.' >&2
+  exit 1
+fi
+"$2/$bin/u2ac-pack" validate "$rose"
 if [ -e "$2/$resources/test-pack" ] || [ -L "$2/$resources/test-pack" ]; then
   echo "Gói thử nghiệm không được đi kèm: $resources/test-pack" >&2
   exit 1

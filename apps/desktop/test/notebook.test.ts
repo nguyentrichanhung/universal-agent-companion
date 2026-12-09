@@ -187,8 +187,8 @@ it('declares flat meter track and fill styles', () => {
   for (const selector of ['meter::-webkit-meter-bar', 'meter::-webkit-meter-optimum-value', 'meter::-webkit-meter-suboptimum-value', 'meter::-webkit-meter-even-less-good-value', 'meter::-moz-meter-bar']) {
     const block = css.split(`${selector} {`)[1]?.split('}')[0];
     expect(block).toBeDefined();
-    expect(block).toMatch(/background:\s*var\(--book-(?:disabled-bg|selected)\)/);
-    expect(css).toMatch(/--book-(?:disabled-bg|selected):\s*#[0-9a-f]+/i);
+    const isTrack = selector === 'meter::-webkit-meter-bar';
+    expect(block).toContain(`background: var(--book-${isTrack ? 'disabled-bg' : 'meter-fill'})`);
     expect(block).not.toMatch(/gradient/i);
   }
 });
@@ -197,4 +197,23 @@ it('includes the notebook entry in the avatar popup', () => {
   const main = readFileSync(new URL('../src-tauri/src/main.rs', import.meta.url), 'utf8');
   const showMenu = main.split('fn show_pose_menu(')[1].split('fn dispatch_menu_event(')[0];
   expect(showMenu).toMatch(/notebook::MENU_ID[\s\S]*?menu\.append\(&notebook\)[\s\S]*?window\.popup_menu\(&menu\)/);
+});
+
+it('keeps the dark meter fill at least 3:1 against its track', () => {
+  const css = readFileSync(new URL('../src/notebook.css', import.meta.url), 'utf8');
+  const dark = css.match(/:root\[data-theme="dark"\]\s*\{([^}]*)\}/)?.[1] ?? '';
+  const luminance = (selector: string) => {
+    const token = css.match(new RegExp(`${selector}\\s*\\{\\s*background:\\s*var\\((--[\\w-]+)\\)`))?.[1];
+    const hex = dark.match(new RegExp(`${token}:\\s*#([0-9a-f]{6})`, 'i'))?.[1];
+    expect(hex).toBeDefined();
+    return [0, 2, 4].reduce((sum, i, index) => {
+      const c = parseInt(hex!.slice(i, i + 2), 16) / 255;
+      return sum + [0.2126, 0.7152, 0.0722][index] * (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+    }, 0);
+  };
+  const track = luminance('meter::-webkit-meter-bar');
+  for (const value of ['optimum', 'suboptimum', 'even-less-good']) {
+    const fill = luminance(`meter::-webkit-meter-${value}-value`);
+    expect((Math.max(track, fill) + 0.05) / (Math.min(track, fill) + 0.05)).toBeGreaterThanOrEqual(3);
+  }
 });

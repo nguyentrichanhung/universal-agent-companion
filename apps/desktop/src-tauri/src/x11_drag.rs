@@ -10,8 +10,9 @@ use tauri::{Monitor, WebviewWindow};
 use u2ac_desktop::body::Rect;
 
 use crate::{
-    drag::{Anchor, VelocityTracker},
-    emit_drag_released, finish_drag, DRAG_FRAME, FLING_GENERATION,
+    apply_fling_frame, cancel_native_drag, complete_drag,
+    drag::{Anchor, VelocityTracker, DRAG_FAILED},
+    drag_policy, finish_drag, DRAG_FRAME, FLING_GENERATION,
 };
 
 thread_local! {
@@ -20,31 +21,33 @@ thread_local! {
 }
 
 pub fn cancel() {
-    FLING_GENERATION.begin();
     RELEASE_RECT.set(None);
+    stop_sampling();
+}
+
+pub fn stop_sampling() {
     if let Some(timer) = DRAG_TIMER.take() {
         timer.remove();
     }
 }
 
-pub fn start(window: &WebviewWindow, id: u32) -> Result<(), &'static str> {
-    const FAILED: &str = "Không kéo được cửa sổ";
-    cancel();
-    let native = window.gtk_window().map_err(|_| FAILED)?;
+pub fn start(window: &WebviewWindow, id: u32, generation: u32) -> Result<(), &'static str> {
+    let native = window.gtk_window().map_err(|_| DRAG_FAILED)?;
     let display = WidgetExt::display(&native);
     if display.type_().name() != "GdkX11Display" {
-        return Err(FAILED);
+        return Err(DRAG_FAILED);
     }
     use gdk::ModifierType;
     let pointer = display
         .default_seat()
         .and_then(|seat| seat.pointer())
-        .ok_or(FAILED)?;
-    let root = display.default_screen().root_window().ok_or(FAILED)?;
+        .ok_or(DRAG_FAILED)?;
+    let root = display.default_screen().root_window().ok_or(DRAG_FAILED)?;
     let (_, x, y, buttons) = root.device_position(&pointer);
     if !buttons.contains(ModifierType::BUTTON1_MASK) {
-        return Err(FAILED);
+        return Err(DRAG_FAILED);
     }
+    RELEASE_RECT.set(None);
     // Leave the implicit grab of the initiating press with WebKit. Grabbing the
     // seat on the toplevel intercepts ButtonRelease and loses the next press.
     let mut anchor = Anchor {
@@ -56,14 +59,18 @@ pub fn start(window: &WebviewWindow, id: u32) -> Result<(), &'static str> {
     tracker.push(0, (x, y));
     let window = window.clone();
     let timer = glib::timeout_add_local(DRAG_FRAME, move || {
-        let (_, x, y, buttons) = root.device_position(&pointer);
-        let now = started.elapsed().as_millis() as u64;
-        if !native.is_visible() {
+        if !FLING_GENERATION.is_current(generation) {
             DRAG_TIMER.take();
-            emit_drag_released(&window, id, false);
             return glib::ControlFlow::Break;
         }
-        let held = buttons.contains(ModifierType::BUTTON1_MASK);
+        if !drag_policy(&window).0 {
+            DRAG_TIMER.take();
+            cancel_native_drag(&window);
+            return glib::ControlFlow::Break;
+        }
+        let (_, x, y, buttons) = root.device_position(&pointer);
+        let now = started.elapsed().as_millis() as u64;
+        let held = FLING_GENERATION.is_held(id) && buttons.contains(ModifierType::BUTTON1_MASK);
         if let Some(velocity) = sample(&mut anchor, &mut tracker, now, (x, y), held, |(x, y)| {
             native.move_(x, y)
         }) {
@@ -77,7 +84,7 @@ pub fn start(window: &WebviewWindow, id: u32) -> Result<(), &'static str> {
                 h: h as u32,
             }));
             DRAG_TIMER.take();
-            finish_drag(&window, id, velocity);
+            finish_drag(&window, generation, id, velocity);
             return glib::ControlFlow::Break;
         }
         glib::ControlFlow::Continue
@@ -158,28 +165,25 @@ pub fn monitor_at_rect(
         .flatten()
 }
 
-pub fn play_fling(window: &WebviewWindow, id: u32, path: Vec<(i32, i32)>) {
+pub fn play_fling(window: &WebviewWindow, generation: u32, id: u32, path: Vec<(i32, i32)>) {
     let Ok(native) = window.gtk_window() else {
-        emit_drag_released(window, id, false);
+        complete_drag(window, generation, id, false);
         return;
     };
-    let generation = FLING_GENERATION.begin();
     let window = window.clone();
     let mut frames = path.into_iter();
     glib::timeout_add_local(DRAG_FRAME, move || {
-        if !FLING_GENERATION.is_current(generation) || !native.is_visible() {
-            return glib::ControlFlow::Break;
-        }
         let Some((x, y)) = frames.next() else {
             return glib::ControlFlow::Break;
         };
-        native.move_(x, y);
-        if frames.len() == 0 {
+        if apply_fling_frame(&window, generation, id, frames.len() == 0, || {
+            native.move_(x, y);
             RELEASE_RECT.set(release_rect().map(|rect| Rect { x, y, ..rect }));
-            emit_drag_released(&window, id, true);
-            return glib::ControlFlow::Break;
+        }) {
+            glib::ControlFlow::Continue
+        } else {
+            glib::ControlFlow::Break
         }
-        glib::ControlFlow::Continue
     });
 }
 
@@ -235,6 +239,42 @@ mod tests {
             false
         )
         .is_empty());
+    }
+
+    #[test]
+    fn nudge_during_the_hop_invalidates_the_cached_release() {
+        use u2ac_desktop::body::nudged_position;
+        let state = &*FLING_GENERATION;
+        let token = state.press(1);
+        state.start(1, |_| Ok(()), || {}).unwrap();
+        state.release(1);
+        assert!(state.complete(token, 1));
+        let release = Rect {
+            x: 10,
+            y: 200,
+            w: 320,
+            h: 320,
+        };
+        let work = Rect {
+            x: 0,
+            y: 0,
+            w: 1920,
+            h: 1080,
+        };
+        RELEASE_RECT.set(Some(release));
+        assert_eq!(
+            dock_target(release, work, &[], &[DockSide::Left], 24),
+            Some((DockSide::Left, 0, 200))
+        );
+        let (x, y) = nudged_position(release, work, 40, 0);
+        // Same invalidation as an explicit native move (not a delayed X11 configure).
+        assert_eq!(crate::invalidate_native_drag(), Some(1));
+        assert_eq!(take_release_rect(), None);
+        assert!(!state.take_drop(1));
+        assert_eq!(
+            dock_target(Rect { x, y, ..release }, work, &[], &[DockSide::Left], 24),
+            None
+        );
     }
 
     #[test]
