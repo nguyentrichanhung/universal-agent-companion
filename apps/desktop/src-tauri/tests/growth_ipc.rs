@@ -35,7 +35,7 @@ fn app_commands_are_granted_only_to_their_actual_windows() {
     );
     assert_eq!(
         strings(&default["permissions"]),
-        BTreeSet::from(["core:event:allow-listen", "core:event:allow-unlisten"])
+        BTreeSet::from(["core:event:allow-listen", "core:event:allow-unlisten", "core:window:allow-theme"])
     );
     let by_window: [(&str, &str, &[&str]); 4] = [
         (

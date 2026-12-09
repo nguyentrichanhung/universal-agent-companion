@@ -1,6 +1,15 @@
+:root {
+  --notice-bg: #f5f3ef;
+  --notice-text: #25262b;
+}
+:root[data-theme="dark"] {
+  --notice-bg: #2b2523;
+  --notice-text: #f3ebe6;
+}
+
 html {
-  background: #25262b;
-  color: #f5f3ef;
+  background: var(--notice-bg);
+  color: var(--notice-text);
   font: 14px system-ui, sans-serif;
   overflow: hidden;
 }
