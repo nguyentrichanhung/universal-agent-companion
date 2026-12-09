@@ -1,4 +1,6 @@
+import contextlib
 import importlib.util
+import io
 import json
 import sys
 import tempfile
@@ -17,7 +19,8 @@ class RendererTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        self.root = Path(self.tmp.name)
+        self.root = Path(self.tmp.name) / 'pack'
+        self.root.mkdir()
         self.renderer_path = patch.object(r, '__file__', str(self.root / 'render-dialogue.py'))
         self.renderer_path.start()
         self.addCleanup(self.renderer_path.stop)
@@ -37,8 +40,56 @@ class RendererTests(unittest.TestCase):
     def test_ownership_record_is_outside_pack(self):
         self.save(['Chào {goi}'])
         self.render()
-        self.assertTrue((self.root / 'rose-voice-owned.json').is_file())
+        self.assertTrue((self.root.parent / '.pack-voice-owned.json').is_file())
         self.assertFalse((self.root / 'voice' / '.rose-voice-owned.json').exists())
+
+    def test_alternating_outputs_keep_ownership_separate(self):
+        self.save(['{goi} old'])
+        self.render()
+        old = json.loads(self.dialogue.read_text())['lines']['greet'][0]['audio']['anh']
+        other = self.root.parent / 'other'
+        other.mkdir()
+        other_dialogue = other / 'dialogue.vi.json'
+        other_dialogue.write_text(json.dumps({'lines': {'greet': [{'text': '{goi} other'}]}}))
+        collision = other / old
+        collision.parent.mkdir(parents=True)
+        collision.write_bytes(b'foreign')
+        r.render(other_dialogue, other, self.profile, self.encode)
+        self.assertEqual(collision.read_bytes(), b'foreign')
+        self.save(['{goi} new'])
+        self.render()
+        self.assertFalse((self.root / old).exists())
+        self.assertEqual(collision.read_bytes(), b'foreign')
+        self.assertTrue((self.root.parent / '.pack-voice-owned.json').is_file())
+        self.assertTrue((self.root.parent / '.other-voice-owned.json').is_file())
+
+    def test_legacy_ownership_migrates_and_cleans_obsolete_clips(self):
+        self.save(['{goi} old'])
+        self.render()
+        record = self.root.parent / '.pack-voice-owned.json'
+        refs = json.loads(record.read_text())
+        legacy = self.root / 'voice' / '.rose-voice-owned.json'
+        record.rename(legacy)
+        self.save(['{goi} new'])
+        self.render()
+        self.assertTrue(record.is_file())
+        self.assertFalse(legacy.exists())
+        for ref in refs:
+            self.assertFalse((self.root / ref).exists())
+
+    def test_read_only_tool_directory_does_not_receive_writes(self):
+        tool_dir = self.root.parent / 'tool'
+        tool_dir.mkdir(mode=0o555)
+        self.addCleanup(tool_dir.chmod, 0o755)
+        self.save(['{goi}'])
+        original = r.atomic_write
+        def writable_output_only(path, content):
+            if Path(path).parent == tool_dir:
+                raise PermissionError('read-only tool directory')
+            return original(path, content)
+        with patch.object(r, '__file__', str(tool_dir / 'render-dialogue.py')), patch.object(r, 'atomic_write', side_effect=writable_output_only):
+            self.render()
+        self.assertTrue((self.root.parent / '.pack-voice-owned.json').is_file())
 
     def test_incremental_per_rendered_text(self):
         self.save(['{Goi} ơi', 'Chào {goi}', 'Xin chào {ten}'])
@@ -63,12 +114,16 @@ class RendererTests(unittest.TestCase):
             r.main()
 
     def test_cli_requires_exactly_one_complete_voice_source(self):
-        for flags in ([], ['--ref-audio', 'a'], ['--ref-text-file', 't'],
-                      ['--instruct', 'voice', '--ref-text-file', 't'],
-                      ['--instruct', 'voice', '--ref-audio', 'a', '--ref-text-file', 't']):
-            with self.subTest(flags=flags), self.assertRaises(SystemExit) as error:
-                self.run_cli(*flags)
-            self.assertEqual(error.exception.code, 2)
+        for flags, message in (([], 'one of the arguments --instruct --ref-audio is required'),
+                               (['--ref-audio', 'a'], '--ref-audio and --ref-text-file must be used together'),
+                               (['--ref-text-file', 't'], 'one of the arguments --instruct --ref-audio is required'),
+                               (['--instruct', 'voice', '--ref-text-file', 't'], '--ref-audio and --ref-text-file must be used together'),
+                               (['--instruct', 'voice', '--ref-audio', 'a', '--ref-text-file', 't'], 'not allowed with argument --instruct')):
+            with self.subTest(flags=flags), contextlib.redirect_stderr(io.StringIO()) as stderr:
+                with self.assertRaises(SystemExit) as error:
+                    self.run_cli(*flags)
+                self.assertEqual(error.exception.code, 2)
+                self.assertIn(message, stderr.getvalue())
         self.save(['Chào {goi}'])
         self.run_cli('--instruct', 'voice')
         self.assertEqual(self.calls, ['Chào anh', 'Chào chị'])

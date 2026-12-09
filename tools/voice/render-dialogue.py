@@ -87,13 +87,16 @@ def render(dialogue_path, out_dir, profile, encode, *, samples=None):
     if samples is None and out_dir.resolve() != dialogue_path.parent.resolve():
         raise ValueError('bulk output must be dialogue parent')
     data = json.loads(dialogue_path.read_text(encoding='utf-8'))
-    ownership_path = Path(__file__).with_name('rose-voice-owned.json')
+    ownership_path = out_dir.parent / f'.{out_dir.name}-voice-owned.json'
+    legacy_path = out_dir / 'voice' / '.rose-voice-owned.json'
     owned = set()
-    if samples is None and ownership_path.exists():
-        recorded = json.loads(ownership_path.read_text(encoding='utf-8'))
-        if not isinstance(recorded, list) or any(not isinstance(ref, str) or not re.fullmatch(r'voice/(anh|chi)/[0-9a-f]{64}\.mp3', ref) for ref in recorded):
-            raise ValueError('invalid voice ownership record')
-        owned = set(recorded)
+    if samples is None:
+        for record in (ownership_path, legacy_path):
+            if record.exists():
+                recorded = json.loads(record.read_text(encoding='utf-8'))
+                if not isinstance(recorded, list) or any(not isinstance(ref, str) or not re.fullmatch(r'voice/(anh|chi)/[0-9a-f]{64}\.mp3', ref) for ref in recorded):
+                    raise ValueError('invalid voice ownership record')
+                owned.update(recorded)
     created = set()
     entries = [(key, entry) for key, entry in lines(data) if '{ten}' not in entry['text']]
     if samples is not None:
@@ -146,6 +149,7 @@ def render(dialogue_path, out_dir, profile, encode, *, samples=None):
     else:
         owned.update(created)
         atomic_write(ownership_path, (json.dumps(sorted(owned), indent=2) + '\n').encode())
+        legacy_path.unlink(missing_ok=True)
         atomic_write(dialogue_path, (json.dumps(data, ensure_ascii=False, indent=2) + '\n').encode())
         for ref in owned - seen:
             (out_dir / ref).unlink(missing_ok=True)
