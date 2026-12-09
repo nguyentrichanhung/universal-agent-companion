@@ -2,34 +2,33 @@
 //! grab (notably Mutter's) can discard configure requests until button-up.
 
 use gtk::{gdk, glib, prelude::*};
-use std::{cell::RefCell, time::Duration};
-use tauri::{PhysicalPosition, WebviewWindow};
+use std::{cell::RefCell, time::Instant};
+use tauri::WebviewWindow;
 
-use crate::drag::Anchor;
-
-struct Drag {
-    anchor: Anchor,
-    timer: glib::SourceId,
-}
+use crate::{
+    drag::{Anchor, VelocityTracker},
+    emit_drag_released, finish_drag, DRAG_FRAME, FLING_GENERATION,
+};
 
 thread_local! {
-    static DRAG: RefCell<Option<Drag>> = const { RefCell::new(None) };
+    static DRAG_TIMER: RefCell<Option<glib::SourceId>> = const { RefCell::new(None) };
 }
 
 pub fn cancel() {
-    if let Some(drag) = DRAG.take() {
-        drag.timer.remove();
+    FLING_GENERATION.begin();
+    if let Some(timer) = DRAG_TIMER.take() {
+        timer.remove();
     }
 }
 
-pub fn start(window: &WebviewWindow) -> Result<bool, &'static str> {
+pub fn start(window: &WebviewWindow, id: u32) -> Result<(), &'static str> {
     const FAILED: &str = "Không kéo được cửa sổ";
+    cancel();
     let native = window.gtk_window().map_err(|_| FAILED)?;
     let display = WidgetExt::display(&native);
     if display.type_().name() != "GdkX11Display" {
-        return Ok(false);
+        return Err(FAILED);
     }
-    cancel();
     use gdk::ModifierType;
     let pointer = display
         .default_seat()
@@ -42,31 +41,51 @@ pub fn start(window: &WebviewWindow) -> Result<bool, &'static str> {
     }
     // Leave the implicit grab of the initiating press with WebKit. Grabbing the
     // seat on the toplevel intercepts ButtonRelease and loses the next press.
-    let anchor = Anchor {
+    let mut anchor = Anchor {
         pointer: (x, y),
         window: native.position(),
     };
-    let timer = glib::timeout_add_local(Duration::from_millis(16), move || {
+    let started = Instant::now();
+    let mut tracker = VelocityTracker::default();
+    tracker.push(0, (x, y));
+    let window = window.clone();
+    let timer = glib::timeout_add_local(DRAG_FRAME, move || {
         let (_, x, y, buttons) = root.device_position(&pointer);
+        let now = started.elapsed().as_millis() as u64;
+        tracker.push(now, (x, y));
         if !native.is_visible() || !buttons.contains(ModifierType::BUTTON1_MASK) {
-            DRAG.take();
+            DRAG_TIMER.take();
+            finish_drag(&window, id, tracker.release_velocity(now));
             return glib::ControlFlow::Break;
         }
-        let position = DRAG.with_borrow_mut(|drag| drag.as_mut()?.anchor.follow((x, y)));
-        if let Some((x, y)) = position {
+        if let Some((x, y)) = anchor.follow((x, y)) {
             native.move_(x, y);
         }
         glib::ControlFlow::Continue
     });
-    DRAG.replace(Some(Drag { anchor, timer }));
-    Ok(true)
+    DRAG_TIMER.replace(Some(timer));
+    Ok(())
 }
 
-pub fn rebase(window: &WebviewWindow, target: PhysicalPosition<i32>) {
-    DRAG.with_borrow_mut(|drag| {
-        if let (Some(drag), Ok(native)) = (drag, window.gtk_window()) {
-            let logical = target.to_logical::<i32>(f64::from(native.scale_factor()));
-            drag.anchor.window = (logical.x, logical.y);
+pub fn play_fling(window: &WebviewWindow, id: u32, path: Vec<(i32, i32)>) {
+    let Ok(native) = window.gtk_window() else {
+        emit_drag_released(window, id, false);
+        return;
+    };
+    let generation = FLING_GENERATION.begin();
+    let window = window.clone();
+    let mut frames = path.into_iter();
+    glib::timeout_add_local(DRAG_FRAME, move || {
+        if !FLING_GENERATION.is_current(generation) || !native.is_visible() {
+            return glib::ControlFlow::Break;
         }
+        if let Some((x, y)) = frames.next() {
+            native.move_(x, y);
+        }
+        if frames.len() == 0 {
+            emit_drag_released(&window, id, true);
+            return glib::ControlFlow::Break;
+        }
+        glib::ControlFlow::Continue
     });
 }

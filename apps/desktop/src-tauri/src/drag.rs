@@ -60,7 +60,7 @@ impl VelocityTracker {
         let Some(first) = samples.next() else {
             return (0.0, 0.0);
         };
-        let Some(last) = samples.last() else {
+        let Some(last) = samples.next_back() else {
             return (0.0, 0.0);
         };
         let elapsed = last.0.saturating_sub(first.0);
