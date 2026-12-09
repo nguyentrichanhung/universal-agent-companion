@@ -33,3 +33,9 @@ Bổ sung 06/12/2026 (chủ dự án duyệt thiết kế [tương tác](../supe
 ## Rủi ro
 
 Quyền art (P3.1, chủ dự án quyết 04/12/2026): Rose Chibi là gói riêng của chủ dự án, chỉ dùng trên máy của chủ dự án; không phát hành kèm app, không phân phối, ảnh không vào repo (chỉ manifest mẫu, không có ảnh). MIT của mã không bao phủ art này ([audit upstream](../validation/UPSTREAM_AUDIT.md)). App chỉ phát hành gói thử nghiệm CC0. Sao chép vào vùng import tin cậy và kiểm nội dung trước khi kích hoạt để giảm rủi ro file bị đổi sau kiểm tra.
+
+**Bổ sung 09/12/2026:** Quyết định trên về phát hành art được thay thế: Rose
+Chibi đi kèm U2AC, ảnh nằm trong repo tại `characters/rose-chibi/`. Chủ dự
+án xác nhận đã tự tạo ảnh bằng ChatGPT, không dùng ảnh tham chiếu hay nguồn
+khác và không dựa trên người thật. Ảnh và giọng Rose dùng [giấy phép riêng](../../characters/rose-chibi/LICENSE),
+không thuộc MIT.

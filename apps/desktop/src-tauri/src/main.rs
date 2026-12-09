@@ -2327,7 +2327,7 @@ mod tests {
         let path =
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../characters/test-pack");
         let pack = super::packs::revalidate(&path).unwrap();
-        let bundled = PackOutput::Loaded {
+        let current = PackOutput::Loaded {
             view: super::packs::pack_view(&pack, |_| String::new()),
             selectable: true,
         };
@@ -2343,12 +2343,12 @@ mod tests {
             w: 320,
             h: 320,
         };
-        assert!(clear_unsupported_dock(&mut prefs, &bundled));
+        assert!(clear_unsupported_dock(&mut prefs, &current));
         assert_eq!(
             resized_position(win, 160, 160, work, prefs.docked),
             (760, 460)
         );
-        assert!(!clear_unsupported_dock(&mut prefs, &bundled));
+        assert!(!clear_unsupported_dock(&mut prefs, &current));
     }
 
     #[test]
@@ -2587,9 +2587,9 @@ mod tests {
         use super::{execute_pack_action, PackAction, ASSET_ERROR};
         let dir = TestDir::new();
         let store = dir.path().join("characters");
-        let bundled =
+        let fixture_path =
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../characters/test-pack");
-        let fixture = u2ac_character_pack::validate_dir(&bundled).unwrap();
+        let fixture = u2ac_character_pack::validate_dir(&fixture_path).unwrap();
         let source = dir.path().join("source");
         for asset in &fixture.files {
             let target = source.join(asset.strip_prefix(&fixture.dir).unwrap());
@@ -2606,8 +2606,16 @@ mod tests {
         u2ac_character_pack::validate_dir(&source).unwrap();
         let register = |_: &super::ValidPack| panic!("must not register without snapshots");
         let save = |_: &super::PackView| panic!("must not save without snapshots");
-        let execute =
-            |action| execute_pack_action(action, Some(&store), &bundled, None, register, save);
+        let execute = |action| {
+            execute_pack_action(
+                action,
+                Some(&store),
+                &dir.path().join("bundled"),
+                None,
+                register,
+                save,
+            )
+        };
         assert!(execute(PackAction::Import(None)).is_none());
         for action in [
             PackAction::Import(Some(source.into())),
@@ -2632,9 +2640,11 @@ mod tests {
         };
 
         let dir = TestDir::new();
-        let bundled =
+        let fixture =
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../characters/test-pack");
-        let pack = packs::revalidate(&bundled).unwrap();
+        let store = dir.path().join("characters");
+        u2ac_character_pack::install_pack(&fixture, &store).unwrap();
+        let pack = packs::switch_target(&store, "test-pack").unwrap();
         let snapshots = PackSnapshots::new(dir.path()).unwrap();
         let current = PackOutput::Loaded {
             view: snapshots
@@ -2648,8 +2658,8 @@ mod tests {
         let mut registration_attempted = false;
         let outcome = execute_pack_action(
             PackAction::Select("test-pack".into()),
-            Some(&dir.path().join("characters")),
-            &bundled,
+            Some(&store),
+            &dir.path().join("bundled"),
             Some(&snapshots),
             |snapshot| {
                 registration_attempted = true;

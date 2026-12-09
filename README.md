@@ -21,7 +21,7 @@ npx tauri build --no-bundle   # Linux
 # macOS: npx tauri build --bundles app
 ```
 
-Trên Linux chạy `target/release/u2ac-companion` từ gốc repo; trên macOS mở `target/release/bundle/macos/U2AC.app`. Ứng dụng dùng pack thử đi kèm. Khay có các mục ẩn/hiện, xuyên nhấp, xem trước, giảm chuyển động và thoát. Socket mặc định ở `$XDG_RUNTIME_DIR/u2ac/ingress.sock` trên Linux, hoặc thư mục tạm theo user của macOS; `U2AC_SOCKET` chỉ dùng khi kiểm thử.
+Trên Linux chạy `target/release/u2ac-companion` từ gốc repo; trên macOS mở `target/release/bundle/macos/U2AC.app`. Khay có các mục ẩn/hiện, xuyên nhấp, xem trước, giảm chuyển động và thoát. Socket mặc định ở `$XDG_RUNTIME_DIR/u2ac/ingress.sock` trên Linux, hoặc thư mục tạm theo user của macOS; `U2AC_SOCKET` chỉ dùng khi kiểm thử.
 
 ## Tích hợp hook
 
@@ -29,20 +29,15 @@ Cài plugin cấp user bằng `u2ac-setup install`, kiểm tra bằng `u2ac-setu
 
 ## Rose Chibi
 
-Ảnh Rose Chibi không nằm trong Git. Đặt thư mục ảnh riêng tại `character-pack/`, hoặc truyền đường dẫn tới thư mục ảnh:
-
-```sh
-cargo build -p u2ac-character-pack --bin u2ac-pack
-./tools/install-rose-chibi.sh /duong/dan/toi/anh
-```
-
-Script kiểm tra pack, cài vào thư mục dữ liệu user và chọn pack trong preferences. Khởi động lại app để dùng pack. Không commit ảnh riêng hoặc ảnh chụp màn hình.
+Rose Chibi là nhân vật mặc định, đi kèm U2AC; không cần cài gói riêng.
+Nếu đã cài Rose từ bản cũ, U2AC dùng bản đi kèm và giữ nguyên bản cũ trên đĩa.
+Ảnh và giọng Rose có [giấy phép riêng](characters/rose-chibi/LICENSE), không thuộc MIT.
 
 ### Tương tác với nhân vật
 
 **Trạng thái kiểm chứng Nhóm 1:** Bản thử X11 đã vẽ được Rose và bám mép vùng làm việc khi đang giữ chuột. Trên GNOME X11 có thanh bên dành riêng, Rose bám mép vùng làm việc chứ không chạm mép màn hình vật lý. Xem [kết quả kiểm chứng và các bước chưa nghiệm thu](docs/validation/ROSE_BODY_EFFECTS.md).
 
-Pack có thể khai báo thêm `poses` và `interactions` trong manifest (tùy chọn). Manifest Rose mẫu dùng đủ **92/92 tư thế**. Bấm đầu, bụng hoặc đuôi để Rose phản ứng và tung hạt; bấm nhanh 3 lần để tung chùm hạt và xoay nhẹ. Kéo thì Rose nghiêng, thả thì Rose nảy. Chuột phải mở menu **Cho ăn**, **Chọc**, **Khen**.
+Pack có thể khai báo thêm `poses` và `interactions` trong manifest (tùy chọn). Manifest Rose dùng đủ **92/92 tư thế**. Bấm đầu, bụng hoặc đuôi để Rose phản ứng và tung hạt; bấm nhanh 3 lần để tung chùm hạt và xoay nhẹ. Kéo thì Rose nghiêng, thả thì Rose nảy. Chuột phải mở menu **Cho ăn**, **Chọc**, **Khen**.
 
 - **Kích cỡ** trong khay: Mini (0,5×), Nhỏ (0,75×), Vừa (1×, mặc định), Lớn (1,5×). Đổi ngay, không cần mở lại app.
 - **Nấp cạnh:** thả Rose trong vòng 24 px logic tính từ mép ngoài vùng làm việc bên trái, phải hoặc dưới để Rose bám mép và ló ra khi agent rảnh. Kéo ra để bỏ bám. Khi agent bận, Rose hiện tư thế bình thường với quầng sáng tĩnh và nhãn **Đang làm** (ẩn nhãn ở cỡ Mini). Chờ duyệt, lỗi và mất kết nối luôn giữ ảnh chính và huy hiệu.

@@ -7,6 +7,7 @@ use u2ac_character_pack::{
     dialogue::Dialogue,
     install::{copy_pack_snapshot, install_pack_then},
     installed_pack_dir, list_packs, validate_dir, PackEntry, PackError, PackView, ValidPack,
+    BUNDLED_ID,
 };
 
 pub use u2ac_character_pack::pack_view;
@@ -134,7 +135,7 @@ pub fn select_pack(
             return Ok((pack, warnings));
         }
     }
-    if let Some(id) = active {
+    if let Some(id) = active.filter(|id| *id != BUNDLED_ID) {
         match installed_pack(&data_dir.join("characters"), id, usize::MAX) {
             Ok(pack) => return Ok((pack, warnings)),
             Err(reasons) => warnings.extend(
@@ -283,6 +284,7 @@ pub fn publish_switch(
 
 pub fn menu_entries(characters: Option<&Path>, bundled: &Path) -> Vec<PackEntry> {
     let mut entries = characters.map(list_packs).unwrap_or_default();
+    entries.retain(|entry| entry.id != BUNDLED_ID);
     if let Ok(pack) = validate_dir(bundled) {
         entries.push(pack.manifest.into());
     }
@@ -295,6 +297,29 @@ mod tests {
     use crate::test_dir::TestDir;
     use std::time::Duration;
     use u2ac_character_pack::{install_pack, recover};
+
+    #[test]
+    fn installed_copy_of_bundled_id_is_hidden_and_bundled_wins() {
+        let data = TestDir::new();
+        let characters = data.path().join("characters");
+        let bundled = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../characters/rose-chibi");
+        // Model an install left by an older version, bypassing today's reserved-ID check.
+        let installed = characters.join("rose-chibi");
+        fs::create_dir(&characters).unwrap();
+        assert!(std::process::Command::new("cp")
+            .arg("-R")
+            .args([&bundled, &installed])
+            .status()
+            .unwrap()
+            .success());
+
+        let entries = menu_entries(Some(&characters), &bundled);
+        assert_eq!(entries.iter().filter(|e| e.id == BUNDLED_ID).count(), 1);
+        let (pack, warnings) = select_pack(None, data.path(), Some(BUNDLED_ID), &bundled).unwrap();
+        assert_eq!(pack.dir, bundled.canonicalize().unwrap());
+        assert!(warnings.is_empty());
+        assert!(installed.join("manifest.json").is_file());
+    }
 
     #[test]
     fn user_reasons_hide_paths_and_cap() {

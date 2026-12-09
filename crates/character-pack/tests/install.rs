@@ -147,41 +147,41 @@ fn store_ancestor_alias_is_allowed() {
 }
 
 #[test]
-fn legacy_rose_directory_id_is_listed_and_reinstalled() {
+fn legacy_pack_directory_id_is_listed_and_reinstalled() {
     let f = Fixture::new();
-    let target = f.characters.join("rose-chibi");
-    write_pack(&target, "u2ac-rose-chibi", "1.0.0");
+    let target = f.characters.join("demo-pack");
+    write_pack(&target, "old-demo-pack", "1.0.0");
     assert_eq!(
         list_packs(&f.characters),
         [PackEntry {
-            id: "rose-chibi".into(),
+            id: "demo-pack".into(),
             name: "Nhân vật thử nghiệm".into(),
             version: "1.0.0".into(),
         }]
     );
-    write_pack(&f.source, "rose-chibi", "2.0.0");
-    assert_eq!(f.install().id, "rose-chibi");
+    write_pack(&f.source, "demo-pack", "2.0.0");
+    assert_eq!(f.install().id, "demo-pack");
     assert_eq!(validate_dir(&target).unwrap().manifest.version, "2.0.0");
-    assert!(!f.characters.join("u2ac-rose-chibi").exists());
+    assert!(!f.characters.join("old-demo-pack").exists());
     f.assert_clean();
 }
 
 #[test]
-fn recover_legacy_rose_to_its_original_directory() {
+fn recover_legacy_pack_to_its_original_directory() {
     let f = Fixture::new();
     let backup = f
         .characters
-        .join(format!(".old-rose-chibi-{}", uuid::Uuid::new_v4()));
-    write_pack(&backup, "u2ac-rose-chibi", "1.0.0");
+        .join(format!(".old-demo-pack-{}", uuid::Uuid::new_v4()));
+    write_pack(&backup, "old-demo-pack", "1.0.0");
     recover(&f.characters).unwrap();
     assert_eq!(
-        validate_dir(&f.characters.join("rose-chibi"))
+        validate_dir(&f.characters.join("demo-pack"))
             .unwrap()
             .manifest
             .id,
-        "u2ac-rose-chibi"
+        "old-demo-pack"
     );
-    assert!(!f.characters.join("u2ac-rose-chibi").exists());
+    assert!(!f.characters.join("old-demo-pack").exists());
     f.assert_clean();
 }
 
@@ -307,10 +307,10 @@ fn inaccessible_trash_is_retried_without_blocking_install() {
 #[test]
 fn bundled_id_is_refused() {
     let f = Fixture::new();
-    write_pack(&f.source, "test-pack", "1.0.0");
+    write_pack(&f.source, "rose-chibi", "1.0.0");
     let errors = install_pack(&f.source, &f.characters).unwrap_err();
     assert!(matches!(&errors[..], [PackError::Manifest(reason)] if reason == INVALID_ID));
-    assert!(!f.characters.join("test-pack").exists());
+    assert!(!f.characters.join("rose-chibi").exists());
     f.assert_clean();
 }
 
