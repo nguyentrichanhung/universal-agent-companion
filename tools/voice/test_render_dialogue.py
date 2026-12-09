@@ -126,6 +126,98 @@ class RendererTests(unittest.TestCase):
         self.assertFalse(record.exists())
         self.assertEqual(list(self.root.rglob('*.mp3')), [])
 
+    def test_invalid_unowned_clip_survives_failed_install_and_later_cleanup(self):
+        self.save(['{goi} old'])
+        ref = r.expected('{goi} old', 'anh', self.profile)[2]
+        foreign = self.root / ref
+        foreign.parent.mkdir(parents=True)
+        foreign.write_bytes(b'foreign invalid')
+        real_replace = r.os.replace
+        def probe(path):
+            if path == foreign:
+                raise ValueError('invalid clip')
+            return path.stat().st_size
+        def fail_install(src, dst):
+            if Path(dst) == foreign:
+                raise OSError('installation failed')
+            return real_replace(src, dst)
+        with patch.object(r, 'probe', side_effect=probe), patch.object(r.os, 'replace', side_effect=fail_install):
+            with self.assertRaisesRegex(OSError, 'installation failed'):
+                self.render()
+        self.assertEqual(foreign.read_bytes(), b'foreign invalid')
+        self.save(['{goi} new'])
+        self.render()
+        self.assertEqual(foreign.read_bytes(), b'foreign invalid')
+
+    def test_invalid_unowned_clip_survives_failed_legacy_removal(self):
+        self.save(['{goi} old'])
+        ref = r.expected('{goi} old', 'anh', self.profile)[2]
+        foreign = self.root / ref
+        foreign.parent.mkdir(parents=True)
+        foreign.write_bytes(b'foreign invalid')
+        legacy = self.root / 'voice' / '.rose-voice-owned.json'
+        legacy.write_text('[]')
+        unlink = Path.unlink
+        def deny_legacy(path, *args, **kwargs):
+            if path == legacy:
+                raise PermissionError('legacy removal failed')
+            return unlink(path, *args, **kwargs)
+        def probe(path):
+            if path == foreign:
+                raise ValueError('invalid clip')
+            return path.stat().st_size
+        with patch.object(r, 'probe', side_effect=probe), patch.object(Path, 'unlink', deny_legacy):
+            with self.assertRaisesRegex(PermissionError, 'legacy removal failed'):
+                self.render()
+        self.save(['{goi} new'])
+        self.render()
+        self.assertEqual(foreign.read_bytes(), b'foreign invalid')
+
+    def test_failed_ownership_update_keeps_replacement_unowned(self):
+        self.save(['{goi} old'])
+        ref = r.expected('{goi} old', 'anh', self.profile)[2]
+        foreign = self.root / ref
+        foreign.parent.mkdir(parents=True)
+        foreign.write_bytes(b'foreign invalid')
+        record = self.root.parent / '.pack-voice-owned.json'
+        original_write = r.atomic_write
+        writes = 0
+        def fail_second_record(path, content):
+            nonlocal writes
+            if path == record:
+                writes += 1
+                if writes == 2:
+                    raise OSError('ownership update failed')
+            return original_write(path, content)
+        def probe(path):
+            if path == foreign:
+                raise ValueError('invalid clip')
+            return path.stat().st_size
+        with patch.object(r, 'probe', side_effect=probe), patch.object(r, 'atomic_write', side_effect=fail_second_record):
+            with self.assertRaisesRegex(OSError, 'ownership update failed'):
+                self.render()
+        self.assertEqual(foreign.read_bytes(), b'mp3')
+        self.save(['{goi} new'])
+        self.render()
+        self.assertEqual(foreign.read_bytes(), b'mp3')
+
+    def test_successfully_replaced_invalid_clip_is_owned(self):
+        self.save(['{goi} old'])
+        ref = r.expected('{goi} old', 'anh', self.profile)[2]
+        foreign = self.root / ref
+        foreign.parent.mkdir(parents=True)
+        foreign.write_bytes(b'foreign invalid')
+        def probe(path):
+            if path == foreign and path.read_bytes() == b'foreign invalid':
+                raise ValueError('invalid clip')
+            return path.stat().st_size
+        with patch.object(r, 'probe', side_effect=probe):
+            self.render()
+        self.assertEqual(foreign.read_bytes(), b'mp3')
+        self.save(['{goi} new'])
+        self.render()
+        self.assertFalse(foreign.exists())
+
     def test_read_only_tool_directory_does_not_receive_writes(self):
         tool_dir = self.root.parent / 'tool'
         tool_dir.mkdir(mode=0o555)

@@ -145,7 +145,8 @@ def render(dialogue_path, out_dir, profile, encode, *, samples=None):
                 if samples is not None: index.append({'key': key, 'text': text, 'address': address, 'path': ref})
             entry['audio'] = refs
         if samples is None:
-            owned.update(pending)
+            # Existing unowned files are not ours until replacement succeeds.
+            owned.update(ref for ref in pending if not os.path.lexists(out_dir / ref))
             atomic_write(ownership_path, (json.dumps(sorted(owned), indent=2) + '\n').encode())
             for record in legacy_records:
                 record.unlink(missing_ok=True)
@@ -153,6 +154,9 @@ def render(dialogue_path, out_dir, profile, encode, *, samples=None):
             path = out_dir / ref
             path.parent.mkdir(parents=True, exist_ok=True)
             os.replace(temp, path)
+            if samples is None and ref not in owned:
+                owned.add(ref)
+                atomic_write(ownership_path, (json.dumps(sorted(owned), indent=2) + '\n').encode())
     if samples is not None:
         atomic_write(out_dir / 'index.json', (json.dumps(index, ensure_ascii=False, indent=2) + '\n').encode())
     else:
