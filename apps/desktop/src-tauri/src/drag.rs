@@ -175,6 +175,15 @@ mod tests {
     }
 
     #[test]
+    fn movement_older_than_50ms_does_not_contribute_to_release() {
+        let mut tracker = VelocityTracker::default();
+        tracker.push(100, (0, 0));
+        tracker.push(110, (100, 0));
+        tracker.push(170, (100, 0));
+        assert_eq!(tracker.release_velocity(170), (0.0, 0.0));
+    }
+
+    #[test]
     fn velocity_uses_last_80ms() {
         let mut tracker = VelocityTracker::default();
         tracker.push(0, (0, 0));
