@@ -83,23 +83,41 @@ def check(dialogue_path, out_dir, profile):
     if sum(probe(out_dir / ref) for ref in seen) > MAX_TOTAL: raise ValueError('audio exceeds total limit')
 
 def render(dialogue_path, out_dir, profile, encode, *, samples=None):
-    dialogue_path, out_dir = Path(dialogue_path), Path(out_dir)
-    if samples is None and out_dir.resolve() != dialogue_path.parent.resolve():
-        raise ValueError('bulk output must be dialogue parent')
+    dialogue_path, out_dir = Path(dialogue_path), Path(out_dir).resolve()
+    if samples is None:
+        if out_dir != dialogue_path.parent.resolve():
+            raise ValueError('bulk output must be dialogue parent')
+        if out_dir.parent == out_dir:
+            raise ValueError('voice ownership record must be outside the pack')
+        dialogue_path = out_dir / dialogue_path.name
     data = json.loads(dialogue_path.read_text(encoding='utf-8'))
+    if any((out_dir / directory).is_symlink() for directory in ('voice', 'voice/anh', 'voice/chi')):
+        raise ValueError('voice output directories must not be symlinks')
     ownership_path = out_dir.parent / f'.{out_dir.name}-voice-owned.json'
-    legacy_path = out_dir / 'voice' / '.rose-voice-owned.json'
     tool_dir = Path(__file__).resolve().parent
-    script_record = tool_dir / 'rose-voice-owned.json'
-    canonical_rose = tool_dir.parent.parent / 'characters' / 'rose-chibi'
-    legacy_records = [legacy_path]
-    if out_dir.resolve() == canonical_rose.resolve():
-        legacy_records.append(script_record)
+    repo = tool_dir.parent.parent
+    canonical_rose = repo / 'characters' / 'rose-chibi'
+    legacy_records = [out_dir / 'voice' / '.rose-voice-owned.json']
+    output = str(out_dir)
+    if out_dir == canonical_rose:
+        # The checked-in Rose inventory is portable, but only for this checkout's pack.
+        output = canonical_rose.relative_to(repo).as_posix()
+        legacy_records.append(tool_dir / 'rose-voice-owned.json')
+
+    def write_ownership(refs):
+        record = {'output': output, 'clips': sorted(refs)}
+        atomic_write(ownership_path, (json.dumps(record, indent=2) + '\n').encode())
+
     owned = set()
     if samples is None:
         for record in (ownership_path, *legacy_records):
-            if record.exists():
+            if not record.is_symlink() and record.exists():
                 recorded = json.loads(record.read_text(encoding='utf-8'))
+                if record == ownership_path:
+                    # Old alias-keyed lists have no verifiable target. Keep their clips.
+                    if not isinstance(recorded, dict) or recorded.get('output') != output:
+                        continue
+                    recorded = recorded.get('clips')
                 if not isinstance(recorded, list) or any(not isinstance(ref, str) or not re.fullmatch(r'voice/(anh|chi)/[0-9a-f]{64}\.mp3', ref) for ref in recorded):
                     raise ValueError('invalid voice ownership record')
                 owned.update(recorded)
@@ -147,7 +165,7 @@ def render(dialogue_path, out_dir, profile, encode, *, samples=None):
         if samples is None:
             # Existing unowned files are not ours until replacement succeeds.
             owned.update(ref for ref in pending if not os.path.lexists(out_dir / ref))
-            atomic_write(ownership_path, (json.dumps(sorted(owned), indent=2) + '\n').encode())
+            write_ownership(owned)
             for record in legacy_records:
                 record.unlink(missing_ok=True)
         for ref, temp in pending.items():
@@ -156,14 +174,14 @@ def render(dialogue_path, out_dir, profile, encode, *, samples=None):
             os.replace(temp, path)
             if samples is None and ref not in owned:
                 owned.add(ref)
-                atomic_write(ownership_path, (json.dumps(sorted(owned), indent=2) + '\n').encode())
+                write_ownership(owned)
     if samples is not None:
         atomic_write(out_dir / 'index.json', (json.dumps(index, ensure_ascii=False, indent=2) + '\n').encode())
     else:
         atomic_write(dialogue_path, (json.dumps(data, ensure_ascii=False, indent=2) + '\n').encode())
         for ref in owned - seen:
             (out_dir / ref).unlink(missing_ok=True)
-        atomic_write(ownership_path, (json.dumps(sorted(owned & seen), indent=2) + '\n').encode())
+        write_ownership(owned & seen)
 
 def make_encoder(profile):
     if not re.fullmatch(r'[0-9a-f]{40}', profile.revision): raise ValueError('revision must be a complete model commit')
@@ -235,8 +253,9 @@ def main():
     profile = VoiceProfile(args.model, args.revision, args.instruct, args.seed, runtime, clone)
     dialogue, out = Path(args.dialogue), Path(args.out)
     if args.check:
-        if args.samples is not None or out.resolve() != dialogue.parent.resolve(): parser.error('--check requires bulk output')
-        check(dialogue, out, profile)
+        out = out.resolve()
+        if args.samples is not None or out != dialogue.parent.resolve(): parser.error('--check requires bulk output')
+        check(out / dialogue.name, out, profile)
     else:
         encoder = None
         def lazy(text, p, seed, path):
