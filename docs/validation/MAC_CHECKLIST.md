@@ -17,7 +17,7 @@ open U2AC.app
 
 Binary bên trong là `U2AC.app/Contents/MacOS/u2ac-companion`; `bin/` gồm `u2ac-hook`, `u2ac-replay`, `u2ac-listen`. Không chạy listener cùng lúc với ứng dụng vì cùng bind socket mặc định `$(getconf DARWIN_USER_TEMP_DIR)u2ac/ingress.sock`.
 
-3. Pack thử có sẵn trong app. Để dùng Rose Chibi, dùng checkout nguồn và thư mục ảnh riêng theo hướng dẫn `tools/install-rose-chibi.sh` trong README; không đưa ảnh lên Git.
+3. Rose Chibi đi kèm app. Dùng hồ sơ sạch để kiểm tra Rose xuất hiện và khay không hiển thị nhân vật thử; ghi kết quả: ______
 
 ## Kiểm tra
 

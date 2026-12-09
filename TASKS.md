@@ -26,6 +26,14 @@
 | P4.4 Hiệu năng, bảo mật và tài liệu | A6 | P4.1–P4.3 | Đo CPU/RAM cả cây process, p95 event-to-frame và switch cache theo Plan §10; test IPC trái phép, dữ liệu thừa, pack/config xấu; không raw prompt, không mạng hay inference bắt buộc. Ghi chỉ tiêu chưa đạt. | `done` | CPU idle/animation đạt trên Linux sau bản sửa; RAM: RSS cộng dồn không đạt (~324–335 MiB), đổi chỉ tiêu sang PSS sau khi đo: Rose rảnh 138 MB đạt, Rose chờ duyệt sát ngưỡng (2/3 lượt vượt), Mac footprint 77 MB (một lần chụp trên gói thử, không phải PSS 3 lượt); độ trễ chưa kết luận, hoãn (docs/validation/PERFORMANCE.md). Rà bảo mật: không phát hiện lỗi nghiêm trọng/cao; cách ly IPC giữa user đã kiểm trên Linux và macOS (có đối chứng) |
 | G4 Nghiệm thu MVP | A0 | P4.4 | Có hướng dẫn tái lập, ma trận và báo cáo phân phối; lỗi bảo mật nghiêm trọng/cao đã khắc phục hoặc tính năng bị tắt; trình người dùng nghiệm thu. | `approved` | Chủ dự án duyệt ngày 06/12/2026, với các giới hạn ở docs/validation/G4_REPORT.md mục 4 |
 
+## Rose trong bản phát hành, chủ đề và quán tính
+
+| Việc | Chủ nhiệm | Phụ thuộc | Tiêu chí chấp nhận | Trạng thái | Bằng chứng |
+|---|---|---|---|---|---|
+| Rose đi kèm và icon | A3 | G4 | Đóng gói Rose, ưu tiên bản đi kèm khi trùng ID; icon Rose cho ứng dụng và khay. | `done` | Bản `.deb` dựng cục bộ ngày 09/12 và kiểm bố cục đạt; CI Linux và macOS đạt cho gói Rose và kéo/quán tính. Chi tiết và liên kết lượt kiểm: docs/validation/ROSE_THEME_INERTIA.md. Cài sạch, nâng cấp và icon trên máy thật chưa kiểm. |
+| Chủ đề hệ điều hành | A3 | G4 | Giao diện theo sáng/tối; Linux theo `org.freedesktop.appearance` → `color-scheme` của XDG desktop portal. Dark style Ubuntu 22.04 và tối GNOME/Adwaita đổi cài đặt này; chọn theme GTK tối thủ công mà không đổi `color-scheme` hoặc desktop không có cài đặt portal này không được theo. | `done` | Test chủ đề; chuyển chủ đề trên máy thật chưa kiểm. Xem docs/validation/ROSE_THEME_INERTIA.md |
+| Quán tính khi thả | A1 | G4 | Thả nhanh thì trượt trong vùng làm việc; giảm chuyển động không trượt. | `done` | Test tính quán tính; thao tác và CPU trên máy thật chưa kiểm. Xem docs/validation/ROSE_THEME_INERTIA.md |
+
 ## Sổ rủi ro
 
 | Rủi ro | Bằng chứng/trạng thái hiện tại | Xử lý đề xuất | Chủ nhiệm |

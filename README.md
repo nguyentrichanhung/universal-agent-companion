@@ -37,18 +37,18 @@ Nếu đã cài Rose từ bản cũ, U2AC dùng bản đi kèm và giữ nguyên
 
 **Trạng thái kiểm chứng Nhóm 1:** Bản thử X11 đã vẽ được Rose và bám mép vùng làm việc khi đang giữ chuột. Trên GNOME X11 có thanh bên dành riêng, Rose bám mép vùng làm việc chứ không chạm mép màn hình vật lý. Xem [kết quả kiểm chứng và các bước chưa nghiệm thu](docs/validation/ROSE_BODY_EFFECTS.md).
 
-Pack có thể khai báo thêm `poses` và `interactions` trong manifest (tùy chọn). Manifest Rose dùng đủ **92/92 tư thế**. Bấm đầu, bụng hoặc đuôi để Rose phản ứng và tung hạt; bấm nhanh 3 lần để tung chùm hạt và xoay nhẹ. Kéo thì Rose nghiêng, thả thì Rose nảy. Chuột phải mở menu **Cho ăn**, **Chọc**, **Khen**.
+Pack có thể khai báo thêm `poses` và `interactions` trong manifest (tùy chọn). Manifest Rose dùng đủ **92/92 tư thế**. Bấm đầu, bụng hoặc đuôi để Rose phản ứng và tung hạt; bấm nhanh 3 lần để tung chùm hạt và xoay nhẹ. Kéo thì Rose nghiêng; thao tác thả được nhận biết khi nhả nút chuột. Thả chậm thì Rose nảy, ném nhanh thì Rose trượt theo quán tính rồi nảy và xét nấp cạnh. Kiểm tra thao tác trên máy thật còn chờ; xem [kết quả kiểm chứng](docs/validation/ROSE_THEME_INERTIA.md). Chuột phải mở menu **Cho ăn**, **Chọc**, **Khen**.
 
 - **Kích cỡ** trong khay: Mini (0,5×), Nhỏ (0,75×), Vừa (1×, mặc định), Lớn (1,5×). Đổi ngay, không cần mở lại app.
-- **Nấp cạnh:** thả Rose trong vòng 24 px logic tính từ mép ngoài vùng làm việc bên trái, phải hoặc dưới để Rose bám mép và ló ra khi agent rảnh. Kéo ra để bỏ bám. Khi agent bận, Rose hiện tư thế bình thường với quầng sáng tĩnh và nhãn **Đang làm** (ẩn nhãn ở cỡ Mini). Chờ duyệt, lỗi và mất kết nối luôn giữ ảnh chính và huy hiệu.
-- **Giảm chuyển động:** tắt hạt, xoay, nghiêng, nảy và đổi ảnh ngay.
+- **Nấp cạnh:** Rose dừng trong vòng 24 px logic tính từ mép ngoài vùng làm việc bên trái, phải hoặc dưới để Rose bám mép và ló ra khi agent rảnh. Kéo ra để bỏ bám. Khi agent bận, Rose hiện tư thế bình thường với quầng sáng tĩnh và nhãn **Đang làm** (ẩn nhãn ở cỡ Mini). Chờ duyệt, lỗi và mất kết nối luôn giữ ảnh chính và huy hiệu.
+- **Giảm chuyển động:** tắt hạt, xoay, nghiêng, nảy, trượt theo quán tính và đổi ảnh ngay.
 - **Chế độ bàn phím** trong khay mặc định tắt: bật lên rồi bấm **Cmd+Alt+R** trên macOS hoặc **Ctrl+Alt+R** trên hệ điều hành khác (hoặc chọn **Chọn Rose**) để hiện và đưa focus đến Rose. **Enter/Space** để vỗ, **mũi tên** để dời 8 px, **Shift+mũi tên** để dời 40 px, **Shift+F10** để mở menu, **Esc** để rời Rose. Bấm chuột vào Rose không lấy focus.
 
 Khi agent rảnh trên 60 giây, Rose tự làm việc vặt; ban đêm (23:00–05:59) và ngày lễ có tư thế riêng. Xem [thiết kế tương tác](docs/superpowers/specs/2026-12-06-rose-interactions-design.md).
 
 ## Giới hạn hiện tại
 
-- “Thả” được phát hiện sau 600 ms không di chuyển cửa sổ.
+- Giao diện theo chủ đề sáng/tối của hệ điều hành; trên Linux theo cài đặt `org.freedesktop.appearance` → `color-scheme` của XDG desktop portal. Dark style trên Ubuntu 22.04 và chế độ tối GNOME/Adwaita đặt giá trị này; chọn theme GTK tối thủ công mà không đổi `color-scheme`, hoặc dùng desktop không có cài đặt portal này, sẽ không được theo. Chuyển chủ đề khi app đang chạy chưa kiểm trên máy thật; xem [kết quả kiểm chứng](docs/validation/ROSE_THEME_INERTIA.md).
 - Trên macOS, kiểm tra hình học đạt khi tổng hợp lượt đầu sau khi sửa và các lượt thử lại từng cạnh. Cmd+Alt+R chỉ được xác nhận bằng phím tổng hợp khi Rose đang ở foreground; chưa thử từ ứng dụng khác hay bằng bàn phím thật. Esc chỉ bỏ focus trong nội dung Rose, không chuyển về cửa sổ trước đó. Xem [chi tiết và bằng chứng](docs/validation/ROSE_BODY_EFFECTS.md#kiểm-tra-lại-sau-khi-sửa-trên-macos).
 - Gói macOS chỉ ký ad-hoc, không ký Developer ID và chưa công chứng; Linux chỉ có `.deb`, chỉ hỗ trợ X11/XWayland.
 - Trên Linux (WebKitGTK), nền trong suốt giữ lại điểm ảnh cũ nên đổi tư thế để lại bóng ([báo lỗi upstream](docs/upstream/webkitgtk-transparent-ghost.md)). Vì vậy trên Linux Rose đứng trên một tấm nền đặc bo góc. Ngoài tấm nền thì không có gì để vẽ nên không thấy bóng. macOS vẫn dùng nền trong suốt.
