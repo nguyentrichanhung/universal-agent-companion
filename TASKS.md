@@ -31,7 +31,7 @@
 | Việc | Chủ nhiệm | Phụ thuộc | Tiêu chí chấp nhận | Trạng thái | Bằng chứng |
 |---|---|---|---|---|---|
 | Rose đi kèm và icon | A3 | G4 | Đóng gói Rose, ưu tiên bản đi kèm khi trùng ID; icon Rose cho ứng dụng và khay. | `done` | Bản `.deb` dựng cục bộ ngày 09/12 và kiểm bố cục đạt; CI Linux và macOS đạt cho gói Rose và kéo/quán tính. Chi tiết và liên kết lượt kiểm: docs/validation/ROSE_THEME_INERTIA.md. Cài sạch, nâng cấp và icon trên máy thật chưa kiểm. |
-| Chủ đề hệ điều hành | A3 | G4 | Giao diện theo sáng/tối; Linux theo tên theme GTK. | `done` | Test chủ đề; chuyển chủ đề trên máy thật chưa kiểm. Xem docs/validation/ROSE_THEME_INERTIA.md |
+| Chủ đề hệ điều hành | A3 | G4 | Giao diện theo sáng/tối; Linux theo `org.freedesktop.appearance` → `color-scheme` của XDG desktop portal. Dark style Ubuntu 22.04 và tối GNOME/Adwaita đổi cài đặt này; chọn theme GTK tối thủ công mà không đổi `color-scheme` hoặc desktop không có cài đặt portal này không được theo. | `done` | Test chủ đề; chuyển chủ đề trên máy thật chưa kiểm. Xem docs/validation/ROSE_THEME_INERTIA.md |
 | Quán tính khi thả | A1 | G4 | Thả nhanh thì trượt trong vùng làm việc; giảm chuyển động không trượt. | `done` | Test tính quán tính; thao tác và CPU trên máy thật chưa kiểm. Xem docs/validation/ROSE_THEME_INERTIA.md |
 
 ## Sổ rủi ro

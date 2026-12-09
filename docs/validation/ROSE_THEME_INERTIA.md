@@ -11,7 +11,7 @@
 - Linux (Settings → Appearance → Dark/Light khi U2AC chạy): bong bóng, dòng tin, Sổ tay, trò chơi nhỏ, xem trước, nhãn «Đang làm», nền và đuôi bong bóng ở cả ba hướng — chưa kiểm (chờ kiểm trên máy thật).
 - macOS (System Settings → Appearance): các cửa sổ trên và chuyển sáng/tối — chưa kiểm (chờ kiểm trên máy thật).
 - Bằng chứng tự động: test chủ đề trong `apps/desktop/src/theme.test.ts`.
-- Nguồn Linux là tên theme GTK (Yaru/Yaru-dark); Adwaita chỉ đổi `color-scheme` không được hỗ trợ.
+- Trên Linux, Tauri/tao đọc `org.freedesktop.appearance` → `color-scheme` từ XDG desktop portal. Dark style trên Ubuntu 22.04 đặt `prefer-dark`; chế độ tối GNOME/Adwaita cũng đổi cài đặt này. Chọn theme GTK tối thủ công mà không đổi `color-scheme`, hoặc desktop không có cài đặt portal này, không được theo.
 - Khác §5.3 của thiết kế theo quyết định controller: mỗi cửa sổ đọc `theme()` và nghe `onThemeChanged` qua Tauri thay cho Rust phát lại; cửa sổ mở sau tự đọc chủ đề native. Không thêm mã Rust.
 
 ## Quán tính khi thả
