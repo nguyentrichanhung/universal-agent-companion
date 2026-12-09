@@ -816,19 +816,19 @@ fn dock_on_drop(
     shell: tauri::State<'_, Shell>,
 ) -> Result<Option<(i32, i32)>, &'static str> {
     require_window(&window, "main")?;
+    let monitors = window
+        .available_monitors()
+        .map_err(|_| "Không tìm được màn hình")?;
     let current_monitor = || window.current_monitor().ok().flatten();
     #[cfg(target_os = "linux")]
     let release = x11_drag::take_release_rect();
     #[cfg(target_os = "linux")]
     let monitor = release
-        .and_then(|rect| x11_drag::monitor_at_rect(&window, rect))
+        .and_then(|rect| x11_drag::monitor_at_rect(&window, rect, &monitors))
         .or_else(current_monitor);
     #[cfg(not(target_os = "linux"))]
     let monitor = current_monitor();
     let monitor = monitor.ok_or("Không tìm được màn hình")?;
-    let monitors = window
-        .available_monitors()
-        .map_err(|_| "Không tìm được màn hình")?;
     let available: Vec<_> = {
         let pack = shell.pack.lock().unwrap();
         [DockSide::Left, DockSide::Right, DockSide::Bottom]
@@ -963,7 +963,8 @@ fn finish_drag(window: &WebviewWindow, id: u32, velocity: (f64, f64)) {
         #[cfg(target_os = "linux")]
         let (work, start, size) = {
             let release = x11_drag::release_rect()?;
-            let monitor = x11_drag::monitor_at_rect(window, release)?;
+            let monitors = window.available_monitors().ok()?;
+            let monitor = x11_drag::monitor_at_rect(window, release, &monitors)?;
             let area = work_rect(&monitor);
             let scale = monitor.scale_factor();
             let origin = PhysicalPosition::new(area.x, area.y).to_logical::<i32>(scale);

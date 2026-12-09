@@ -109,8 +109,46 @@ pub fn take_release_rect() -> Option<Rect> {
     RELEASE_RECT.take()
 }
 
-pub fn monitor_at_rect(window: &WebviewWindow, rect: Rect) -> Option<Monitor> {
-    // Tao's Linux monitor lookup takes GTK logical coordinates.
+fn largest_overlap(rect: Rect, frames: impl IntoIterator<Item = Rect>) -> Option<usize> {
+    let overlap = |start: i32, len: u32, other_start: i32, other_len: u32| {
+        let (start, other_start) = (i64::from(start), i64::from(other_start));
+        let end = (start + i64::from(len)).min(other_start + i64::from(other_len));
+        (end - start.max(other_start)).max(0) as u64
+    };
+    let mut best = None;
+    let mut best_area = 0;
+    for (index, frame) in frames.into_iter().enumerate() {
+        let area =
+            overlap(rect.x, rect.w, frame.x, frame.w) * overlap(rect.y, rect.h, frame.y, frame.h);
+        if area > best_area {
+            best = Some(index);
+            best_area = area;
+        }
+    }
+    best
+}
+
+pub fn monitor_at_rect(
+    window: &WebviewWindow,
+    rect: Rect,
+    monitors: &[Monitor],
+) -> Option<Monitor> {
+    // Match GTK's largest window/monitor overlap in logical coordinates.
+    let frames = monitors.iter().map(|monitor| {
+        let scale = monitor.scale_factor();
+        let position = monitor.position().to_logical::<i32>(scale);
+        let size = monitor.size().to_logical::<u32>(scale);
+        Rect {
+            x: position.x,
+            y: position.y,
+            w: size.width,
+            h: size.height,
+        }
+    });
+    if let Some(index) = largest_overlap(rect, frames) {
+        return Some(monitors[index].clone());
+    }
+    // With no overlap, use GTK's closest monitor to the window center.
     window
         .monitor_from_point(
             f64::from(rect.x) + f64::from(rect.w / 2),
@@ -149,6 +187,55 @@ pub fn play_fling(window: &WebviewWindow, id: u32, path: Vec<(i32, i32)>) {
 mod tests {
     use super::*;
     use u2ac_desktop::body::{dock_target, DockSide};
+
+    #[test]
+    fn staggered_monitors_use_largest_overlap_for_dock_and_fling() {
+        use u2ac_desktop::body::dock_target_on_monitors;
+
+        let left = Rect {
+            x: 0,
+            y: 0,
+            w: 1920,
+            h: 1080,
+        };
+        let right = Rect {
+            x: 1920,
+            y: 900,
+            ..left
+        };
+        let release = Rect {
+            x: 1770,
+            y: 755,
+            w: 320,
+            h: 320,
+        };
+        let monitors = [right, left]; // The center (1930, 915) is on the right.
+        let selected = largest_overlap(release, monitors).unwrap();
+        assert_eq!(selected, 1); // 48,000 px² left, 29,750 px² right.
+        let work = monitors[selected];
+        assert_eq!(
+            dock_target_on_monitors(
+                release,
+                work,
+                &[right],
+                &[DockSide::Bottom],
+                24,
+                work,
+                &[right]
+            ),
+            Some((DockSide::Bottom, 1600, 760))
+        );
+        // Even the nearest legal position on the winning monitor is 170 px away.
+        // The release must not turn into a first-frame snap larger than the fling cap.
+        assert!(crate::drag::fling_path(
+            (release.x, release.y),
+            (5000.0, 0.0),
+            (release.w, release.h),
+            work,
+            false
+        )
+        .is_empty());
+    }
 
     #[test]
     fn button_up_between_ticks_applies_final_delta_before_a_slow_drop() {

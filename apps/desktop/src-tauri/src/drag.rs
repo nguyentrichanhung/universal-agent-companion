@@ -97,8 +97,10 @@ pub fn fling_path(
     if reduced_motion || velocity.0.hypot(velocity.1) < 375.0 {
         return Vec::new();
     }
-    let dx = (velocity.0 * 0.0384).clamp(-70.0, 70.0);
-    let dy = (velocity.1 * 0.0384).clamp(-70.0, 70.0);
+    const MAX_DISTANCE: u64 = 70;
+    let limit = MAX_DISTANCE as f64;
+    let dx = (velocity.0 * 0.0384).clamp(-limit, limit);
+    let dy = (velocity.1 * 0.0384).clamp(-limit, limit);
     let left = i64::from(work.x);
     let top = i64::from(work.y);
     let right = (left + i64::from(work.w) - i64::from(size.0))
@@ -107,6 +109,13 @@ pub fn fling_path(
     let bottom = (top + i64::from(work.h) - i64::from(size.1))
         .max(top)
         .min(i64::from(i32::MAX));
+    let (x, y) = (i64::from(start.0), i64::from(start.1));
+    // A release far outside the work area cannot enter it within the fling cap.
+    if x.abs_diff(x.clamp(left, right)) > MAX_DISTANCE
+        || y.abs_diff(y.clamp(top, bottom)) > MAX_DISTANCE
+    {
+        return Vec::new();
+    }
     (1..=27)
         .map(|frame| {
             let t = (f64::from(frame) * 16.0 / 420.0).min(1.0);
