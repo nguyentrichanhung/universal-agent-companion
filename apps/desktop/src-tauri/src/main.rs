@@ -1,4 +1,5 @@
 mod bubble;
+mod drag;
 #[path = "extended/desktop.rs"]
 mod extended_desktop;
 #[path = "growth/commands.rs"]

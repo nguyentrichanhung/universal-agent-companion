@@ -5,24 +5,7 @@ use gtk::{gdk, glib, prelude::*};
 use std::{cell::RefCell, time::Duration};
 use tauri::{PhysicalPosition, WebviewWindow};
 
-type Point = (i32, i32);
-
-struct Anchor {
-    pointer: Point,
-    window: Point,
-}
-
-impl Anchor {
-    fn follow(&mut self, pointer: Point) -> Option<Point> {
-        if self.pointer == pointer {
-            return None;
-        }
-        self.window.0 += pointer.0 - self.pointer.0;
-        self.window.1 += pointer.1 - self.pointer.1;
-        self.pointer = pointer;
-        Some(self.window)
-    }
-}
+use crate::drag::Anchor;
 
 struct Drag {
     anchor: Anchor,
@@ -86,22 +69,4 @@ pub fn rebase(window: &WebviewWindow, target: PhysicalPosition<i32>) {
             drag.anchor.window = (logical.x, logical.y);
         }
     });
-}
-
-#[cfg(test)]
-mod tests {
-    use super::Anchor;
-
-    #[test]
-    fn resumed_motion_starts_at_snap_not_at_previous_window_position() {
-        let mut anchor = Anchor {
-            pointer: (245, 500),
-            window: (86, 410),
-        };
-        assert_eq!(anchor.follow((245, 500)), None);
-        anchor.window = (70, 410);
-        assert_eq!(anchor.follow((245, 500)), None);
-        assert_eq!(anchor.follow((250, 503)), Some((75, 413)));
-        assert_eq!(anchor.follow((251, 504)), Some((76, 414)));
-    }
 }
