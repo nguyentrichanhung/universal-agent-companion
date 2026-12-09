@@ -1,3 +1,4 @@
+import { followTheme } from './theme';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { ExtendedCues, weatherEffect, LruCache, MAX_PARTICLES, particleBurst, inSpeechQuietHours, PoseDirector, SnapshotGate, SpeechDirector, speechBlocked, tiltFor, zoneAt } from '@u2ac/character-engine';
@@ -12,6 +13,8 @@ import { canPlayVoice, createVoicePlayer } from './voice';
 import { renderWeather } from './weather-effects';
 import '@u2ac/character-engine/animations.css';
 import './style.css';
+
+void followTheme();
 
 const layers = [...document.querySelectorAll('img')];
 const badge = document.querySelector<HTMLElement>('#badge')!;

@@ -1,3 +1,4 @@
+import { followTheme } from './theme';
 import type { Notice, NoticeList } from '@u2ac/character-engine';
 import { watchNotices } from './ipc';
 
@@ -32,6 +33,8 @@ export function renderNotices(root: HTMLElement, list: NoticeList): void {
   }
   root.replaceChildren(...rows);
 }
+
+if (globalThis.document) void followTheme();
 
 const root = globalThis.document?.getElementById('notices');
 if (root) {

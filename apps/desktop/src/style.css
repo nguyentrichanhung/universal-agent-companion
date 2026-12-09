@@ -1,3 +1,36 @@
+:root {
+  --overlay-label-bg: #29252d;
+  --overlay-label-text: white;
+  --overlay-focus: #29252d;
+  --overlay-backdrop: #f7f2ee;
+  --overlay-border: #d9cfc8;
+  --badge-bg: #9ca3af;
+  --badge-text: #171717;
+  --badge-waiting: #facc15;
+  --badge-error: #f87171;
+  --preview-bg: #f6f7f5;
+  --preview-text: #202822;
+  --preview-border: #b8c4bb;
+  --preview-button: #fff;
+  --preview-hover: #e8f0e9;
+  --preview-muted: #47594b;
+  --preview-warning: #85490b;
+}
+:root[data-theme="dark"] {
+  --overlay-label-bg: #4a3f3b;
+  --overlay-label-text: #f3ebe6;
+  --overlay-focus: #f3ebe6;
+  --overlay-backdrop: #2b2523;
+  --overlay-border: #4a3f3b;
+  --preview-bg: #2b2523;
+  --preview-text: #f3ebe6;
+  --preview-border: #806f68;
+  --preview-button: #3c3330;
+  --preview-hover: #4a3f3b;
+  --preview-muted: #d9c9c1;
+  --preview-warning: #f4c58d;
+}
+
 [hidden] { display: none !important; }
 
 .overlay, .overlay body {
@@ -27,7 +60,7 @@
   content: '';
   position: absolute;
   inset: 3px;
-  outline: 2px solid #29252d;
+  outline: 2px solid var(--overlay-focus);
   outline-offset: -2px;
   border-radius: inherit;
   pointer-events: none;
@@ -36,8 +69,8 @@
 /* Must stay fully opaque: any alpha lets WebKitGTK ghosts show through (Linux only). */
 .overlay.opaque-backdrop body {
   box-sizing: border-box;
-  background: #f7f2ee;
-  border: 1px solid #d9cfc8;
+  background: var(--overlay-backdrop);
+  border: 1px solid var(--overlay-border);
   border-radius: 28px;
 }
 #glow {
@@ -76,8 +109,8 @@
   height: var(--particle-size);
 }
 #mode, #overlay-status {
-  background: #29252d;
-  color: white;
+  background: var(--overlay-label-bg);
+  color: var(--overlay-label-text);
   border-radius: .5rem;
   padding: .4rem .6rem;
 }
@@ -92,22 +125,22 @@
   width: 1.75rem;
   height: 1.75rem;
   border-radius: 50%;
-  background: #9ca3af;
-  color: #171717;
+  background: var(--badge-bg);
+  color: var(--badge-text);
   font-weight: bold;
 }
-#badge[data-kind='waiting'] { background: #facc15; }
-#badge[data-kind='error'] { background: #f87171; }
+#badge[data-kind='waiting'] { background: var(--badge-waiting); }
+#badge[data-kind='error'] { background: var(--badge-error); }
 
-.preview { margin: 0; padding: 1rem; background: #f6f7f5; color: #202822; font: 14px system-ui, sans-serif; }
+.preview { margin: 0; padding: 1rem; background: var(--preview-bg); color: var(--preview-text); font: 14px system-ui, sans-serif; }
 .preview h1 { margin: 0; font-size: 1.45rem; }
-.preview button { font: inherit; color: inherit; border: 1px solid #b8c4bb; border-radius: .5rem; background: #fff; padding: .5rem; cursor: pointer; }
-.preview button:hover { background: #e8f0e9; }
+.preview button { font: inherit; color: inherit; border: 1px solid var(--preview-border); border-radius: .5rem; background: var(--preview-button); padding: .5rem; cursor: pointer; }
+.preview button:hover { background: var(--preview-hover); }
 .controls { display: flex; flex-wrap: wrap; gap: .75rem; align-items: center; margin-bottom: 1rem; }
 #poses { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .5rem; }
 #poses img { display: block; width: 4rem; height: 4rem; object-fit: contain; margin: 0 auto .3rem; }
-#poses small { display: block; margin-top: .2rem; color: #47594b; }
-#warnings { color: #85490b; padding-inline-start: 1.25rem; }
+#poses small { display: block; margin-top: .2rem; color: var(--preview-muted); }
+#warnings { color: var(--preview-warning); padding-inline-start: 1.25rem; }
 
 .overlay[data-dock='left'] img { translate: calc(-100% * var(--inset)) 0; }
 .overlay[data-dock='right'] img { translate: calc(100% * var(--inset)) 0; }
@@ -171,3 +204,5 @@
   0%, 12%, 100% { opacity: 0; }
   5% { opacity: 0.65; }
 }
+
+.preview select, .preview input { color: var(--preview-text); background: var(--preview-button); }

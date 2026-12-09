@@ -32,7 +32,7 @@ jobs:
       - run: python3 tools/check-rose-dialogue.py --pack-cli target/debug/u2ac-pack characters/rose-chibi/manifest.json characters/rose-chibi/dialogue.vi.json
       - run: target/debug/u2ac-pack view characters/rose-chibi > /dev/null
       - run: npm test
-      - run: npx --no-install vitest run apps/desktop/src/notice.test.ts
+      - run: npx --no-install vitest run apps/desktop/src/notice.test.ts apps/desktop/src/theme.test.ts
       - run: npm run typecheck
       - run: python3 -m unittest discover -s tools/perf -p test_perf.py
       - name: Build .deb
@@ -75,7 +75,7 @@ jobs:
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
       - run: npm test
-      - run: npx --no-install vitest run apps/desktop/src/notice.test.ts
+      - run: npx --no-install vitest run apps/desktop/src/notice.test.ts apps/desktop/src/theme.test.ts
       - run: npm run typecheck
       - name: Build .app and .dmg
         run: |
