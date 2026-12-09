@@ -332,10 +332,7 @@ fn set_avatar_visibility(
     if visible {
         window.show()?;
     } else {
-        #[cfg(target_os = "linux")]
-        x11_drag::cancel();
-        #[cfg(target_os = "macos")]
-        FLING_GENERATION.begin();
+        cancel_native_drag(window);
         let _ = keyboard::release(window);
         let _ = shell.bubble.hard_hide();
         // Revoke forecast permission before the native window can disappear.
@@ -664,6 +661,7 @@ fn apply_scale(app: &AppHandle, scale: f64) {
             *shell.resize_position.lock().unwrap() =
                 (old_size != size).then_some((size, PhysicalPosition::new(target.0, target.1)));
         }
+        cancel_native_drag(&window);
         let outcome = resize_safely(
             || window.set_position(avatar_position(safe.0, safe.1)),
             || resize_avatar(&window, logical),
@@ -820,8 +818,16 @@ fn monitor_dock_target(
 fn dock_on_drop(
     window: WebviewWindow,
     shell: tauri::State<'_, Shell>,
+    id: u32,
 ) -> Result<Option<(i32, i32)>, &'static str> {
     require_window(&window, "main")?;
+    if !drag_policy(&window).0 {
+        cancel_native_drag(&window);
+        return Err("drop-cancelled");
+    }
+    if !FLING_GENERATION.take_drop(id) {
+        return Err("drop-cancelled");
+    }
     let monitors = window
         .available_monitors()
         .map_err(|_| "Không tìm được màn hình")?;
@@ -909,53 +915,103 @@ fn dock_on_drop(
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 const DRAG_FRAME: Duration = Duration::from_millis(16);
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 static FLING_GENERATION: std::sync::LazyLock<drag::FlingGen> =
     std::sync::LazyLock::new(drag::FlingGen::default);
+
+fn drag_policy(window: &WebviewWindow) -> (bool, bool) {
+    let shell = window.state::<Shell>();
+    let (click_through, reduced) = {
+        let settings = shell.settings.lock().unwrap();
+        (
+            settings.prefs.click_through,
+            shell.bubble.reduced(&settings.prefs),
+        )
+    };
+    let visible =
+        shell.avatar_visible.load(Ordering::Relaxed) && window.is_visible().unwrap_or(false);
+    (visible && !click_through, reduced)
+}
+
+fn invalidate_native_drag() -> Option<u32> {
+    let id = FLING_GENERATION.cancel();
+    #[cfg(target_os = "linux")]
+    x11_drag::cancel();
+    id
+}
+
+fn cancel_native_drag(window: &WebviewWindow) {
+    if let Some(id) = invalidate_native_drag() {
+        let _ = window.emit_to("main", "u2ac://drag-cancelled", id);
+    }
+}
+
+#[tauri::command]
+fn drag_button(window: WebviewWindow, id: u32, pressed: bool) -> Result<(), &'static str> {
+    require_window(&window, "main")?;
+    if pressed {
+        if !drag_policy(&window).0 {
+            return Err(drag::DRAG_FAILED);
+        }
+        FLING_GENERATION.press(id);
+        #[cfg(target_os = "linux")]
+        x11_drag::stop_sampling();
+    } else {
+        FLING_GENERATION.release(id);
+    }
+    Ok(())
+}
 
 #[tauri::command]
 fn start_drag(window: WebviewWindow, id: u32) -> Result<(), &'static str> {
     require_window(&window, "main")?;
-    let shell = window.state::<Shell>();
-    // On Mac this synchronous WebKit command and click-through changes run on
-    // the event loop. Reject queued starts before claiming a token or undocking.
-    #[cfg(target_os = "macos")]
-    if shell.settings.lock().unwrap().prefs.click_through {
-        return Err("Không kéo được cửa sổ");
+    if !drag_policy(&window).0 {
+        return Err(drag::DRAG_FAILED);
     }
-    window
-        .state::<Mutex<GrowthService>>()
-        .lock()
-        .unwrap()
-        .invalidate_dock();
-    let updated = {
-        let mut settings = shell.settings.lock().unwrap();
-        if on_drag_start(&mut settings.prefs) {
-            settings.changed();
-            Some(settings.prefs.clone())
-        } else {
-            None
-        }
-    };
-    if let Some(updated) = updated {
-        sync_notices(window.app_handle());
-        let _ = window.app_handle().emit(PREFS_EVENT, updated);
-    }
-    #[cfg(target_os = "linux")]
-    let result = x11_drag::start(&window, id);
-    #[cfg(target_os = "macos")]
-    let result = mac_drag::start(&window, id);
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    let result = {
-        let _ = id;
-        Err("Không kéo được cửa sổ")
-    };
+    let result = FLING_GENERATION.start(
+        id,
+        |generation| {
+            #[cfg(target_os = "linux")]
+            let result = x11_drag::start(&window, id, generation);
+            #[cfg(target_os = "macos")]
+            let result = mac_drag::start(&window, id, generation);
+            #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+            let result = {
+                let _ = generation;
+                Err(drag::DRAG_FAILED)
+            };
+            result
+        },
+        || {
+            window
+                .state::<Mutex<GrowthService>>()
+                .lock()
+                .unwrap()
+                .invalidate_dock();
+            let shell = window.state::<Shell>();
+            let updated = {
+                let mut settings = shell.settings.lock().unwrap();
+                if on_drag_start(&mut settings.prefs) {
+                    settings.changed();
+                    Some(settings.prefs.clone())
+                } else {
+                    None
+                }
+            };
+            if let Some(updated) = updated {
+                sync_notices(window.app_handle());
+                let _ = window.app_handle().emit(PREFS_EVENT, updated);
+            }
+        },
+    );
     eprintln!("DRAG result={}", if result.is_ok() { "ok" } else { "err" });
     result
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-fn emit_drag_released(window: &WebviewWindow, id: u32, flung: bool) {
+fn complete_drag(window: &WebviewWindow, generation: u32, id: u32, flung: bool) {
+    if !FLING_GENERATION.complete(generation, id) {
+        return;
+    }
     #[derive(Clone, Serialize)]
     struct Release {
         id: u32,
@@ -965,13 +1021,46 @@ fn emit_drag_released(window: &WebviewWindow, id: u32, flung: bool) {
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-fn finish_drag(window: &WebviewWindow, id: u32, velocity: (f64, f64)) {
-    let shell = window.state::<Shell>();
-    let reduced = shell.bubble.reduced(&shell.settings.lock().unwrap().prefs);
-    let path = (|| {
-        if !window.is_visible().unwrap_or(false) {
-            return None;
+fn apply_fling_frame(
+    window: &WebviewWindow,
+    generation: u32,
+    id: u32,
+    last: bool,
+    move_window: impl FnOnce(),
+) -> bool {
+    use drag::FlingFrame;
+    let (interactive, reduced) = drag_policy(window);
+    match FLING_GENERATION.frame(generation, interactive, reduced) {
+        FlingFrame::Stale => false,
+        FlingFrame::Cancel => {
+            cancel_native_drag(window);
+            false
         }
+        FlingFrame::Complete => {
+            complete_drag(window, generation, id, false);
+            false
+        }
+        FlingFrame::Move => {
+            move_window();
+            if last {
+                complete_drag(window, generation, id, true);
+            }
+            !last
+        }
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn finish_drag(window: &WebviewWindow, generation: u32, id: u32, velocity: (f64, f64)) {
+    if !FLING_GENERATION.is_current(generation) {
+        return;
+    }
+    let (interactive, reduced) = drag_policy(window);
+    if !interactive {
+        cancel_native_drag(window);
+        return;
+    }
+    let path = (|| {
         #[cfg(target_os = "linux")]
         let (work, start, size) = {
             let release = x11_drag::release_rect()?;
@@ -1002,14 +1091,14 @@ fn finish_drag(window: &WebviewWindow, id: u32, velocity: (f64, f64)) {
         Some(drag::fling_path(start, velocity, size, work, reduced))
     })()
     .unwrap_or_default();
-    #[cfg(target_os = "linux")]
     if path.is_empty() {
-        emit_drag_released(window, id, false);
+        complete_drag(window, generation, id, false);
     } else {
-        x11_drag::play_fling(window, id, path);
+        #[cfg(target_os = "linux")]
+        x11_drag::play_fling(window, generation, id, path);
+        #[cfg(target_os = "macos")]
+        mac_drag::play_fling(window, generation, id, path);
     }
-    #[cfg(target_os = "macos")]
-    mac_drag::play_fling(window, id, path);
 }
 
 const POSE_MENU_PREFIX: &str = "pose-menu:";
@@ -1083,13 +1172,8 @@ fn set_click_through(app: &AppHandle, value: Option<bool>) {
         let shell = app.state::<Shell>();
         let next = value.unwrap_or_else(|| !shell.settings.lock().unwrap().prefs.click_through);
         if window.set_ignore_cursor_events(next).is_ok() {
-            #[cfg(target_os = "linux")]
             if next {
-                x11_drag::cancel();
-            }
-            #[cfg(target_os = "macos")]
-            if next {
-                FLING_GENERATION.begin();
+                cancel_native_drag(&window);
             }
             let updated = {
                 let mut settings = shell.settings.lock().unwrap();
@@ -1994,6 +2078,7 @@ fn main() -> tauri::Result<()> {
             preview_pose,
             play_demo,
             set_reduced_motion,
+            drag_button,
             start_drag,
             dock_on_drop,
             keyboard::nudge_window,

@@ -9,6 +9,7 @@
     "allow-get-weather",
     "allow-get-pack-view",
     "allow-get-prefs",
+    "allow-drag-button",
     "allow-start-drag",
     "allow-report-click",
     "allow-show-pose-menu",

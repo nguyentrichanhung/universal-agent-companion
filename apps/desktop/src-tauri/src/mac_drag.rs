@@ -1,19 +1,13 @@
 //! Poll CoreGraphics global pointer coordinates in points, not backing pixels.
 
-use std::{cell::Cell, ffi::c_void, ptr, thread, time::Instant};
+use std::{ffi::c_void, ptr, thread, time::Instant};
 use tauri::WebviewWindow;
 
 use crate::{
-    avatar_position,
-    drag::{Anchor, VelocityTracker},
-    emit_drag_released, finish_drag, macos_geometry, DRAG_FRAME, FLING_GENERATION,
+    apply_fling_frame, avatar_position, cancel_native_drag, complete_drag,
+    drag::{Anchor, VelocityTracker, DRAG_FAILED},
+    drag_policy, finish_drag, macos_geometry, DRAG_FRAME, FLING_GENERATION,
 };
-
-thread_local! {
-    // finish_drag plays the fling on this same worker. Reuse the drag's token
-    // so a late release cannot take ownership back from a newer drag.
-    static GENERATION: Cell<u32> = const { Cell::new(0) };
-}
 
 #[repr(C)]
 struct CGPoint {
@@ -69,19 +63,21 @@ fn on_current(
 
 fn move_window(window: &WebviewWindow, generation: u32, (x, y): (i32, i32)) -> tauri::Result<()> {
     on_current(window, generation, move |window| {
-        let _ = window.set_position(avatar_position(x, y));
+        if drag_policy(window).0 {
+            let _ = window.set_position(avatar_position(x, y));
+        } else {
+            cancel_native_drag(window);
+        }
     })
 }
 
-pub fn start(window: &WebviewWindow, id: u32) -> Result<(), &'static str> {
-    const FAILED: &str = "Không kéo được cửa sổ";
-    let generation = FLING_GENERATION.begin();
+pub fn start(window: &WebviewWindow, id: u32, generation: u32) -> Result<(), &'static str> {
     if !primary_button_held() {
-        return Err(FAILED);
+        return Err(DRAG_FAILED);
     }
-    let position = window.outer_position().map_err(|_| FAILED)?;
-    let scale = window.scale_factor().map_err(|_| FAILED)?;
-    let pointer = pointer_position().ok_or(FAILED)?;
+    let position = window.outer_position().map_err(|_| DRAG_FAILED)?;
+    let scale = window.scale_factor().map_err(|_| DRAG_FAILED)?;
+    let pointer = pointer_position().ok_or(DRAG_FAILED)?;
     let mut anchor = Anchor {
         pointer,
         window: macos_geometry::point_origin(position, scale),
@@ -90,55 +86,62 @@ pub fn start(window: &WebviewWindow, id: u32) -> Result<(), &'static str> {
     let window = window.clone();
     thread::Builder::new()
         .spawn(move || {
-            GENERATION.set(generation);
             let mut tracker = VelocityTracker::default();
             tracker.push(0, pointer);
             loop {
                 thread::sleep(DRAG_FRAME);
-                if !FLING_GENERATION.is_current(generation) || !window.is_visible().unwrap_or(false)
-                {
+                if !FLING_GENERATION.is_current(generation) {
                     return;
                 }
-                let pointer = pointer_position();
-                let held = primary_button_held();
-                let Some(pointer) = pointer else {
-                    if held {
-                        continue;
-                    }
-                    // Button-up is confirmed, but there's no final velocity sample.
-                    finish_drag(&window, id, (0.0, 0.0));
-                    return;
-                };
+                let held = FLING_GENERATION.is_held(id) && primary_button_held();
                 let now = started.elapsed().as_millis() as u64;
-                tracker.push(now, pointer);
-                if let Some(position) = anchor.follow(pointer) {
-                    if move_window(&window, generation, position).is_err() {
-                        return;
+                let mut velocity = (0.0, 0.0);
+                if let Some(pointer) = pointer_position() {
+                    tracker.push(now, pointer);
+                    if let Some(position) = anchor.follow(pointer) {
+                        if move_window(&window, generation, position).is_err() {
+                            return;
+                        }
+                    }
+                    if !held {
+                        velocity = tracker.release_velocity(now);
                     }
                 }
                 if !held {
-                    finish_drag(&window, id, tracker.release_velocity(now));
+                    // The final move and the release hit the same ordered main-thread queue.
+                    let _ = on_current(&window, generation, move |window| {
+                        finish_drag(window, generation, id, velocity);
+                    });
                     return;
                 }
             }
         })
-        .map_err(|_| FAILED)?;
+        .map_err(|_| DRAG_FAILED)?;
     Ok(())
 }
 
-pub fn play_fling(window: &WebviewWindow, id: u32, path: Vec<(i32, i32)>) {
-    let generation = GENERATION.get();
-    let flung = !path.is_empty();
-    for position in path {
-        thread::sleep(DRAG_FRAME);
-        if !FLING_GENERATION.is_current(generation) || !window.is_visible().unwrap_or(false) {
-            return;
-        }
-        if move_window(window, generation, position).is_err() {
-            return;
-        }
+pub fn play_fling(window: &WebviewWindow, generation: u32, id: u32, path: Vec<(i32, i32)>) {
+    let target = window.clone();
+    if thread::Builder::new()
+        .spawn(move || {
+            let mut frames = path.into_iter();
+            while let Some((x, y)) = frames.next() {
+                thread::sleep(DRAG_FRAME);
+                let last = frames.len() == 0;
+                if !FLING_GENERATION.is_current(generation)
+                    || on_current(&target, generation, move |window| {
+                        apply_fling_frame(window, generation, id, last, || {
+                            let _ = window.set_position(avatar_position(x, y));
+                        });
+                    })
+                    .is_err()
+                {
+                    return;
+                }
+            }
+        })
+        .is_err()
+    {
+        complete_drag(window, generation, id, false);
     }
-    let _ = on_current(window, generation, move |window| {
-        emit_drag_released(window, id, flung);
-    });
 }

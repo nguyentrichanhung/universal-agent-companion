@@ -50,6 +50,7 @@ fn app_commands_are_granted_only_to_their_actual_windows() {
                 "get_weather",
                 "get_pack_view",
                 "get_prefs",
+                "drag_button",
                 "start_drag",
                 "report_click",
                 "show_pose_menu",

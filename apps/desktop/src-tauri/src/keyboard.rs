@@ -16,8 +16,8 @@ use crate::{mac_screen, macos_geometry, GrowthService};
 use {crate::work_rect, tauri::LogicalPosition, u2ac_desktop::body::still_docked};
 
 use crate::{
-    avatar_position, require_window, size_fits_work_area, sync_avatar_visibility, window_rect,
-    Shell, PREFS_EVENT,
+    avatar_position, cancel_native_drag, require_window, size_fits_work_area,
+    sync_avatar_visibility, window_rect, Shell, PREFS_EVENT,
 };
 
 const SHORTCUT: &str = "CommandOrControl+Alt+R";
@@ -356,6 +356,7 @@ pub fn nudge_window(
         let delta = LogicalPosition::new(dx, dy).to_physical::<i32>(scale);
         (delta.x, delta.y)
     };
+    cancel_native_drag(&window);
     let (x, y) = nudged_position(win, work, dx, dy);
     if (x, y) == (win.x, win.y) {
         return Ok(());

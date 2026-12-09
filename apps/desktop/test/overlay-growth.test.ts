@@ -142,8 +142,8 @@ it('does not count synthesized clicks, keys, or drags', async () => {
   const s = await overlay();
   s.handlers.click({ clientX: 160, clientY: 160, isTrusted: false });
   s.handlers.keydown({ key: 'Enter', preventDefault() {}, isTrusted: false });
-  s.handlers.pointerdown({ button: 0, clientX: 10, clientY: 10, isTrusted: false });
-  s.handlers.pointermove({ buttons: 1, clientX: 20, clientY: 20, isTrusted: false });
+  s.handlers.pointerdown({ button: 0, screenX: 10, screenY: 10, isTrusted: false });
+  s.handlers.pointermove({ buttons: 1, screenX: 20, screenY: 20, isTrusted: false });
   s.handlers.pointerup({ button: 0, isTrusted: false });
   await tick();
   expect(s.kinds()).toEqual([]);
@@ -160,8 +160,8 @@ it.each([{ dock: [0, 0] }, { dock: null }] as const)('reports native drag once, 
   const s = await overlay({ dock });
   s.emit('tauri://move', { x: 9, y: 0 });
   s.prefs({ reduced_motion: true });
-  s.handlers.pointerdown({ button: 0, clientX: 10, clientY: 10 });
-  s.handlers.pointermove({ buttons: 1, clientX: 20, clientY: 20 });
+  s.handlers.pointerdown({ button: 0, screenX: 10, screenY: 10 });
+  s.handlers.pointermove({ buttons: 1, screenX: 20, screenY: 20 });
   await tick();
   s.emit('u2ac://drag-released', { id: 1, flung: false });
   await tick();
@@ -422,8 +422,8 @@ it('lands both same-batch celebration poses in order while muted', async () => {
 it('retains an unseen celebration through a native drag', async () => {
   const s = await overlay({ mode: 'silent', dock: null });
   const visible = () => s.images.find(img => !img.hidden)?.src;
-  s.handlers.pointerdown({ button: 0, clientX: 10, clientY: 10 });
-  s.handlers.pointermove({ buttons: 1, clientX: 20, clientY: 20 });
+  s.handlers.pointerdown({ button: 0, screenX: 10, screenY: 10 });
+  s.handlers.pointermove({ buttons: 1, screenX: 20, screenY: 20 });
   await tick(200); // Drain drag.start before the cue arrives.
   s.growth({ cues: ['game_win'] });
   await tick(200);
