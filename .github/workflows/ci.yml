@@ -29,7 +29,8 @@ jobs:
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
       - run: cargo build --locked -p u2ac-character-pack --bin u2ac-pack && U2AC_PACK_CLI="$PWD/target/debug/u2ac-pack" python3 -m unittest discover -s tools -p test_check_rose_dialogue.py
-      - run: python3 tools/check-rose-dialogue.py --pack-cli target/debug/u2ac-pack schemas/examples/rose-chibi.manifest.v1.json characters/rose-chibi/dialogue.vi.json
+      - run: python3 tools/check-rose-dialogue.py --pack-cli target/debug/u2ac-pack characters/rose-chibi/manifest.json characters/rose-chibi/dialogue.vi.json
+      - run: target/debug/u2ac-pack view characters/rose-chibi > /dev/null
       - run: npm test
       - run: npx --no-install vitest run apps/desktop/src/notice.test.ts
       - run: npm run typecheck

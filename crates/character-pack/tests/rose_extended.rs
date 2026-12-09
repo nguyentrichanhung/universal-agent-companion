@@ -5,11 +5,11 @@ use u2ac_event_protocol::event::ToolKind;
 #[test]
 fn rose_maps_and_lines_cover_extended_keys() {
     let manifest: PackManifest = serde_json::from_str(include_str!(
-        "../../../schemas/examples/rose-chibi.manifest.v1.json"
+        "../../../characters/rose-chibi/manifest.json"
     ))
     .unwrap();
     let raw: Value = serde_json::from_str(include_str!(
-        "../../../schemas/examples/rose-chibi.manifest.v1.json"
+        "../../../characters/rose-chibi/manifest.json"
     ))
     .unwrap();
     let dialogue: Value = serde_json::from_str(include_str!(

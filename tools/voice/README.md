@@ -56,7 +56,7 @@ The build refuses unsupported settings rather than falling back to another
 recipe. This tool does not install dependencies or download models.
 
 Bulk rendering retains valid content-addressed clips and publishes JSON only
-after all clips succeed. `voice/.rose-voice-owned.json` records clips created
+after all clips succeed. `tools/voice/rose-voice-owned.json` records clips created
 by bulk rendering; only recorded, obsolete clips are removed. Keep this record
 with the voice directory. Clips from older runs without a record are left in
 place, as are other tools' clips, even if their names look like hashes. Sample

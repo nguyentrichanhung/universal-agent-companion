@@ -20,7 +20,7 @@ cleanup() { [ -z "$tmp" ] || rm -rf -- "$tmp"; }
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
 tmp=$(mktemp -d "$data/.rose-chibi.XXXXXX")
-cp "$root/schemas/examples/rose-chibi.manifest.v1.json" "$tmp/manifest.json"
+cp "$root/characters/rose-chibi/manifest.json" "$tmp/manifest.json"
 python3 - "$src" "$tmp" "$root/characters/rose-chibi" "$root/tools" <<'PY'
 import json, shutil, sys
 from pathlib import Path

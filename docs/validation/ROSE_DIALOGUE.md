@@ -15,7 +15,7 @@ Full gate exited 0 (`gate.log`, `gate.exit`): desktop build, `cargo fmt --check`
 
 ```sh
 python3 tools/check-rose-dialogue.py \
-  schemas/examples/rose-chibi.manifest.v1.json \
+  characters/rose-chibi/manifest.json \
   characters/rose-chibi/dialogue.vi.json \
   --pack-cli /tmp/u2ac-live-g2/g2-t12b/bin/u2ac-pack
 ```

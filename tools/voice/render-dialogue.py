@@ -87,7 +87,7 @@ def render(dialogue_path, out_dir, profile, encode, *, samples=None):
     if samples is None and out_dir.resolve() != dialogue_path.parent.resolve():
         raise ValueError('bulk output must be dialogue parent')
     data = json.loads(dialogue_path.read_text(encoding='utf-8'))
-    ownership_path = out_dir / 'voice' / '.rose-voice-owned.json'
+    ownership_path = Path(__file__).with_name('rose-voice-owned.json')
     owned = set()
     if samples is None and ownership_path.exists():
         recorded = json.loads(ownership_path.read_text(encoding='utf-8'))

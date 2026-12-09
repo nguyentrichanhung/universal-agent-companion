@@ -18,6 +18,9 @@ class RendererTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
+        self.renderer_path = patch.object(r, '__file__', str(self.root / 'render-dialogue.py'))
+        self.renderer_path.start()
+        self.addCleanup(self.renderer_path.stop)
         self.dialogue = self.root / 'dialogue.vi.json'
         self.profile = r.VoiceProfile('model', 'rev', 'female', 17, ('o', 't', 'x', 'f'))
         self.calls = []
@@ -31,6 +34,12 @@ class RendererTests(unittest.TestCase):
         path.write_bytes(b'mp3')
     def render(self, **kw):
         r.render(self.dialogue, self.root, self.profile, self.encode, **kw)
+    def test_ownership_record_is_outside_pack(self):
+        self.save(['Chào {goi}'])
+        self.render()
+        self.assertTrue((self.root / 'rose-voice-owned.json').is_file())
+        self.assertFalse((self.root / 'voice' / '.rose-voice-owned.json').exists())
+
     def test_incremental_per_rendered_text(self):
         self.save(['{Goi} ơi', 'Chào {goi}', 'Xin chào {ten}'])
         self.render(); self.assertEqual(self.calls, ['Anh ơi', 'Chị ơi', 'Chào anh', 'Chào chị'])

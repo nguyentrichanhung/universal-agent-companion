@@ -14,7 +14,7 @@ fn setup() -> (PathBuf, PathBuf) {
     fs::create_dir_all(d.join("bin")).unwrap();
     fs::create_dir_all(d.join("home")).unwrap();
     let m: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../schemas/examples/rose-chibi.manifest.v1.json"
+        "../../../characters/rose-chibi/manifest.json"
     ))
     .unwrap();
     let poses = m["poses"].as_object().into_iter().flat_map(|p| p.values());
@@ -297,12 +297,12 @@ fn dialogue_comes_from_repo_and_old_cli_or_missing_dialogue_is_refused() {
         .unwrap();
     }
     let mut manifest: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../schemas/examples/rose-chibi.manifest.v1.json"
+        "../../../characters/rose-chibi/manifest.json"
     ))
     .unwrap();
     manifest["dialogue"] = serde_json::json!({"file":"dialogue.vi.json", "lang":"vi"});
     fs::write(
-        repo.join("schemas/examples/rose-chibi.manifest.v1.json"),
+        repo.join("characters/rose-chibi/manifest.json"),
         serde_json::to_vec(&manifest).unwrap(),
     )
     .unwrap();
