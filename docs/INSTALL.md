@@ -75,10 +75,9 @@ Trên Ubuntu:
 u2ac-pack install '/đường/dẫn/gói' "${XDG_DATA_HOME:-$HOME/.local/share}/io.u2ac.companion/characters"
 ```
 
-Nếu có ảnh Rose riêng, thoát U2AC và chạy từ thư mục mã nguồn của bản tương
-ứng: `sh tools/install-rose-chibi.sh '/đường/dẫn/ảnh/Rose'`. Trên macOS,
-chạy `export PATH="/Applications/U2AC.app/Contents/MacOS:$PATH"` trước để
-script dùng bộ cài gói đi kèm. Ảnh Rose không nằm trong bản phát hành.
+Rose Chibi đi kèm U2AC và không cần nhập riêng. Nếu từng cài Rose bằng
+bản cũ, menu **Nhân vật** chỉ hiện một mục Rose và dùng bản đi kèm.
+Bản cũ vẫn nằm nguyên trong thư mục dữ liệu.
 
 ## Nâng cấp, gỡ và quay về bản trước
 
@@ -148,11 +147,9 @@ mục `"$data/characters/rose-chibi"` ra ngoài `characters` để có bản Nh�
 Khi quay về, nếu gói Nhóm 4 đang cài, chuyển nó ra khỏi kho bằng
 `mv "$data/characters/rose-chibi" "$backup/rose-chibi"`. Dùng
 `u2ac-pack install '/đường/dẫn/bản-sao-Rose-Nhóm-3' "$data/characters"` với
-`u2ac-pack` của **Nhóm 3**. Nếu không có bản sao, chạy
-`sh tools/install-rose-chibi.sh '/đường/dẫn/ảnh/Rose'` từ checkout Nhóm 3
-với `u2ac-pack` tương ứng trong `PATH`. Chạy `u2ac-pack validate
+`u2ac-pack` của **Nhóm 3**. Chạy `u2ac-pack validate
 "$data/characters/rose-chibi"` bằng CLI cũ trước khi mở Nhóm 3. Để quay lại
-Nhóm 4, cài lại gói từ bản sao Nhóm 4 bằng CLI Nhóm 4. Các bước về hook ở
+bản mới nhất, dùng Rose đi kèm; không cần nhập lại bản sao. Các bước về hook ở
 trên vẫn cần thực hiện riêng.
 
 [Phạm vi opt-in và quyền giọng Rose](adr/ADR-008-optional-extended-features.md)

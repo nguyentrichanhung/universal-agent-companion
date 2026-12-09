@@ -56,8 +56,15 @@ The build refuses unsupported settings rather than falling back to another
 recipe. This tool does not install dependencies or download models.
 
 Bulk rendering retains valid content-addressed clips and publishes JSON only
-after all clips succeed. `voice/.rose-voice-owned.json` records clips created
-by bulk rendering; only recorded, obsolete clips are removed. Keep this record
-with the voice directory. Clips from older runs without a record are left in
-place, as are other tools' clips, even if their names look like hashes. Sample
-output never modifies the dialogue file or the ownership record.
+after all clips succeed. `.<output-directory-name>-voice-owned.json` next to
+the output directory records clips created by bulk rendering; for Rose it is
+`characters/.rose-chibi-voice-owned.json`. Only recorded, obsolete clips are
+removed. Keep this record with its output directory. An old
+`voice/.rose-voice-owned.json` record is migrated on bulk render. The old
+`tools/voice/rose-voice-owned.json` record is migrated only for the canonical
+`characters/rose-chibi` output in the same checkout; migration requires removing
+that old record. The output parent must be writable for its sibling record; if
+the record cannot be written, no clips are published. Clips from
+older runs without a record are left in place, as are other tools' clips, even
+if their names look like hashes. Sample output never modifies the dialogue file
+or the ownership record.

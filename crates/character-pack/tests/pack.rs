@@ -2,7 +2,7 @@ use std::path::Path;
 use u2ac_character_pack::manifest::{asset_for, check_assets, load_manifest};
 use u2ac_event_protocol::presentation::PresentationState;
 
-const EXAMPLE: &str = include_str!("../../../schemas/examples/rose-chibi.manifest.v1.json");
+const EXAMPLE: &str = include_str!("../../../characters/rose-chibi/manifest.json");
 const SCHEMA: &str = include_str!("../../../schemas/character-pack.v1.schema.json");
 
 #[test]

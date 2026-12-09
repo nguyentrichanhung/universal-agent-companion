@@ -1,4 +1,6 @@
+import contextlib
 import importlib.util
+import io
 import json
 import sys
 import tempfile
@@ -17,7 +19,11 @@ class RendererTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        self.root = Path(self.tmp.name)
+        self.root = Path(self.tmp.name) / 'pack'
+        self.root.mkdir()
+        self.renderer_path = patch.object(r, '__file__', str(self.root / 'render-dialogue.py'))
+        self.renderer_path.start()
+        self.addCleanup(self.renderer_path.stop)
         self.dialogue = self.root / 'dialogue.vi.json'
         self.profile = r.VoiceProfile('model', 'rev', 'female', 17, ('o', 't', 'x', 'f'))
         self.calls = []
@@ -31,6 +37,201 @@ class RendererTests(unittest.TestCase):
         path.write_bytes(b'mp3')
     def render(self, **kw):
         r.render(self.dialogue, self.root, self.profile, self.encode, **kw)
+    def test_ownership_record_is_outside_pack(self):
+        self.save(['Chào {goi}'])
+        self.render()
+        self.assertTrue((self.root.parent / '.pack-voice-owned.json').is_file())
+        self.assertFalse((self.root / 'voice' / '.rose-voice-owned.json').exists())
+
+    def test_alternating_outputs_keep_ownership_separate(self):
+        self.save(['{goi} old'])
+        self.render()
+        old = json.loads(self.dialogue.read_text())['lines']['greet'][0]['audio']['anh']
+        other = self.root.parent / 'other'
+        other.mkdir()
+        other_dialogue = other / 'dialogue.vi.json'
+        other_dialogue.write_text(json.dumps({'lines': {'greet': [{'text': '{goi} other'}]}}))
+        collision = other / old
+        collision.parent.mkdir(parents=True)
+        collision.write_bytes(b'foreign')
+        r.render(other_dialogue, other, self.profile, self.encode)
+        self.assertEqual(collision.read_bytes(), b'foreign')
+        self.save(['{goi} new'])
+        self.render()
+        self.assertFalse((self.root / old).exists())
+        self.assertEqual(collision.read_bytes(), b'foreign')
+        self.assertTrue((self.root.parent / '.pack-voice-owned.json').is_file())
+        self.assertTrue((self.root.parent / '.other-voice-owned.json').is_file())
+
+    def test_legacy_ownership_migrates_and_cleans_obsolete_clips(self):
+        self.save(['{goi} old'])
+        self.render()
+        record = self.root.parent / '.pack-voice-owned.json'
+        refs = json.loads(record.read_text())
+        legacy = self.root / 'voice' / '.rose-voice-owned.json'
+        record.rename(legacy)
+        self.save(['{goi} new'])
+        self.render()
+        self.assertTrue(record.is_file())
+        self.assertFalse(legacy.exists())
+        for ref in refs:
+            self.assertFalse((self.root / ref).exists())
+
+    def test_script_record_migrates_only_for_canonical_rose_output(self):
+        repo = self.root.parent / 'repo'
+        tool = repo / 'tools' / 'voice'
+        tool.mkdir(parents=True)
+        rose = repo / 'characters' / 'rose-chibi'
+        rose.mkdir(parents=True)
+        legacy = tool / 'rose-voice-owned.json'
+        ref = 'voice/anh/' + 'a' * 64 + '.mp3'
+        legacy.write_text(json.dumps([ref]))
+        foreign = self.root / ref
+        foreign.parent.mkdir(parents=True)
+        foreign.write_bytes(b'foreign')
+        self.save(['other'])
+        with patch.object(r, '__file__', str(tool / 'render-dialogue.py')):
+            self.render()
+            self.assertEqual(foreign.read_bytes(), b'foreign')
+            self.assertTrue(legacy.exists())
+            old = rose / ref
+            old.parent.mkdir(parents=True)
+            old.write_bytes(b'old')
+            dialogue = rose / 'dialogue.vi.json'
+            dialogue.write_text(json.dumps({'lines': {'greet': [{'text': 'new'}]}}))
+            record = rose.parent / '.rose-chibi-voice-owned.json'
+            sibling_ref = 'voice/anh/' + 'b' * 64 + '.mp3'
+            sibling_clip = rose / sibling_ref
+            sibling_clip.write_bytes(b'sibling')
+            record.write_text(json.dumps([sibling_ref]))
+            r.render(dialogue, rose, self.profile, self.encode)
+        self.assertFalse(old.exists())
+        self.assertFalse(sibling_clip.exists())
+        self.assertFalse(legacy.exists())
+        self.assertTrue(record.exists())
+
+    def test_ownership_write_failure_does_not_publish_clips(self):
+        self.save(['{goi}'])
+        original_dialogue = self.dialogue.read_bytes()
+        record = self.root.parent / '.pack-voice-owned.json'
+        real_write = r.atomic_write
+        def deny_record(path, content):
+            if path == record:
+                raise PermissionError('read-only output parent')
+            return real_write(path, content)
+        with patch.object(r, 'atomic_write', side_effect=deny_record):
+            with self.assertRaisesRegex(PermissionError, 'read-only output parent'):
+                self.render()
+        self.assertEqual(self.dialogue.read_bytes(), original_dialogue)
+        self.assertFalse(record.exists())
+        self.assertEqual(list(self.root.rglob('*.mp3')), [])
+
+    def test_invalid_unowned_clip_survives_failed_install_and_later_cleanup(self):
+        self.save(['{goi} old'])
+        ref = r.expected('{goi} old', 'anh', self.profile)[2]
+        foreign = self.root / ref
+        foreign.parent.mkdir(parents=True)
+        foreign.write_bytes(b'foreign invalid')
+        real_replace = r.os.replace
+        def probe(path):
+            if path == foreign:
+                raise ValueError('invalid clip')
+            return path.stat().st_size
+        def fail_install(src, dst):
+            if Path(dst) == foreign:
+                raise OSError('installation failed')
+            return real_replace(src, dst)
+        with patch.object(r, 'probe', side_effect=probe), patch.object(r.os, 'replace', side_effect=fail_install):
+            with self.assertRaisesRegex(OSError, 'installation failed'):
+                self.render()
+        self.assertEqual(foreign.read_bytes(), b'foreign invalid')
+        self.save(['{goi} new'])
+        self.render()
+        self.assertEqual(foreign.read_bytes(), b'foreign invalid')
+
+    def test_invalid_unowned_clip_survives_failed_legacy_removal(self):
+        self.save(['{goi} old'])
+        ref = r.expected('{goi} old', 'anh', self.profile)[2]
+        foreign = self.root / ref
+        foreign.parent.mkdir(parents=True)
+        foreign.write_bytes(b'foreign invalid')
+        legacy = self.root / 'voice' / '.rose-voice-owned.json'
+        legacy.write_text('[]')
+        unlink = Path.unlink
+        def deny_legacy(path, *args, **kwargs):
+            if path == legacy:
+                raise PermissionError('legacy removal failed')
+            return unlink(path, *args, **kwargs)
+        def probe(path):
+            if path == foreign:
+                raise ValueError('invalid clip')
+            return path.stat().st_size
+        with patch.object(r, 'probe', side_effect=probe), patch.object(Path, 'unlink', deny_legacy):
+            with self.assertRaisesRegex(PermissionError, 'legacy removal failed'):
+                self.render()
+        self.save(['{goi} new'])
+        self.render()
+        self.assertEqual(foreign.read_bytes(), b'foreign invalid')
+
+    def test_failed_ownership_update_keeps_replacement_unowned(self):
+        self.save(['{goi} old'])
+        ref = r.expected('{goi} old', 'anh', self.profile)[2]
+        foreign = self.root / ref
+        foreign.parent.mkdir(parents=True)
+        foreign.write_bytes(b'foreign invalid')
+        record = self.root.parent / '.pack-voice-owned.json'
+        original_write = r.atomic_write
+        writes = 0
+        def fail_second_record(path, content):
+            nonlocal writes
+            if path == record:
+                writes += 1
+                if writes == 2:
+                    raise OSError('ownership update failed')
+            return original_write(path, content)
+        def probe(path):
+            if path == foreign:
+                raise ValueError('invalid clip')
+            return path.stat().st_size
+        with patch.object(r, 'probe', side_effect=probe), patch.object(r, 'atomic_write', side_effect=fail_second_record):
+            with self.assertRaisesRegex(OSError, 'ownership update failed'):
+                self.render()
+        self.assertEqual(foreign.read_bytes(), b'mp3')
+        self.save(['{goi} new'])
+        self.render()
+        self.assertEqual(foreign.read_bytes(), b'mp3')
+
+    def test_successfully_replaced_invalid_clip_is_owned(self):
+        self.save(['{goi} old'])
+        ref = r.expected('{goi} old', 'anh', self.profile)[2]
+        foreign = self.root / ref
+        foreign.parent.mkdir(parents=True)
+        foreign.write_bytes(b'foreign invalid')
+        def probe(path):
+            if path == foreign and path.read_bytes() == b'foreign invalid':
+                raise ValueError('invalid clip')
+            return path.stat().st_size
+        with patch.object(r, 'probe', side_effect=probe):
+            self.render()
+        self.assertEqual(foreign.read_bytes(), b'mp3')
+        self.save(['{goi} new'])
+        self.render()
+        self.assertFalse(foreign.exists())
+
+    def test_read_only_tool_directory_does_not_receive_writes(self):
+        tool_dir = self.root.parent / 'tool'
+        tool_dir.mkdir(mode=0o555)
+        self.addCleanup(tool_dir.chmod, 0o755)
+        self.save(['{goi}'])
+        original = r.atomic_write
+        def writable_output_only(path, content):
+            if Path(path).parent == tool_dir:
+                raise PermissionError('read-only tool directory')
+            return original(path, content)
+        with patch.object(r, '__file__', str(tool_dir / 'render-dialogue.py')), patch.object(r, 'atomic_write', side_effect=writable_output_only):
+            self.render()
+        self.assertTrue((self.root.parent / '.pack-voice-owned.json').is_file())
+
     def test_incremental_per_rendered_text(self):
         self.save(['{Goi} ơi', 'Chào {goi}', 'Xin chào {ten}'])
         self.render(); self.assertEqual(self.calls, ['Anh ơi', 'Chị ơi', 'Chào anh', 'Chào chị'])
@@ -54,12 +255,16 @@ class RendererTests(unittest.TestCase):
             r.main()
 
     def test_cli_requires_exactly_one_complete_voice_source(self):
-        for flags in ([], ['--ref-audio', 'a'], ['--ref-text-file', 't'],
-                      ['--instruct', 'voice', '--ref-text-file', 't'],
-                      ['--instruct', 'voice', '--ref-audio', 'a', '--ref-text-file', 't']):
-            with self.subTest(flags=flags), self.assertRaises(SystemExit) as error:
-                self.run_cli(*flags)
-            self.assertEqual(error.exception.code, 2)
+        for flags, message in (([], 'one of the arguments --instruct --ref-audio is required'),
+                               (['--ref-audio', 'a'], '--ref-audio and --ref-text-file must be used together'),
+                               (['--ref-text-file', 't'], 'one of the arguments --instruct --ref-audio is required'),
+                               (['--instruct', 'voice', '--ref-text-file', 't'], '--ref-audio and --ref-text-file must be used together'),
+                               (['--instruct', 'voice', '--ref-audio', 'a', '--ref-text-file', 't'], 'not allowed with argument --instruct')):
+            with self.subTest(flags=flags), contextlib.redirect_stderr(io.StringIO()) as stderr:
+                with self.assertRaises(SystemExit) as error:
+                    self.run_cli(*flags)
+                self.assertEqual(error.exception.code, 2)
+                self.assertIn(message, stderr.getvalue())
         self.save(['Chào {goi}'])
         self.run_cli('--instruct', 'voice')
         self.assertEqual(self.calls, ['Chào anh', 'Chào chị'])

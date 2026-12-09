@@ -19,7 +19,7 @@ finally:
 
 class CheckerTests(unittest.TestCase):
     def setUp(self):
-        self.manifest = json.loads((ROOT / 'schemas/examples/rose-chibi.manifest.v1.json').read_text())
+        self.manifest = json.loads((ROOT / 'characters/rose-chibi/manifest.json').read_text())
         self.counts = checker.required_counts(self.manifest)
 
     def corpus(self):
@@ -65,7 +65,7 @@ class CheckerTests(unittest.TestCase):
         cli = os.environ['U2AC_PACK_CLI']
         result = subprocess.run([
             sys.executable, str(ROOT / 'tools/check-rose-dialogue.py'), '--pack-cli', cli,
-            str(ROOT / 'schemas/examples/rose-chibi.manifest.v1.json'),
+            str(ROOT / 'characters/rose-chibi/manifest.json'),
             str(ROOT / 'characters/rose-chibi/dialogue.vi.json'),
         ], capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -84,7 +84,7 @@ class CheckerTests(unittest.TestCase):
             linked.symlink_to(root / 'voice/chi/test.mp3')
             cli = os.environ['U2AC_PACK_CLI']
             command = [sys.executable, str(ROOT / 'tools/check-rose-dialogue.py'), '--pack-cli', cli,
-                       str(ROOT / 'schemas/examples/rose-chibi.manifest.v1.json'), str(dialogue)]
+                       str(ROOT / 'characters/rose-chibi/manifest.json'), str(dialogue)]
             self.assertNotEqual(subprocess.run(command, capture_output=True).returncode, 0)
             linked.unlink()
             linked.write_bytes(b'ID3fixture')
@@ -99,7 +99,7 @@ class CheckerTests(unittest.TestCase):
             dialogue = Path(temp) / 'dialogue.json'
             d = self.corpus()
             dialogue.write_text(json.dumps(d, ensure_ascii=False))
-            command = [sys.executable, str(ROOT / 'tools/check-rose-dialogue.py'), '--pack-cli', str(cli), str(ROOT / 'schemas/examples/rose-chibi.manifest.v1.json'), str(dialogue)]
+            command = [sys.executable, str(ROOT / 'tools/check-rose-dialogue.py'), '--pack-cli', str(cli), str(ROOT / 'characters/rose-chibi/manifest.json'), str(dialogue)]
             result = subprocess.run(command, capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
             d['lines']['greet.noon'][0]['pose'] = 'not-a-pose'
