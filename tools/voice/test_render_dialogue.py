@@ -77,6 +77,55 @@ class RendererTests(unittest.TestCase):
         for ref in refs:
             self.assertFalse((self.root / ref).exists())
 
+    def test_script_record_migrates_only_for_canonical_rose_output(self):
+        repo = self.root.parent / 'repo'
+        tool = repo / 'tools' / 'voice'
+        tool.mkdir(parents=True)
+        rose = repo / 'characters' / 'rose-chibi'
+        rose.mkdir(parents=True)
+        legacy = tool / 'rose-voice-owned.json'
+        ref = 'voice/anh/' + 'a' * 64 + '.mp3'
+        legacy.write_text(json.dumps([ref]))
+        foreign = self.root / ref
+        foreign.parent.mkdir(parents=True)
+        foreign.write_bytes(b'foreign')
+        self.save(['other'])
+        with patch.object(r, '__file__', str(tool / 'render-dialogue.py')):
+            self.render()
+            self.assertEqual(foreign.read_bytes(), b'foreign')
+            self.assertTrue(legacy.exists())
+            old = rose / ref
+            old.parent.mkdir(parents=True)
+            old.write_bytes(b'old')
+            dialogue = rose / 'dialogue.vi.json'
+            dialogue.write_text(json.dumps({'lines': {'greet': [{'text': 'new'}]}}))
+            record = rose.parent / '.rose-chibi-voice-owned.json'
+            sibling_ref = 'voice/anh/' + 'b' * 64 + '.mp3'
+            sibling_clip = rose / sibling_ref
+            sibling_clip.write_bytes(b'sibling')
+            record.write_text(json.dumps([sibling_ref]))
+            r.render(dialogue, rose, self.profile, self.encode)
+        self.assertFalse(old.exists())
+        self.assertFalse(sibling_clip.exists())
+        self.assertFalse(legacy.exists())
+        self.assertTrue(record.exists())
+
+    def test_ownership_write_failure_does_not_publish_clips(self):
+        self.save(['{goi}'])
+        original_dialogue = self.dialogue.read_bytes()
+        record = self.root.parent / '.pack-voice-owned.json'
+        real_write = r.atomic_write
+        def deny_record(path, content):
+            if path == record:
+                raise PermissionError('read-only output parent')
+            return real_write(path, content)
+        with patch.object(r, 'atomic_write', side_effect=deny_record):
+            with self.assertRaisesRegex(PermissionError, 'read-only output parent'):
+                self.render()
+        self.assertEqual(self.dialogue.read_bytes(), original_dialogue)
+        self.assertFalse(record.exists())
+        self.assertEqual(list(self.root.rglob('*.mp3')), [])
+
     def test_read_only_tool_directory_does_not_receive_writes(self):
         tool_dir = self.root.parent / 'tool'
         tool_dir.mkdir(mode=0o555)

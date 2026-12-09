@@ -89,15 +89,20 @@ def render(dialogue_path, out_dir, profile, encode, *, samples=None):
     data = json.loads(dialogue_path.read_text(encoding='utf-8'))
     ownership_path = out_dir.parent / f'.{out_dir.name}-voice-owned.json'
     legacy_path = out_dir / 'voice' / '.rose-voice-owned.json'
+    tool_dir = Path(__file__).resolve().parent
+    script_record = tool_dir / 'rose-voice-owned.json'
+    canonical_rose = tool_dir.parent.parent / 'characters' / 'rose-chibi'
+    legacy_records = [legacy_path]
+    if out_dir.resolve() == canonical_rose.resolve():
+        legacy_records.append(script_record)
     owned = set()
     if samples is None:
-        for record in (ownership_path, legacy_path):
+        for record in (ownership_path, *legacy_records):
             if record.exists():
                 recorded = json.loads(record.read_text(encoding='utf-8'))
                 if not isinstance(recorded, list) or any(not isinstance(ref, str) or not re.fullmatch(r'voice/(anh|chi)/[0-9a-f]{64}\.mp3', ref) for ref in recorded):
                     raise ValueError('invalid voice ownership record')
                 owned.update(recorded)
-    created = set()
     entries = [(key, entry) for key, entry in lines(data) if '{ten}' not in entry['text']]
     if samples is not None:
         if samples <= 0: raise ValueError('samples must be positive')
@@ -139,17 +144,18 @@ def render(dialogue_path, out_dir, profile, encode, *, samples=None):
                     seen.add(ref)
                 if samples is not None: index.append({'key': key, 'text': text, 'address': address, 'path': ref})
             entry['audio'] = refs
+        if samples is None:
+            owned.update(pending)
+            atomic_write(ownership_path, (json.dumps(sorted(owned), indent=2) + '\n').encode())
+            for record in legacy_records:
+                record.unlink(missing_ok=True)
         for ref, temp in pending.items():
             path = out_dir / ref
             path.parent.mkdir(parents=True, exist_ok=True)
             os.replace(temp, path)
-            if samples is None: created.add(ref)
     if samples is not None:
         atomic_write(out_dir / 'index.json', (json.dumps(index, ensure_ascii=False, indent=2) + '\n').encode())
     else:
-        owned.update(created)
-        atomic_write(ownership_path, (json.dumps(sorted(owned), indent=2) + '\n').encode())
-        legacy_path.unlink(missing_ok=True)
         atomic_write(dialogue_path, (json.dumps(data, ensure_ascii=False, indent=2) + '\n').encode())
         for ref in owned - seen:
             (out_dir / ref).unlink(missing_ok=True)
