@@ -608,7 +608,7 @@ mod packaging_tests {
             "../../../apps/desktop/src-tauri/tauri.conf.json"
         ))
         .unwrap();
-        assert_eq!(VERSION, "0.3.0");
-        assert_eq!(tauri["version"], "0.3.0");
+        assert_eq!(VERSION, "0.4.0");
+        assert_eq!(tauri["version"], "0.4.0");
     }
 }

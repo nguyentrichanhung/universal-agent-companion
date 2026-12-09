@@ -1,6 +1,6 @@
 # Cài U2AC
 
-U2AC 0.3.0 có gói `.dmg` cho macOS Apple Silicon và gói `.deb` cho Ubuntu
+U2AC 0.4.0 có gói `.dmg` cho macOS Apple Silicon và gói `.deb` cho Ubuntu
 22.04 x86_64. Tải gói phù hợp và `SHA256SUMS` từ cùng một bản phát hành U2AC.
 
 ## Kiểm tra tệp tải về
@@ -46,7 +46,7 @@ Cài gói trong thư mục tải về, sau đó mở U2AC từ menu ứng dụng
 `sudo` khi cài hoặc gỡ gói hệ thống, không dùng khi cài plugin:
 
 ```sh
-sudo apt install ./u2ac_0.3.0_amd64.deb
+sudo apt install ./u2ac_0.4.0_amd64.deb
 u2ac-setup install
 u2ac-setup status
 ```
