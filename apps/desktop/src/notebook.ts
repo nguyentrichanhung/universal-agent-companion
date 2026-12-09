@@ -1,3 +1,4 @@
+import { followTheme } from './theme';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import type { CitySearch, Feature, Prefs } from './ipc';
@@ -5,6 +6,8 @@ import { listenGrowth, type GrowthSummary } from './growth-ipc';
 import type { Game, GameResult, Grade } from './games/rules';
 import { mountGamePanel } from './games/panel';
 import './notebook.css';
+
+void followTheme();
 
 export interface NotebookView {
   growth: GrowthSummary; display_name: string; title: string | null; portrait_url: string | null; companion_ms: number;

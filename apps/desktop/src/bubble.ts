@@ -1,3 +1,4 @@
+import { followTheme } from './theme';
 type BubblePayload = {
   text: string;
   tail: 'left' | 'right' | 'down';
@@ -41,6 +42,8 @@ export function bindBubble(node: HTMLElement): void {
   });
   document.title = 'u2ac-bubble-ready';
 }
+
+if (globalThis.document) void followTheme();
 
 const root = globalThis.document?.getElementById('bubble');
 if (root) bindBubble(root);

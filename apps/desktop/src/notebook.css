@@ -1,10 +1,42 @@
-:root { font-family: system-ui, sans-serif; color: #302323; background: #f9f3ee; }
-body { margin: 0; } main { padding: 1rem; } [role=tablist] { display: flex; flex-wrap: wrap; gap: .4rem; border-bottom: 1px solid #8c6a63; padding-bottom: .6rem; } button, input, textarea { font: inherit; } button { background: #fff; color: #302323; border: 1px solid #74534c; border-radius: .3rem; padding: .45rem; cursor: pointer; } button[aria-selected=true] { background: #693c36; color: white; } :focus-visible { outline: 3px solid #075b91; outline-offset: 2px; } button:disabled { cursor: not-allowed; background: #e4ddd9; color: #514a47; } .portrait { max-width: 120px; max-height: 120px; object-fit: contain; float: right; } meter { width: 12rem; } .week { display: flex; flex-wrap: wrap; gap: .5rem; } .week span { border: 1px solid #a3877c; padding: .4rem; } .grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .5rem; } .grid button { text-align: left; display: grid; gap: .3rem; } .grid .locked { background: #e9e3df; border-style: dashed; } svg { width: 24px; fill: #985a4b; } textarea { display: block; width: min(100%, 40rem); min-height: 5rem; } form, section > label { display: block; margin: .8rem 0; }
+:root {
+  --book-text: #302323;
+  --book-bg: #f9f3ee;
+  --book-divider: #8c6a63;
+  --book-button: #fff;
+  --book-border: #74534c;
+  --book-selected: #693c36;
+  --book-selected-text: white;
+  --book-focus: #075b91;
+  --book-disabled-bg: #e4ddd9;
+  --book-disabled-text: #514a47;
+  --book-week-border: #a3877c;
+  --book-locked-bg: #e9e3df;
+  --book-icon: #985a4b;
+}
+:root[data-theme="dark"] {
+  --book-text: #f3ebe6;
+  --book-bg: #2b2523;
+  --book-divider: #806f68;
+  --book-button: #3c3330;
+  --book-border: #806f68;
+  --book-selected: #693c36;
+  --book-selected-text: #ffffff;
+  --book-focus: #8bc9ed;
+  --book-disabled-bg: #4a3f3b;
+  --book-disabled-text: #ddd0c9;
+  --book-week-border: #806f68;
+  --book-locked-bg: #4a3f3b;
+  --book-icon: #e1a28e;
+}
+
+:root { font-family: system-ui, sans-serif; color: var(--book-text); background: var(--book-bg); }
+body { margin: 0; } main { padding: 1rem; } [role=tablist] { display: flex; flex-wrap: wrap; gap: .4rem; border-bottom: 1px solid var(--book-divider); padding-bottom: .6rem; } button, input, textarea { font: inherit; } button { background: var(--book-button); color: var(--book-text); border: 1px solid var(--book-border); border-radius: .3rem; padding: .45rem; cursor: pointer; } button[aria-selected=true] { background: var(--book-selected); color: var(--book-selected-text); } :focus-visible { outline: 3px solid var(--book-focus); outline-offset: 2px; } button:disabled { cursor: not-allowed; background: var(--book-disabled-bg); color: var(--book-disabled-text); } .portrait { max-width: 120px; max-height: 120px; object-fit: contain; float: right; } meter { width: 12rem; } .week { display: flex; flex-wrap: wrap; gap: .5rem; } .week span { border: 1px solid var(--book-week-border); padding: .4rem; } .grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .5rem; } .grid button { text-align: left; display: grid; gap: .3rem; } .grid .locked { background: var(--book-locked-bg); border-style: dashed; } svg { width: 24px; fill: var(--book-icon); } textarea { display: block; width: min(100%, 40rem); min-height: 5rem; } form, section > label { display: block; margin: .8rem 0; }
 
 .grid [role=row] { display: contents; }
 
-meter::-webkit-meter-bar { background: #e4ddd9; }
-meter::-webkit-meter-optimum-value { background: #693c36; }
-meter::-webkit-meter-suboptimum-value { background: #693c36; }
-meter::-webkit-meter-even-less-good-value { background: #693c36; }
-meter::-moz-meter-bar { background: #693c36; }
+meter::-webkit-meter-bar { background: var(--book-disabled-bg); }
+meter::-webkit-meter-optimum-value { background: var(--book-selected); }
+meter::-webkit-meter-suboptimum-value { background: var(--book-selected); }
+meter::-webkit-meter-even-less-good-value { background: var(--book-selected); }
+meter::-moz-meter-bar { background: var(--book-selected); }
+input, textarea { color: var(--book-text); background: var(--book-button); border: 1px solid var(--book-border); }

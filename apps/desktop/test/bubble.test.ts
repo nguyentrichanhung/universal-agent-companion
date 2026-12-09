@@ -38,3 +38,23 @@ it('bubble_only_renders_text_and_latest_payload', async () => {
   vi.advanceTimersByTime(120);
   expect(text.textContent).toBe('');
 });
+
+it('keeps all dark bubble tails distinct from the window and text legible', async () => {
+  const { readFileSync } = await import('node:fs');
+  const css = readFileSync(new URL('../src/bubble.css', import.meta.url), 'utf8');
+  const dark = css.match(/:root\[data-theme="dark"\]\s*\{([^}]*)\}/)?.[1] ?? '';
+  const color = (name: string) => {
+    const hex = dark.match(new RegExp(`--bubble-${name}:\\s*#([0-9a-f]{6})`, 'i'))?.[1];
+    expect(hex).toBeDefined();
+    return [0, 2, 4].map(i => {
+      const c = parseInt(hex!.slice(i, i + 2), 16) / 255;
+      return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+    }).reduce((sum, c, i) => sum + c * [0.2126, 0.7152, 0.0722][i], 0);
+  };
+  const contrast = (a: number, b: number) => (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+  expect(contrast(color('bg'), color('window-bg'))).toBeGreaterThanOrEqual(2);
+  expect(contrast(color('text'), color('bg'))).toBeGreaterThanOrEqual(4.5);
+  for (const [direction, edge] of [['down', 'top'], ['left', 'right'], ['right', 'left']]) {
+    expect(css).toMatch(new RegExp(`#bubble\\[data-tail="${direction}"\\] \\.bubble-panel::after\\s*\\{[^}]*border-${edge}-color:\\s*var\\(--bubble-bg\\)`));
+  }
+});

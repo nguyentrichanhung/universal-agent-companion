@@ -1,9 +1,12 @@
+import { followTheme } from './theme';
 import { invoke } from '@tauri-apps/api/core';
 import type { PresentationState } from '@u2ac/character-engine';
 import type { PackOutput } from './ipc';
 import { watchPack, watchPrefs } from './ipc';
 import { stateLabels } from './label';
 import './style.css';
+
+void followTheme();
 
 const grid = document.querySelector<HTMLElement>('#poses')!;
 const title = document.querySelector<HTMLElement>('#pack')!;
