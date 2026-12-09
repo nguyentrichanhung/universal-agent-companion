@@ -1,9 +1,12 @@
 mod bubble;
+mod drag;
 #[path = "extended/desktop.rs"]
 mod extended_desktop;
 #[path = "growth/commands.rs"]
 mod growth_commands;
 mod keyboard;
+#[cfg(target_os = "macos")]
+mod mac_drag;
 #[cfg(any(test, target_os = "macos"))]
 mod macos_geometry;
 mod notebook;
@@ -331,6 +334,8 @@ fn set_avatar_visibility(
     } else {
         #[cfg(target_os = "linux")]
         x11_drag::cancel();
+        #[cfg(target_os = "macos")]
+        FLING_GENERATION.begin();
         let _ = keyboard::release(window);
         let _ = shell.bubble.hard_hide();
         // Revoke forecast permission before the native window can disappear.
@@ -817,13 +822,19 @@ fn dock_on_drop(
     shell: tauri::State<'_, Shell>,
 ) -> Result<Option<(i32, i32)>, &'static str> {
     require_window(&window, "main")?;
-    let monitor = window
-        .current_monitor()
-        .map_err(|_| "Không tìm được màn hình")?
-        .ok_or("Không tìm được màn hình")?;
     let monitors = window
         .available_monitors()
         .map_err(|_| "Không tìm được màn hình")?;
+    let current_monitor = || window.current_monitor().ok().flatten();
+    #[cfg(target_os = "linux")]
+    let release = x11_drag::take_release_rect();
+    #[cfg(target_os = "linux")]
+    let monitor = release
+        .and_then(|rect| x11_drag::monitor_at_rect(&window, rect, &monitors))
+        .or_else(current_monitor);
+    #[cfg(not(target_os = "linux"))]
+    let monitor = current_monitor();
+    let monitor = monitor.ok_or("Không tìm được màn hình")?;
     let available: Vec<_> = {
         let pack = shell.pack.lock().unwrap();
         [DockSide::Left, DockSide::Right, DockSide::Bottom]
@@ -831,7 +842,21 @@ fn dock_on_drop(
             .filter(|&side| pack.supports_dock(side))
             .collect()
     };
-    let win = window_rect(&window).map_err(|_| "Không tìm được cửa sổ")?;
+    let current_rect = || window_rect(&window).map_err(|_| "Không tìm được cửa sổ");
+    #[cfg(target_os = "linux")]
+    let win = release.map_or_else(current_rect, |rect| {
+        let scale = monitor.scale_factor();
+        let pos = tauri::LogicalPosition::new(rect.x, rect.y).to_physical::<i32>(scale);
+        let size = LogicalSize::new(rect.w, rect.h).to_physical::<u32>(scale);
+        Ok(Rect {
+            x: pos.x,
+            y: pos.y,
+            w: size.width,
+            h: size.height,
+        })
+    })?;
+    #[cfg(not(target_os = "linux"))]
+    let win = current_rect()?;
     #[cfg(target_os = "macos")]
     let (win, threshold) = (
         macos_geometry::point_rect(
@@ -849,8 +874,6 @@ fn dock_on_drop(
         window
             .set_position(avatar_position(x, y))
             .map_err(|_| "Không di chuyển được cửa sổ")?;
-        #[cfg(target_os = "linux")]
-        x11_drag::rebase(&window, PhysicalPosition::new(x, y));
     }
     let side = target.map(|(side, _, _)| side);
     let (updated, new_snap) = {
@@ -872,7 +895,7 @@ fn dock_on_drop(
     sync_notices(window.app_handle());
     let _ = window.app_handle().emit(PREFS_EVENT, updated);
     Ok(target.map(|(_, x, y)| {
-        // The frontend matches this against Tauri's physical move events.
+        // Keep the returned position in Tauri’s physical coordinate space.
         #[cfg(target_os = "macos")]
         {
             let pixels = tauri::LogicalPosition::new(f64::from(x), f64::from(y))
@@ -884,10 +907,22 @@ fn dock_on_drop(
     }))
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+const DRAG_FRAME: Duration = Duration::from_millis(16);
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+static FLING_GENERATION: std::sync::LazyLock<drag::FlingGen> =
+    std::sync::LazyLock::new(drag::FlingGen::default);
+
 #[tauri::command]
-fn resume_drag(window: WebviewWindow) -> Result<(), &'static str> {
+fn start_drag(window: WebviewWindow, id: u32) -> Result<(), &'static str> {
     require_window(&window, "main")?;
     let shell = window.state::<Shell>();
+    // On Mac this synchronous WebKit command and click-through changes run on
+    // the event loop. Reject queued starts before claiming a token or undocking.
+    #[cfg(target_os = "macos")]
+    if shell.settings.lock().unwrap().prefs.click_through {
+        return Err("Không kéo được cửa sổ");
+    }
     window
         .state::<Mutex<GrowthService>>()
         .lock()
@@ -906,59 +941,75 @@ fn resume_drag(window: WebviewWindow) -> Result<(), &'static str> {
         sync_notices(window.app_handle());
         let _ = window.app_handle().emit(PREFS_EVENT, updated);
     }
-    Ok(())
-}
-
-#[tauri::command]
-fn start_drag(window: WebviewWindow) -> Result<(), &'static str> {
-    resume_drag(window.clone())?;
-    let native_move = || window.start_dragging().map_err(|_| "Không kéo được cửa sổ");
     #[cfg(target_os = "linux")]
-    let result =
-        x11_drag::start(&window).and_then(|handled| if handled { Ok(()) } else { native_move() });
-    #[cfg(not(target_os = "linux"))]
-    let result = native_move();
+    let result = x11_drag::start(&window, id);
+    #[cfg(target_os = "macos")]
+    let result = mac_drag::start(&window, id);
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    let result = {
+        let _ = id;
+        Err("Không kéo được cửa sổ")
+    };
     eprintln!("DRAG result={}", if result.is_ok() { "ok" } else { "err" });
     result
 }
 
-// A stationary native drag looks the same as a release to the webview. Read only
-// the primary button, and only when checking the end of an active drag.
-#[tauri::command]
-fn drag_button_held(window: WebviewWindow) -> Result<bool, &'static str> {
-    require_window(&window, "main")?;
-    Ok(primary_button_held())
-}
-
-#[cfg(target_os = "linux")]
-fn primary_button_held() -> bool {
-    use gtk::gdk::{prelude::SeatExt, Display, ModifierType};
-    let Some(display) = Display::default() else {
-        return false;
-    };
-    let Some(pointer) = display.default_seat().and_then(|seat| seat.pointer()) else {
-        return false;
-    };
-    display.default_screen().root_window().is_some_and(|root| {
-        root.device_position(&pointer)
-            .3
-            .contains(ModifierType::BUTTON1_MASK)
-    })
-}
-
-#[cfg(target_os = "macos")]
-fn primary_button_held() -> bool {
-    #[link(name = "CoreGraphics", kind = "framework")]
-    extern "C" {
-        fn CGEventSourceButtonState(state_id: i32, button: u32) -> bool;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn emit_drag_released(window: &WebviewWindow, id: u32, flung: bool) {
+    #[derive(Clone, Serialize)]
+    struct Release {
+        id: u32,
+        flung: bool,
     }
-    // SAFETY: Both arguments are valid CoreGraphics enum values; no pointers are involved.
-    unsafe { CGEventSourceButtonState(0, 0) } // CombinedSessionState, Left
+    let _ = window.emit_to("main", "u2ac://drag-released", Release { id, flung });
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
-fn primary_button_held() -> bool {
-    false
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn finish_drag(window: &WebviewWindow, id: u32, velocity: (f64, f64)) {
+    let shell = window.state::<Shell>();
+    let reduced = shell.bubble.reduced(&shell.settings.lock().unwrap().prefs);
+    let path = (|| {
+        if !window.is_visible().unwrap_or(false) {
+            return None;
+        }
+        #[cfg(target_os = "linux")]
+        let (work, start, size) = {
+            let release = x11_drag::release_rect()?;
+            let monitors = window.available_monitors().ok()?;
+            let monitor = x11_drag::monitor_at_rect(window, release, &monitors)?;
+            let area = work_rect(&monitor);
+            let scale = monitor.scale_factor();
+            let origin = PhysicalPosition::new(area.x, area.y).to_logical::<i32>(scale);
+            let size = tauri::PhysicalSize::new(area.w, area.h).to_logical::<u32>(scale);
+            (
+                Rect {
+                    x: origin.x,
+                    y: origin.y,
+                    w: size.width,
+                    h: size.height,
+                },
+                (release.x, release.y),
+                (release.w, release.h),
+            )
+        };
+        #[cfg(target_os = "macos")]
+        let (work, start, size) = {
+            let monitor = window.current_monitor().ok()??;
+            let win =
+                macos_geometry::point_rect(window_rect(window).ok()?, window.scale_factor().ok()?);
+            (mac_screen(&monitor).work, (win.x, win.y), (win.w, win.h))
+        };
+        Some(drag::fling_path(start, velocity, size, work, reduced))
+    })()
+    .unwrap_or_default();
+    #[cfg(target_os = "linux")]
+    if path.is_empty() {
+        emit_drag_released(window, id, false);
+    } else {
+        x11_drag::play_fling(window, id, path);
+    }
+    #[cfg(target_os = "macos")]
+    mac_drag::play_fling(window, id, path);
 }
 
 const POSE_MENU_PREFIX: &str = "pose-menu:";
@@ -1035,6 +1086,10 @@ fn set_click_through(app: &AppHandle, value: Option<bool>) {
             #[cfg(target_os = "linux")]
             if next {
                 x11_drag::cancel();
+            }
+            #[cfg(target_os = "macos")]
+            if next {
+                FLING_GENERATION.begin();
             }
             let updated = {
                 let mut settings = shell.settings.lock().unwrap();
@@ -1940,8 +1995,6 @@ fn main() -> tauri::Result<()> {
             play_demo,
             set_reduced_motion,
             start_drag,
-            resume_drag,
-            drag_button_held,
             dock_on_drop,
             keyboard::nudge_window,
             keyboard::release_focus,

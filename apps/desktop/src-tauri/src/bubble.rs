@@ -438,7 +438,7 @@ impl Bubble {
         Ok(())
     }
 
-    fn reduced(&self, prefs: &Prefs) -> bool {
+    pub(super) fn reduced(&self, prefs: &Prefs) -> bool {
         prefs.reduced_motion || self.system_motion.load(Ordering::Relaxed)
     }
 
@@ -934,6 +934,28 @@ mod tests {
 
     fn rect(x: i32, y: i32, w: u32, h: u32) -> Rect {
         Rect { x, y, w, h }
+    }
+
+    #[test]
+    fn os_only_reduced_motion_suppresses_native_fling_frames() {
+        let bubble = Bubble::default();
+        let prefs = Prefs {
+            reduced_motion: false,
+            ..Prefs::default()
+        };
+        let work = rect(0, 0, 1920, 1080);
+        let path = || {
+            crate::drag::fling_path(
+                (500, 300),
+                (2000.0, 0.0),
+                (320, 320),
+                work,
+                bubble.reduced(&prefs),
+            )
+        };
+        assert!(!path().is_empty());
+        bubble.system_motion.store(true, Ordering::Relaxed);
+        assert!(path().is_empty());
     }
 
     #[test]

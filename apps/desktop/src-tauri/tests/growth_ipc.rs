@@ -51,8 +51,6 @@ fn app_commands_are_granted_only_to_their_actual_windows() {
                 "get_pack_view",
                 "get_prefs",
                 "start_drag",
-                "resume_drag",
-                "drag_button_held",
                 "report_click",
                 "show_pose_menu",
                 "dock_on_drop",

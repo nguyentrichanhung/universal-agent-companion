@@ -163,7 +163,7 @@ it.each([{ dock: [0, 0] }, { dock: null }] as const)('reports native drag once, 
   s.handlers.pointerdown({ button: 0, clientX: 10, clientY: 10 });
   s.handlers.pointermove({ buttons: 1, clientX: 20, clientY: 20 });
   await tick();
-  s.handlers.pointerup({ button: 0 });
+  s.emit('u2ac://drag-released', { id: 1, flung: false });
   await tick();
   s.emit('tauri://move', { x: 99, y: 0 });
   expect(s.kinds()).toEqual(dock ? ['drag', 'dock'] : ['drag']);
@@ -428,7 +428,7 @@ it('retains an unseen celebration through a native drag', async () => {
   s.growth({ cues: ['game_win'] });
   await tick(200);
   expect(visible()).toBe('drag.png');
-  s.handlers.pointerup({ button: 0 });
+  s.emit('u2ac://drag-released', { id: 1, flung: false });
   await tick(1500);
   expect(visible()).toBe('win.png');
 });

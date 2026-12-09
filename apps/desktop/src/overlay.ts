@@ -86,17 +86,13 @@ interface NativeDrag {
   id: number;
   revision: number;
   growthRevision?: number;
+  dropAbandoned?: boolean;
   drop?: 'ready-to-hop' | 'hopping' | 'ready-to-dock';
-  position?: Position;
-  pause?: { origin?: Position; snapping?: boolean; target?: Position | null; moved?: Position };
 }
 let nativeDrag: NativeDrag | undefined;
 let lastMove: { x: number; time: number } | undefined;
 let tilt = 0;
 let tiltIdle: ReturnType<typeof setTimeout> | undefined;
-// The window manager can swallow pointerup. Check the native button after a quiet interval.
-const DRAG_QUIET_MS = 600;
-const PAUSE_RELEASE_POLL_MS = 100;
 
 function preload(asset: string): Promise<HTMLImageElement> {
   const currentCache = cache;
@@ -250,6 +246,7 @@ function update(next: UiSnapshot) {
 }
 
 async function init() {
+  speech.watchMotion();
   await listen<UiSnapshot>('u2ac://snapshot', ({ payload }) => update(payload));
   await listen('u2ac://keyboard-focus', focusAvatar);
   await listen<number>('u2ac://bubble-hidden', ({ payload }) => speech.stopVoice(payload));
@@ -271,6 +268,7 @@ async function init() {
     prefersReducedMotion = prefs.reduced_motion;
     scale = prefs.scale;
     clickThrough = prefs.click_through;
+    if (clickThrough && dragging) cancelNativeDrag();
     director.setDock(prefs.docked);
     speech.setPrefs({ mode: prefs.speech_mode, address: prefs.speech_address });
     updateMotion();
@@ -297,7 +295,10 @@ async function init() {
     avatarVisible = visible;
     syncVisibility();
   });
-  await listen<{ x: number; y: number }>('tauri://move', ({ payload }) => onWindowMove(payload.x, payload.y));
+  await listen<{ x: number; y: number }>('tauri://move', ({ payload }) => onWindowMove(payload.x));
+  await listen<{ id: number; flung: boolean }>('u2ac://drag-released', ({ payload }) => {
+    if (payload.id === nativeDrag?.id) setDragging(false);
+  });
   await listen<string>('u2ac://pose-menu', ({ payload }) => {
     const [x, y] = menuOrigin;
     menuOrigin = [0.5, 0.5];
@@ -320,7 +321,11 @@ function syncVisibility() {
   clearInterval(ticker);
   ticker = visible ? setInterval(() => { speech.tick(); render(); }, 1000) : undefined;
   speech.update();
-  if (!visible) { director.clearKeyword(); clearEffects(); }
+  if (!visible) {
+    if (dragging) cancelNativeDrag();
+    director.clearKeyword();
+    clearEffects();
+  }
   render();
 }
 
@@ -338,10 +343,7 @@ let dragged = false;
 let menuOrigin: [number, number] = [0.5, 0.5];
 document.addEventListener('pointerdown', (event) => {
   if (event.button === 0 && event.isTrusted !== false) {
-    // A fresh press proves the previous drag released, but blocks its drop while held.
-    if (nativeDrag?.pause && !nativeDrag.drop) clearNativeDrag();
     press = [event.clientX, event.clientY];
-    setDragging(false);
     dragged = false;
   }
 });
@@ -349,15 +351,15 @@ document.addEventListener('pointermove', (event) => {
   if (event.isTrusted === false) return;
   if (!(event.buttons & 1)) {
     releasePress();
-    setDragging(false);
     return;
   }
   if (press && Math.hypot(event.clientX - press[0], event.clientY - press[1]) >= 4) {
     press = undefined;
     dragged = true;
     clearNativeDrag();
+    dragId = (dragId + 1) >>> 0;
     const drag: NativeDrag = {
-      start: invoke('start_drag'), id: ++dragId, revision: speech.revision(),
+      start: invoke('start_drag', { id: dragId }), id: dragId, revision: speech.revision(),
       growthRevision: acceptsGrowthInput() ? growthRevision : undefined,
     };
     nativeDrag = drag;
@@ -375,8 +377,6 @@ document.addEventListener('pointermove', (event) => {
 document.addEventListener('pointerup', (event) => {
   if (event.button !== 0 || event.isTrusted === false) return;
   releasePress();
-  if (nativeDrag?.pause && !nativeDrag.drop) finishPausedDrag(nativeDrag);
-  setDragging(false);
 });
 document.addEventListener('pointercancel', cancelPress);
 document.addEventListener('click', (event) => {
@@ -455,7 +455,14 @@ function cancelPress() {
   if (!press) return; // An active native drag still tracks its own release.
   // Losing the stream doesn't prove release; discard the blocked drop instead of snapping.
   press = undefined;
+  if (dragging && nativeDrag) nativeDrag.dropAbandoned = true;
+  else clearNativeDrag();
+}
+
+function cancelNativeDrag() {
+  press = undefined;
   clearNativeDrag();
+  setDragging(false);
 }
 
 function clearNativeDrag() {
@@ -470,48 +477,14 @@ function setDragging(on: boolean) {
   dragTimer = undefined;
   dragging = on;
   director.setDragging(on);
-  if (on) {
-    checkReleaseAfterQuiet();
-  } else {
+  if (!on) {
     lastMove = undefined;
     clearTimeout(tiltIdle);
     setTilt(0);
-    if (nativeDrag && !nativeDrag.drop) queueDrop(nativeDrag);
+    if (nativeDrag?.dropAbandoned) clearNativeDrag();
+    else if (nativeDrag && !nativeDrag.drop) queueDrop(nativeDrag);
   }
   render();
-}
-
-function checkReleaseAfterQuiet() {
-  const drag = nativeDrag;
-  if (!drag) return;
-  clearTimeout(dragTimer);
-  const timer = setTimeout(() => {
-    const current = () => nativeDrag === drag && dragTimer === timer;
-    void drag.start.then(async () => {
-      if (!current()) return;
-      const held = await invoke<boolean>('drag_button_held').catch(() => false);
-      if (!current()) return;
-      if (drag.pause) {
-        if (held) checkReleaseAfterQuiet();
-        else finishPausedDrag(drag);
-        return;
-      }
-      // A pause counts as a drop even before the WM releases its native grab.
-      if (held) drag.pause = { origin: drag.position };
-      setDragging(false);
-    }).catch(() => {});
-  }, drag.pause ? PAUSE_RELEASE_POLL_MS : DRAG_QUIET_MS);
-  dragTimer = timer;
-}
-
-function finishPausedDrag(drag: NativeDrag) {
-  const target = drag.pause?.target;
-  clearNativeDrag();
-  // Some WMs ignore programmatic moves during their interactive move grab.
-  // The peek was already chosen at the pause; retry geometry now if necessary.
-  if (target && !(drag.position?.[0] === target[0] && drag.position[1] === target[1])) {
-    void invoke('dock_on_drop').catch(() => {});
-  }
 }
 
 function queueDrop(drag: NativeDrag) {
@@ -524,7 +497,7 @@ function queueDrop(drag: NativeDrag) {
 
 function advanceDrop() {
   const drag = nativeDrag;
-  if (!drag || press || drag.pause?.snapping) return; // A new press can still become a native drag.
+  if (!drag || press) return; // A new press can still become a native drag.
   if (drag.drop === 'ready-to-hop' && !reducedMotion && visibleWindow() && !layers[active].hidden) {
     playBodyEffect('hop-soft');
     drag.drop = 'hopping';
@@ -532,27 +505,12 @@ function advanceDrop() {
     return;
   }
   if (drag.drop === 'ready-to-hop' || drag.drop === 'ready-to-dock') {
-    const onDock = (target: Position | null) => {
+    clearNativeDrag(); // Consume before invoking: a snap can itself emit move events.
+    void invoke<Position | null>('dock_on_drop').catch(() => null).then((target) => {
       if (target) reportDragGrowth(drag, 'dock');
       if (drag.id === dragId && drag.revision === speech.revision()) {
         speech.update({ type: target ? 'dock.enter' : 'drag.drop' });
       }
-    };
-    const pause = drag.pause;
-    if (!pause) {
-      clearNativeDrag(); // Consume before invoking: a snap can itself emit move events.
-      void invoke<Position | null>('dock_on_drop').catch(() => null).then(onDock);
-      return;
-    }
-    pause.snapping = true;
-    void invoke<Position | null>('dock_on_drop').catch(() => null).then((target) => {
-      if (nativeDrag !== drag || drag.pause !== pause) return;
-      onDock(target);
-      drag.drop = undefined;
-      pause.snapping = false;
-      pause.target = target;
-      if (pause.moved) onWindowMove(...pause.moved);
-      if (drag.pause) checkReleaseAfterQuiet();
     });
   }
 }
@@ -565,24 +523,8 @@ function finishHop(drag = nativeDrag) {
   advanceDrop();
 }
 
-function onWindowMove(x: number, y: number) {
-  const drag = nativeDrag;
-  if (drag?.pause) {
-    if (drag.pause.snapping) { drag.pause.moved = [x, y]; return; }
-    const { target, origin } = drag.pause;
-    if (target?.[0] === x && target[1] === y) { drag.position = target; return; }
-    if (origin?.[0] === x && origin[1] === y) return;
-    if (drag.drop === 'hopping') clearBodyEffect();
-    drag.pause = undefined;
-    drag.drop = undefined;
-    drag.start = invoke('resume_drag');
-    void drag.start.catch(() => { if (nativeDrag === drag) { clearNativeDrag(); setDragging(false); } });
-    setDragging(true);
-  }
-  if (!dragging || !drag) return;
-  drag.position = [x, y];
-  checkReleaseAfterQuiet();
-  if (reducedMotion || !visibleWindow()) return;
+function onWindowMove(x: number) {
+  if (!dragging || reducedMotion || !visibleWindow()) return;
   const time = performance.now();
   if (lastMove && time > lastMove.time) setTilt(tiltFor((x - lastMove.x) * 1000 / (time - lastMove.time)));
   lastMove = { x, time };
@@ -832,7 +774,7 @@ function createSpeechWiring() {
   }
 
   function syncMotion() {
-    if (desiredMotion === undefined || motionReady || motionInFlight || !pack?.dialogue) return;
+    if (desiredMotion === undefined || motionReady || motionInFlight) return;
     const on = desiredMotion;
     motionInFlight = true;
     void invoke<void>('set_bubble_system_motion', { on }).then(() => true, () => false).then((synced) => {
@@ -975,6 +917,7 @@ function createSpeechWiring() {
 
   return {
     update,
+    watchMotion,
     tick() {
       syncMotion();
       update(undefined, undefined, true);
@@ -995,7 +938,6 @@ function createSpeechWiring() {
     setView() {
       invalidate();
       selector.setView(pack);
-      if (pack?.dialogue) watchMotion();
       update();
     },
     setPrefs(next: SpeechPrefs) {
