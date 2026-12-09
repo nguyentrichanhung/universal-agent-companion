@@ -25,9 +25,9 @@
 
 - **Upgrade with a script-installed Rose and `active_pack: "rose-chibi"` in prefs** → app loads the bundled Rose, tray shows exactly one Rose row (Task 2 test `installed_copy_of_bundled_id_is_hidden_and_bundled_wins`).
 - **Release while the pointer is held still before letting go** → no fling, plain drop (Task 4 test `stationary_before_release_has_zero_velocity`).
-- **Throw toward a screen edge / second monitor** → glide stops at the release monitor's work-area edge, then dock check runs from the final position (Task 4 test `fling_clamps_to_work_area`, Task 7 real check).
+- **Throw toward a screen edge / second monitor** → glide stops at the release monitor's work-area edge, then dock check runs from the final position (Task 4 test `fling_clamps_to_work_area`, Task 5/6 real checks).
 - **New drag starts while a fling is still playing** → fling stops, its `drag-released` is never delivered for the old drag (Task 5 test `stale_fling_generation_is_dropped`).
-- **Theme changes while the notebook/bubble is closed** → reopened window shows the current theme (Task 3: each window reads `theme()` at load, not only on change).
+- **Theme changes while the notebook/bubble is closed** → reopened window shows the current theme (Task 7: each window reads `theme()` at load, not only on change).
 
 ---
 
