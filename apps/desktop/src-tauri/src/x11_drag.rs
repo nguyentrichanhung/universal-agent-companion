@@ -2,8 +2,12 @@
 //! grab (notably Mutter's) can discard configure requests until button-up.
 
 use gtk::{gdk, glib, prelude::*};
-use std::{cell::RefCell, time::Instant};
-use tauri::WebviewWindow;
+use std::{
+    cell::{Cell, RefCell},
+    time::Instant,
+};
+use tauri::{Monitor, WebviewWindow};
+use u2ac_desktop::body::Rect;
 
 use crate::{
     drag::{Anchor, VelocityTracker},
@@ -11,11 +15,13 @@ use crate::{
 };
 
 thread_local! {
+    static RELEASE_RECT: Cell<Option<Rect>> = const { Cell::new(None) };
     static DRAG_TIMER: RefCell<Option<glib::SourceId>> = const { RefCell::new(None) };
 }
 
 pub fn cancel() {
     FLING_GENERATION.begin();
+    RELEASE_RECT.set(None);
     if let Some(timer) = DRAG_TIMER.take() {
         timer.remove();
     }
@@ -52,19 +58,66 @@ pub fn start(window: &WebviewWindow, id: u32) -> Result<(), &'static str> {
     let timer = glib::timeout_add_local(DRAG_FRAME, move || {
         let (_, x, y, buttons) = root.device_position(&pointer);
         let now = started.elapsed().as_millis() as u64;
-        tracker.push(now, (x, y));
-        if !native.is_visible() || !buttons.contains(ModifierType::BUTTON1_MASK) {
+        if !native.is_visible() {
             DRAG_TIMER.take();
-            finish_drag(&window, id, tracker.release_velocity(now));
+            emit_drag_released(&window, id, false);
             return glib::ControlFlow::Break;
         }
-        if let Some((x, y)) = anchor.follow((x, y)) {
-            native.move_(x, y);
+        let held = buttons.contains(ModifierType::BUTTON1_MASK);
+        if let Some(velocity) = sample(&mut anchor, &mut tracker, now, (x, y), held, |(x, y)| {
+            native.move_(x, y)
+        }) {
+            let (x, y) = anchor.window;
+            let (w, h) = native.size();
+            // X11 configure notifications can lag the final move request.
+            RELEASE_RECT.set(Some(Rect {
+                x,
+                y,
+                w: w as u32,
+                h: h as u32,
+            }));
+            DRAG_TIMER.take();
+            finish_drag(&window, id, velocity);
+            return glib::ControlFlow::Break;
         }
         glib::ControlFlow::Continue
     });
     DRAG_TIMER.replace(Some(timer));
     Ok(())
+}
+
+fn sample(
+    anchor: &mut Anchor,
+    tracker: &mut VelocityTracker,
+    now: u64,
+    pointer: (i32, i32),
+    held: bool,
+    move_window: impl FnOnce((i32, i32)),
+) -> Option<(f64, f64)> {
+    tracker.push(now, pointer);
+    if let Some(position) = anchor.follow(pointer) {
+        move_window(position);
+    }
+    (!held).then(|| tracker.release_velocity(now))
+}
+
+pub fn release_rect() -> Option<Rect> {
+    RELEASE_RECT.get()
+}
+
+pub fn take_release_rect() -> Option<Rect> {
+    RELEASE_RECT.take()
+}
+
+pub fn monitor_at_rect(window: &WebviewWindow, rect: Rect) -> Option<Monitor> {
+    // Tao's Linux monitor lookup takes GTK logical coordinates.
+    window
+        .monitor_from_point(
+            f64::from(rect.x) + f64::from(rect.w / 2),
+            f64::from(rect.y) + f64::from(rect.h / 2),
+        )
+        .ok()
+        .flatten()
 }
 
 pub fn play_fling(window: &WebviewWindow, id: u32, path: Vec<(i32, i32)>) {
@@ -79,13 +132,62 @@ pub fn play_fling(window: &WebviewWindow, id: u32, path: Vec<(i32, i32)>) {
         if !FLING_GENERATION.is_current(generation) || !native.is_visible() {
             return glib::ControlFlow::Break;
         }
-        if let Some((x, y)) = frames.next() {
-            native.move_(x, y);
-        }
+        let Some((x, y)) = frames.next() else {
+            return glib::ControlFlow::Break;
+        };
+        native.move_(x, y);
         if frames.len() == 0 {
+            RELEASE_RECT.set(release_rect().map(|rect| Rect { x, y, ..rect }));
             emit_drag_released(&window, id, true);
             return glib::ControlFlow::Break;
         }
         glib::ControlFlow::Continue
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use u2ac_desktop::body::{dock_target, DockSide};
+
+    #[test]
+    fn button_up_between_ticks_applies_final_delta_before_a_slow_drop() {
+        let mut anchor = Anchor {
+            pointer: (200, 300),
+            window: (28, 200),
+        };
+        let mut tracker = VelocityTracker::default();
+        let mut moves = Vec::new();
+        assert_eq!(
+            sample(&mut anchor, &mut tracker, 0, (200, 300), true, |p| moves
+                .push(p)),
+            None
+        );
+        let velocity = sample(&mut anchor, &mut tracker, 16, (195, 300), false, |p| {
+            moves.push(p)
+        })
+        .unwrap();
+        assert_eq!(velocity, (-312.5, 0.0));
+        assert_eq!(moves, [(23, 200)]);
+        let rect = Rect {
+            x: anchor.window.0,
+            y: anchor.window.1,
+            w: 320,
+            h: 320,
+        };
+        let work = Rect {
+            x: 0,
+            y: 0,
+            w: 1920,
+            h: 1080,
+        };
+        assert!(
+            crate::drag::fling_path(anchor.window, velocity, (rect.w, rect.h), work, false)
+                .is_empty()
+        );
+        assert_eq!(
+            dock_target(rect, work, &[], &[DockSide::Left], 24),
+            Some((DockSide::Left, 0, 200))
+        );
+    }
 }

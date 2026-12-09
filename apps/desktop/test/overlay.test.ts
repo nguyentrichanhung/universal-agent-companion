@@ -953,6 +953,11 @@ function startDrag(handlers: Awaited<ReturnType<typeof setupInteractive>>['handl
   handlers.pointermove({ buttons: 1, clientX: 120, clientY: 120 });
 }
 
+it('syncs OS reduced motion without pack dialogue', async () => {
+  await setupInteractive(false, false, true);
+  expect(invoke).toHaveBeenCalledWith('set_bubble_system_motion', { on: true });
+});
+
 it.each([[true, false], [false, true]])('reduced_motion_spawns_no_particles (pref %s, system %s)', async (pref, system) => {
   const { handlers, particles, visible, shown, moveHandlers, release } = await setupInteractive(false, pref, system);
   for (let i = 0; i < 3; i++) handlers.click({ clientX: 160, clientY: 40 });
@@ -1148,6 +1153,23 @@ it.each([
   await vi.advanceTimersByTimeAsync(800);
   expect(calls('start_drag')).toHaveLength(next === 'drag' ? 2 : 1);
   expect(calls('dock_on_drop')).toHaveLength(1);
+});
+
+it.each(['pointercancel', 'blur'])('%s abandons a second press before native completion', async (event) => {
+  const { handlers, release, shown, visible } = await setupInteractive(false);
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  startDrag(handlers);
+  await vi.advanceTimersByTimeAsync(90);
+  handlers[event]({}); // Losing the original drag stream is not a release.
+  expect(shown()).toEqual(['d.png']);
+  handlers.pointerdown({ button: 0, clientX: 100, clientY: 100 });
+  handlers[event]({});
+  release(1, true);
+  await vi.advanceTimersByTimeAsync(90);
+  expect(shown()).toEqual([view.states.idle.asset_url]);
+  expect(visible().classList.contains('anim-hop-soft')).toBe(false);
+  await vi.advanceTimersByTimeAsync(800);
+  expect(invoke).not.toHaveBeenCalledWith('dock_on_drop');
 });
 
 it.each([

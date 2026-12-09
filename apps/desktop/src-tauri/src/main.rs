@@ -816,10 +816,16 @@ fn dock_on_drop(
     shell: tauri::State<'_, Shell>,
 ) -> Result<Option<(i32, i32)>, &'static str> {
     require_window(&window, "main")?;
-    let monitor = window
-        .current_monitor()
-        .map_err(|_| "Không tìm được màn hình")?
-        .ok_or("Không tìm được màn hình")?;
+    let current_monitor = || window.current_monitor().ok().flatten();
+    #[cfg(target_os = "linux")]
+    let release = x11_drag::take_release_rect();
+    #[cfg(target_os = "linux")]
+    let monitor = release
+        .and_then(|rect| x11_drag::monitor_at_rect(&window, rect))
+        .or_else(current_monitor);
+    #[cfg(not(target_os = "linux"))]
+    let monitor = current_monitor();
+    let monitor = monitor.ok_or("Không tìm được màn hình")?;
     let monitors = window
         .available_monitors()
         .map_err(|_| "Không tìm được màn hình")?;
@@ -830,7 +836,21 @@ fn dock_on_drop(
             .filter(|&side| pack.supports_dock(side))
             .collect()
     };
-    let win = window_rect(&window).map_err(|_| "Không tìm được cửa sổ")?;
+    let current_rect = || window_rect(&window).map_err(|_| "Không tìm được cửa sổ");
+    #[cfg(target_os = "linux")]
+    let win = release.map_or_else(current_rect, |rect| {
+        let scale = monitor.scale_factor();
+        let pos = tauri::LogicalPosition::new(rect.x, rect.y).to_physical::<i32>(scale);
+        let size = LogicalSize::new(rect.w, rect.h).to_physical::<u32>(scale);
+        Ok(Rect {
+            x: pos.x,
+            y: pos.y,
+            w: size.width,
+            h: size.height,
+        })
+    })?;
+    #[cfg(not(target_os = "linux"))]
+    let win = current_rect()?;
     #[cfg(target_os = "macos")]
     let (win, threshold) = (
         macos_geometry::point_rect(
@@ -934,27 +954,20 @@ fn emit_drag_released(window: &WebviewWindow, id: u32, flung: bool) {
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn finish_drag(window: &WebviewWindow, id: u32, velocity: (f64, f64)) {
-    let reduced = window
-        .state::<Shell>()
-        .settings
-        .lock()
-        .unwrap()
-        .prefs
-        .reduced_motion;
+    let shell = window.state::<Shell>();
+    let reduced = shell.bubble.reduced(&shell.settings.lock().unwrap().prefs);
     let path = (|| {
-        if reduced || !window.is_visible().unwrap_or(false) {
+        if !window.is_visible().unwrap_or(false) {
             return None;
         }
-        let monitor = window.current_monitor().ok()??;
         #[cfg(target_os = "linux")]
         let (work, start, size) = {
-            use gtk::prelude::GtkWindowExt;
-            let native = window.gtk_window().ok()?;
+            let release = x11_drag::release_rect()?;
+            let monitor = x11_drag::monitor_at_rect(window, release)?;
             let area = work_rect(&monitor);
             let scale = monitor.scale_factor();
             let origin = PhysicalPosition::new(area.x, area.y).to_logical::<i32>(scale);
             let size = tauri::PhysicalSize::new(area.w, area.h).to_logical::<u32>(scale);
-            let (w, h) = native.size();
             (
                 Rect {
                     x: origin.x,
@@ -962,17 +975,18 @@ fn finish_drag(window: &WebviewWindow, id: u32, velocity: (f64, f64)) {
                     w: size.width,
                     h: size.height,
                 },
-                native.position(),
-                (w as u32, h as u32),
+                (release.x, release.y),
+                (release.w, release.h),
             )
         };
         #[cfg(target_os = "macos")]
         let (work, start, size) = {
+            let monitor = window.current_monitor().ok()??;
             let win =
                 macos_geometry::point_rect(window_rect(window).ok()?, window.scale_factor().ok()?);
             (mac_screen(&monitor).work, (win.x, win.y), (win.w, win.h))
         };
-        Some(drag::fling_path(start, velocity, size, work))
+        Some(drag::fling_path(start, velocity, size, work, reduced))
     })()
     .unwrap_or_default();
     if path.is_empty() {

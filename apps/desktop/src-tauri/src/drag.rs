@@ -92,8 +92,9 @@ pub fn fling_path(
     velocity: (f64, f64),
     size: (u32, u32),
     work: Rect,
+    reduced_motion: bool,
 ) -> Vec<(i32, i32)> {
-    if velocity.0.hypot(velocity.1) < 375.0 {
+    if reduced_motion || velocity.0.hypot(velocity.1) < 375.0 {
         return Vec::new();
     }
     let dx = (velocity.0 * 0.0384).clamp(-70.0, 70.0);
@@ -144,12 +145,12 @@ mod tests {
 
     #[test]
     fn slow_release_does_not_fling() {
-        assert!(fling_path((500, 500), (300.0, 0.0), (100, 100), WORK).is_empty());
+        assert!(fling_path((500, 500), (300.0, 0.0), (100, 100), WORK, false).is_empty());
     }
 
     #[test]
     fn fast_release_glides_70px_max() {
-        let path = fling_path((500, 500), (5000.0, 0.0), (100, 100), WORK);
+        let path = fling_path((500, 500), (5000.0, 0.0), (100, 100), WORK, false);
         assert_eq!(path.len(), 27);
         assert_eq!(path.last(), Some(&(570, 500)));
         assert!(path.windows(2).all(|pair| pair[0].0 <= pair[1].0));
@@ -157,7 +158,7 @@ mod tests {
 
     #[test]
     fn fling_clamps_to_work_area() {
-        let path = fling_path((1890, 500), (2000.0, 0.0), (100, 100), WORK);
+        let path = fling_path((1890, 500), (2000.0, 0.0), (100, 100), WORK, false);
         assert!(path.iter().all(|p| p.0 + 100 <= 2000));
         assert_eq!(path.last(), Some(&(1900, 500)));
     }

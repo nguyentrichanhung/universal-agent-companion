@@ -83,6 +83,7 @@ interface NativeDrag {
   id: number;
   revision: number;
   growthRevision?: number;
+  dropAbandoned?: boolean;
   drop?: 'ready-to-hop' | 'hopping' | 'ready-to-dock';
 }
 let nativeDrag: NativeDrag | undefined;
@@ -242,6 +243,7 @@ function update(next: UiSnapshot) {
 }
 
 async function init() {
+  speech.watchMotion();
   await listen<UiSnapshot>('u2ac://snapshot', ({ payload }) => update(payload));
   await listen('u2ac://keyboard-focus', focusAvatar);
   await listen<number>('u2ac://bubble-hidden', ({ payload }) => speech.stopVoice(payload));
@@ -450,7 +452,8 @@ function cancelPress() {
   if (!press) return; // An active native drag still tracks its own release.
   // Losing the stream doesn't prove release; discard the blocked drop instead of snapping.
   press = undefined;
-  if (!dragging) clearNativeDrag();
+  if (dragging && nativeDrag) nativeDrag.dropAbandoned = true;
+  else clearNativeDrag();
 }
 
 function cancelNativeDrag() {
@@ -475,7 +478,8 @@ function setDragging(on: boolean) {
     lastMove = undefined;
     clearTimeout(tiltIdle);
     setTilt(0);
-    if (nativeDrag && !nativeDrag.drop) queueDrop(nativeDrag);
+    if (nativeDrag?.dropAbandoned) clearNativeDrag();
+    else if (nativeDrag && !nativeDrag.drop) queueDrop(nativeDrag);
   }
   render();
 }
@@ -767,7 +771,7 @@ function createSpeechWiring() {
   }
 
   function syncMotion() {
-    if (desiredMotion === undefined || motionReady || motionInFlight || !pack?.dialogue) return;
+    if (desiredMotion === undefined || motionReady || motionInFlight) return;
     const on = desiredMotion;
     motionInFlight = true;
     void invoke<void>('set_bubble_system_motion', { on }).then(() => true, () => false).then((synced) => {
@@ -910,6 +914,7 @@ function createSpeechWiring() {
 
   return {
     update,
+    watchMotion,
     tick() {
       syncMotion();
       update(undefined, undefined, true);
@@ -930,7 +935,6 @@ function createSpeechWiring() {
     setView() {
       invalidate();
       selector.setView(pack);
-      if (pack?.dialogue) watchMotion();
       update();
     },
     setPrefs(next: SpeechPrefs) {
