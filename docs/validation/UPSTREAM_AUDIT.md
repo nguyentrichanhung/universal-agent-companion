@@ -5,8 +5,8 @@ Ngày: 2026-12-02. Phạm vi: snapshot `dsh-whale-musume` version **2.5.3**, ups
 ## License và xuất xứ
 
 - **Verified:** `LICENSE` là MIT, copyright 2026 Sutera-Diffusus; `package.json` khai báo MIT. Khi phân phối bản sao hoặc phần đáng kể của mã cần giữ thông báo copyright và license theo điều kiện MIT.
-- **Verified về nguồn theo character-pack README:** U2AC Rose Chibi được tạo bằng công cụ image generation tích hợp dựa trên ảnh tham chiếu do người dùng cung cấp, không tái sử dụng tranh cá voi upstream. `character-pack/repository-audit.md` ghi mapping và giới hạn kiểm chứng; `character-pack/compatibility/UPSTREAM-LICENSE` là license của CSS/snapshot mã upstream, không chứng minh quyền với art mới.
-- **Unknown:** license/quyền phân phối art Rose Chibi chưa rõ. Không suy ra art là MIT từ license mã; không phân phối art khi chưa xác nhận quyền. Pack ở ngoài worktree và chỉ được đọc, không đưa ảnh hoặc ảnh tham chiếu vào audit.
+- **Chủ dự án xác nhận (09/12/2026):** Ảnh Rose Chibi do chủ dự án tạo bằng ChatGPT, không dùng ảnh tham chiếu hay nguồn khác và không dựa trên người thật. Rose không dùng lại tranh cá voi upstream.
+- **Quyền phân phối:** Ảnh và giọng Rose được phân phối nguyên vẹn kèm U2AC theo [giấy phép riêng](../../characters/rose-chibi/LICENSE), không thuộc MIT. Giấy phép CSS/mã upstream không áp dụng cho ảnh hay giọng Rose.
 
 ## Ma trận
 

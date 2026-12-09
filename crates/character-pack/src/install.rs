@@ -11,7 +11,7 @@ use std::{
 };
 use uuid::Uuid;
 
-pub const BUNDLED_ID: &str = "test-pack";
+pub const BUNDLED_ID: &str = "rose-chibi";
 const LOCK: &str = ".import.lock";
 const BUSY: &str = "đang có một lần nhập gói khác";
 const INVALID_STORE: &str = "kho gói nhân vật không phải thư mục thật";

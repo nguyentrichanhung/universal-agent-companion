@@ -33,7 +33,8 @@ use tauri::{
 };
 use tauri_plugin_dialog::{DialogExt, FilePath};
 use u2ac_character_pack::{
-    dialogue::Dialogue, recover, PackEntry, PackView, ValidPack, BUNDLED_ID,
+    dialogue::Dialogue, recover, validate_dir, PackEntry, PackError, PackView, ValidPack,
+    BUNDLED_ID,
 };
 use u2ac_companion_core::{NoticeList, Source, UiSnapshot};
 #[cfg(any(test, not(target_os = "macos")))]
@@ -150,6 +151,7 @@ impl PackOutput {
 struct CharacterTray {
     characters: Option<PathBuf>,
     bundled: PathBuf,
+    bundled_entry: Mutex<Option<PackEntry>>,
     menu: Submenu<tauri::Wry>,
     import: MenuItem<tauri::Wry>,
     busy: AtomicBool,
@@ -1184,21 +1186,22 @@ fn load_pack(
     window: &WebviewWindow,
     prefs: &Prefs,
     data_dir: Option<&Path>,
-    bundled: &Path,
+    bundled: Result<ValidPack, Vec<PackError>>,
     snapshots: Option<&PackSnapshots>,
     mut warnings: Vec<String>,
 ) -> PackOutput {
     let env_dir = env::var_os("U2AC_PACK_DIR").map(PathBuf::from);
+    let bundled_dir = bundled.as_ref().ok().map(|pack| pack.dir.clone());
     let selected = if snapshots.is_some() {
-        packs::select_pack(
+        packs::select_pack_with_bundled(
             env_dir.as_deref(),
             data_dir.unwrap_or(Path::new("")),
             prefs.active_pack.as_deref().filter(|_| data_dir.is_some()),
-            bundled,
+            || bundled,
         )
     } else {
         warnings.push(ASSET_ERROR.into());
-        packs::select_pack(None, Path::new(""), None, bundled)
+        packs::select_pack_with_bundled(None, Path::new(""), None, || bundled)
     };
     let (pack, pack_warnings) = match selected {
         Ok(selected) => selected,
@@ -1209,7 +1212,7 @@ fn load_pack(
     };
     let override_selected = snapshots.is_some() && env_dir.is_some() && pack_warnings.is_empty();
     warnings.extend(pack_warnings);
-    let is_bundled = bundled.canonicalize().is_ok_and(|path| path == pack.dir);
+    let is_bundled = bundled_dir.as_deref() == Some(pack.dir.as_path());
     let view = match view_source(snapshots.is_some(), true, is_bundled) {
         ViewSource::Snapshot => snapshots
             .unwrap()
@@ -1312,6 +1315,7 @@ fn execute_pack_action(
     action: PackAction,
     characters: Option<&Path>,
     bundled: &Path,
+    bundled_entry: &mut Option<PackEntry>,
     snapshots: Option<&PackSnapshots>,
     register: impl FnOnce(&ValidPack) -> Result<PackView, &'static str>,
     save: impl FnOnce(&PackView) -> Result<(), &'static str>,
@@ -1334,7 +1338,10 @@ fn execute_pack_action(
             }
             PackAction::Select(id) => {
                 let candidate = if id == BUNDLED_ID {
-                    Some(packs::revalidate(bundled))
+                    // Cached metadata is only for menu rebuilds, never for activation.
+                    let validated = packs::revalidate(bundled);
+                    *bundled_entry = validated.as_ref().ok().map(packs::menu_entry);
+                    Some(validated)
                 } else {
                     characters.map(|dir| packs::switch_target(dir, &id))
                 };
@@ -1352,7 +1359,7 @@ fn execute_pack_action(
     Some(PackActionOutcome {
         entries: result
             .is_ok()
-            .then(|| packs::menu_entries(characters, bundled)),
+            .then(|| packs::menu_entries(characters, bundled_entry.as_ref())),
         result,
         invalid_target,
     })
@@ -1367,6 +1374,7 @@ fn run_pack_action(app: AppHandle, action: PackAction) {
             action,
             tray.characters.as_deref(),
             &tray.bundled,
+            &mut tray.bundled_entry.lock().unwrap(),
             shell.pack_snapshots.as_ref(),
             |snapshot| {
                 let window = app
@@ -1561,11 +1569,13 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
     let pack_snapshots = data_dir
         .as_deref()
         .and_then(|dir| PackSnapshots::new(dir).ok());
+    let validated_bundle = validate_dir(&bundled);
+    let bundled_entry = validated_bundle.as_ref().ok().map(packs::menu_entry);
     let pack = load_pack(
         &main,
         &settings.prefs,
         data_dir.as_deref(),
-        &bundled,
+        validated_bundle,
         pack_snapshots.as_ref(),
         warnings,
     );
@@ -1659,22 +1669,17 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
     }
     let status = MenuItem::with_id(app, "status", "Đang mở cổng sự kiện", false, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Thoát", true, None::<&str>)?;
+    let pack_entries = packs::menu_entries(characters.as_deref(), bundled_entry.as_ref());
     let character_tray = CharacterTray {
         menu: Submenu::new(app, "Nhân vật", true)?,
         import: MenuItem::with_id(app, IMPORT_PACK, "Nhập gói…", true, None::<&str>)?,
         characters,
         bundled,
+        bundled_entry: Mutex::new(bundled_entry),
         busy: AtomicBool::new(false),
         notice: Mutex::new(None),
     };
-    character_tray.rebuild(
-        app.handle(),
-        &packs::menu_entries(
-            character_tray.characters.as_deref(),
-            &character_tray.bundled,
-        ),
-        pack.selected_id(),
-    )?;
+    character_tray.rebuild(app.handle(), &pack_entries, pack.selected_id())?;
     let speech_tray = bubble::SpeechTray::new(app.handle())?;
     let extended = extended_desktop::Extended::new(app.handle(), prefs)?;
     let menu = Menu::with_items(
@@ -2380,7 +2385,7 @@ mod tests {
         let path =
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../characters/test-pack");
         let pack = super::packs::revalidate(&path).unwrap();
-        let bundled = PackOutput::Loaded {
+        let current = PackOutput::Loaded {
             view: super::packs::pack_view(&pack, |_| String::new()),
             selectable: true,
         };
@@ -2396,12 +2401,12 @@ mod tests {
             w: 320,
             h: 320,
         };
-        assert!(clear_unsupported_dock(&mut prefs, &bundled));
+        assert!(clear_unsupported_dock(&mut prefs, &current));
         assert_eq!(
             resized_position(win, 160, 160, work, prefs.docked),
             (760, 460)
         );
-        assert!(!clear_unsupported_dock(&mut prefs, &bundled));
+        assert!(!clear_unsupported_dock(&mut prefs, &current));
     }
 
     #[test]
@@ -2640,9 +2645,9 @@ mod tests {
         use super::{execute_pack_action, PackAction, ASSET_ERROR};
         let dir = TestDir::new();
         let store = dir.path().join("characters");
-        let bundled =
+        let fixture_path =
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../characters/test-pack");
-        let fixture = u2ac_character_pack::validate_dir(&bundled).unwrap();
+        let fixture = u2ac_character_pack::validate_dir(&fixture_path).unwrap();
         let source = dir.path().join("source");
         for asset in &fixture.files {
             let target = source.join(asset.strip_prefix(&fixture.dir).unwrap());
@@ -2659,8 +2664,17 @@ mod tests {
         u2ac_character_pack::validate_dir(&source).unwrap();
         let register = |_: &super::ValidPack| panic!("must not register without snapshots");
         let save = |_: &super::PackView| panic!("must not save without snapshots");
-        let execute =
-            |action| execute_pack_action(action, Some(&store), &bundled, None, register, save);
+        let execute = |action| {
+            execute_pack_action(
+                action,
+                Some(&store),
+                &dir.path().join("bundled"),
+                &mut None,
+                None,
+                register,
+                save,
+            )
+        };
         assert!(execute(PackAction::Import(None)).is_none());
         for action in [
             PackAction::Import(Some(source.into())),
@@ -2685,9 +2699,11 @@ mod tests {
         };
 
         let dir = TestDir::new();
-        let bundled =
+        let fixture =
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../characters/test-pack");
-        let pack = packs::revalidate(&bundled).unwrap();
+        let store = dir.path().join("characters");
+        u2ac_character_pack::install_pack(&fixture, &store).unwrap();
+        let pack = packs::switch_target(&store, "test-pack").unwrap();
         let snapshots = PackSnapshots::new(dir.path()).unwrap();
         let current = PackOutput::Loaded {
             view: snapshots
@@ -2701,8 +2717,9 @@ mod tests {
         let mut registration_attempted = false;
         let outcome = execute_pack_action(
             PackAction::Select("test-pack".into()),
-            Some(&dir.path().join("characters")),
-            &bundled,
+            Some(&store),
+            &dir.path().join("bundled"),
+            &mut None,
             Some(&snapshots),
             |snapshot| {
                 registration_attempted = true;
@@ -2738,6 +2755,49 @@ mod tests {
     }
 
     #[test]
+    fn pack_actions_reuse_bundle_metadata_until_explicit_validation_fails() {
+        use super::{execute_pack_action, packs, PackAction, PackSnapshots, BUNDLED_ID};
+        use u2ac_character_pack::{install::copy_pack_snapshot, install_pack};
+
+        let dir = TestDir::new();
+        let fixture =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../characters/test-pack");
+        let store = dir.path().join("characters");
+        install_pack(&fixture, &store).unwrap();
+        let bundled = dir.path().join("bundled");
+        let mut source = packs::revalidate(&fixture).unwrap();
+        source.manifest.id = BUNDLED_ID.into();
+        fs::create_dir(&bundled).unwrap();
+        let validated = copy_pack_snapshot(&source, &bundled).unwrap();
+        let mut bundled_entry = Some(packs::menu_entry(&validated));
+        let snapshots = PackSnapshots::new(dir.path()).unwrap();
+
+        // A tray rebuild should not check the file system for the bundle again.
+        fs::remove_file(&validated.files[0]).unwrap();
+        let mut execute = |id: &str| {
+            execute_pack_action(
+                PackAction::Select(id.into()),
+                Some(&store),
+                &bundled,
+                &mut bundled_entry,
+                Some(&snapshots),
+                |snapshot| Ok(packs::pack_view(snapshot, |_| String::new())),
+                |_| Ok(()),
+            )
+            .unwrap()
+        };
+        let entries = execute("test-pack").entries.unwrap();
+        assert!(entries.iter().any(|entry| entry.id == BUNDLED_ID));
+
+        // Explicit selection still validates the files, and the invalid row stays gone.
+        let rejected = execute(BUNDLED_ID);
+        assert!(rejected.result.is_err());
+        assert_eq!(rejected.invalid_target.as_deref(), Some(BUNDLED_ID));
+        let entries = execute("test-pack").entries.unwrap();
+        assert!(!entries.iter().any(|entry| entry.id == BUNDLED_ID));
+    }
+
+    #[test]
     fn invalid_source_removes_its_row_without_rescan() {
         use super::{execute_pack_action, pack_row_state, PackAction, PackSnapshots};
         let dir = TestDir::new();
@@ -2748,6 +2808,7 @@ mod tests {
             PackAction::Select("removed-pack".into()),
             Some(&store),
             &dir.path().join("bundled"),
+            &mut None,
             Some(&snapshots),
             |_| panic!("cannot register an invalid source"),
             |_| panic!("cannot save an invalid source"),

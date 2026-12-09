@@ -58,33 +58,27 @@ class GrowthRollbackTests(unittest.TestCase):
 
 
 class InstalledPackRollbackTests(unittest.TestCase):
-    def test_restore_pre_g4_rose_pack_after_real_install(self):
-        required = ('U2AC_G3_CHECKOUT', 'U2AC_G3_PACK_CLI', 'U2AC_PACK_CLI', 'U2AC_ROSE_ART')
+    def test_restore_pre_g4_rose_pack_from_backup(self):
+        required = ('U2AC_G3_ROSE_PACK', 'U2AC_G3_PACK_CLI', 'U2AC_PACK_CLI')
         if not all(os.environ.get(name) for name in required):
             self.skipTest('set ' + ', '.join(required) + ' for actual pack rollback')
-        g3, old_cli, new_cli, art = (Path(os.environ[name]).resolve(strict=True) for name in required)
+        saved, old_cli, new_cli = (Path(os.environ[name]).resolve(strict=True) for name in required)
         with tempfile.TemporaryDirectory() as tmp:
             profile = Path(tmp)
             data_root = profile / ('Library/Application Support' if sys.platform == 'darwin' else 'data')
             store = data_root / 'io.u2ac.companion/characters'
             pack = store / 'rose-chibi'
-            saved = profile / 'rose-before-g4'
             env = dict(os.environ, HOME=tmp, XDG_DATA_HOME=str(profile / 'data'),
                        XDG_CONFIG_HOME=str(profile / 'config'))
 
-            def run(*command, ok=True, env=env):
+            def run(*command, ok=True):
                 result = subprocess.run(command, env=env, capture_output=True, text=True)
                 self.assertEqual(result.returncode == 0, ok, result.stdout + result.stderr)
                 return result
 
-            def install(checkout, cli):
-                run('sh', checkout / 'tools/install-rose-chibi.sh', art,
-                    env=dict(env, PATH=f'{cli.parent}:{env["PATH"]}'))
-
-            install(g3, old_cli)
-            run(old_cli, 'validate', pack)
-            shutil.copytree(pack, saved)
-            install(ROOT, new_cli)
+            run(old_cli, 'validate', saved)
+            # Recreate the on-disk layout left by an older, pre-bundle release.
+            shutil.copytree(ROOT / 'characters/rose-chibi', pack)
             run(new_cli, 'validate', pack)
             run(old_cli, 'validate', pack, ok=False)
             g4_backup = profile / 'rose-from-g4'

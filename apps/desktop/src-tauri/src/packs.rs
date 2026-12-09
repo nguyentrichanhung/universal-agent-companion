@@ -7,6 +7,7 @@ use u2ac_character_pack::{
     dialogue::Dialogue,
     install::{copy_pack_snapshot, install_pack_then},
     installed_pack_dir, list_packs, validate_dir, PackEntry, PackError, PackView, ValidPack,
+    BUNDLED_ID,
 };
 
 pub use u2ac_character_pack::pack_view;
@@ -128,13 +129,23 @@ pub fn select_pack(
     active: Option<&str>,
     bundled: &Path,
 ) -> Result<(ValidPack, Vec<String>), Vec<String>> {
+    select_pack_with_bundled(env_dir, data_dir, active, || validate_dir(bundled))
+}
+
+pub fn select_pack_with_bundled(
+    env_dir: Option<&Path>,
+    data_dir: &Path,
+    active: Option<&str>,
+    bundled: impl FnOnce() -> Result<ValidPack, Vec<PackError>>,
+) -> Result<(ValidPack, Vec<String>), Vec<String>> {
     let mut warnings = Vec::new();
     if let Some(dir) = env_dir {
-        if let Some(pack) = candidate(dir, "Gói nhân vật thử nghiệm", &mut warnings) {
+        if let Some(pack) = candidate(validate_dir(dir), "Gói nhân vật thử nghiệm", &mut warnings)
+        {
             return Ok((pack, warnings));
         }
     }
-    if let Some(id) = active {
+    if let Some(id) = active.filter(|id| *id != BUNDLED_ID) {
         match installed_pack(&data_dir.join("characters"), id, usize::MAX) {
             Ok(pack) => return Ok((pack, warnings)),
             Err(reasons) => warnings.extend(
@@ -144,14 +155,18 @@ pub fn select_pack(
             ),
         }
     }
-    match candidate(bundled, "Gói nhân vật đi kèm", &mut warnings) {
+    match candidate(bundled(), "Gói nhân vật đi kèm", &mut warnings) {
         Some(pack) => Ok((pack, warnings)),
         None => Err(warnings),
     }
 }
 
-fn candidate(dir: &Path, label: &str, warnings: &mut Vec<String>) -> Option<ValidPack> {
-    match validate_dir(dir) {
+fn candidate(
+    result: Result<ValidPack, Vec<PackError>>,
+    label: &str,
+    warnings: &mut Vec<String>,
+) -> Option<ValidPack> {
+    match result {
         Ok(pack) => Some(pack),
         Err(errors) => {
             warnings.extend(
@@ -281,11 +296,18 @@ pub fn publish_switch(
     }
 }
 
-pub fn menu_entries(characters: Option<&Path>, bundled: &Path) -> Vec<PackEntry> {
-    let mut entries = characters.map(list_packs).unwrap_or_default();
-    if let Ok(pack) = validate_dir(bundled) {
-        entries.push(pack.manifest.into());
+pub fn menu_entry(pack: &ValidPack) -> PackEntry {
+    PackEntry {
+        id: pack.manifest.id.clone(),
+        name: pack.manifest.name.clone(),
+        version: pack.manifest.version.clone(),
     }
+}
+
+pub fn menu_entries(characters: Option<&Path>, bundled: Option<&PackEntry>) -> Vec<PackEntry> {
+    let mut entries = characters.map(list_packs).unwrap_or_default();
+    entries.retain(|entry| entry.id != BUNDLED_ID);
+    entries.extend(bundled.cloned());
     entries
 }
 
@@ -295,6 +317,29 @@ mod tests {
     use crate::test_dir::TestDir;
     use std::time::Duration;
     use u2ac_character_pack::{install_pack, recover};
+
+    #[test]
+    fn installed_copy_of_bundled_id_is_hidden_and_bundled_wins() {
+        let data = TestDir::new();
+        let characters = data.path().join("characters");
+        let bundled = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../characters/rose-chibi");
+        // Model an install left by an older version, bypassing today's reserved-ID check.
+        let installed = characters.join("rose-chibi");
+        fs::create_dir(&characters).unwrap();
+        assert!(std::process::Command::new("cp")
+            .arg("-R")
+            .args([&bundled, &installed])
+            .status()
+            .unwrap()
+            .success());
+
+        let (pack, warnings) = select_pack(None, data.path(), Some(BUNDLED_ID), &bundled).unwrap();
+        let entries = menu_entries(Some(&characters), Some(&menu_entry(&pack)));
+        assert_eq!(entries.iter().filter(|e| e.id == BUNDLED_ID).count(), 1);
+        assert_eq!(pack.dir, bundled.canonicalize().unwrap());
+        assert!(warnings.is_empty());
+        assert!(installed.join("manifest.json").is_file());
+    }
 
     #[test]
     fn user_reasons_hide_paths_and_cap() {

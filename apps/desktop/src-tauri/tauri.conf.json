@@ -69,7 +69,7 @@
       "icons/icon.ico"
     ],
     "resources": {
-      "../../../characters/test-pack/": "resources/test-pack/"
+      "../../../characters/rose-chibi/": "resources/rose-chibi/"
     }
   }
 }

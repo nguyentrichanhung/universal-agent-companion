@@ -8,7 +8,7 @@ use u2ac_character_pack::{
 fn rose_growth_content() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
     let manifest = load_manifest(
-        &fs::read_to_string(root.join("schemas/examples/rose-chibi.manifest.v1.json")).unwrap(),
+        &fs::read_to_string(root.join("characters/rose-chibi/manifest.json")).unwrap(),
     )
     .unwrap();
     let dialogue: Dialogue = serde_json::from_slice(
