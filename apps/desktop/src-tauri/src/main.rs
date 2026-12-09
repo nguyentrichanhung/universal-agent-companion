@@ -5,6 +5,8 @@ mod extended_desktop;
 #[path = "growth/commands.rs"]
 mod growth_commands;
 mod keyboard;
+#[cfg(target_os = "macos")]
+mod mac_drag;
 #[cfg(any(test, target_os = "macos"))]
 mod macos_geometry;
 mod notebook;
@@ -330,6 +332,8 @@ fn set_avatar_visibility(
     } else {
         #[cfg(target_os = "linux")]
         x11_drag::cancel();
+        #[cfg(target_os = "macos")]
+        FLING_GENERATION.begin();
         let _ = keyboard::release(window);
         let _ = shell.bubble.hard_hide();
         // Revoke forecast permission before the native window can disappear.
@@ -932,7 +936,7 @@ fn start_drag(window: WebviewWindow, id: u32) -> Result<(), &'static str> {
     #[cfg(target_os = "linux")]
     let result = x11_drag::start(&window, id);
     #[cfg(target_os = "macos")]
-    let result = start_macos_drag(&window, id);
+    let result = mac_drag::start(&window, id);
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     let result = {
         let _ = id;
@@ -990,65 +994,14 @@ fn finish_drag(window: &WebviewWindow, id: u32, velocity: (f64, f64)) {
         Some(drag::fling_path(start, velocity, size, work, reduced))
     })()
     .unwrap_or_default();
+    #[cfg(target_os = "linux")]
     if path.is_empty() {
         emit_drag_released(window, id, false);
-        return;
+    } else {
+        x11_drag::play_fling(window, id, path);
     }
-    #[cfg(target_os = "linux")]
-    x11_drag::play_fling(window, id, path);
     #[cfg(target_os = "macos")]
-    {
-        let generation = FLING_GENERATION.begin();
-        let window = window.clone();
-        thread::spawn(move || {
-            for (x, y) in path {
-                thread::sleep(DRAG_FRAME);
-                if !FLING_GENERATION.is_current(generation) || !window.is_visible().unwrap_or(false)
-                {
-                    return;
-                }
-                let _ = window.set_position(avatar_position(x, y));
-            }
-            if FLING_GENERATION.is_current(generation) {
-                emit_drag_released(&window, id, true);
-            }
-        });
-    }
-}
-
-// Until the app-driven macOS driver lands, finish the native move without inertia.
-#[cfg(target_os = "macos")]
-fn start_macos_drag(window: &WebviewWindow, id: u32) -> Result<(), &'static str> {
-    let generation = FLING_GENERATION.begin();
-    window
-        .start_dragging()
-        .map_err(|_| "Không kéo được cửa sổ")?;
-    let window = window.clone();
-    thread::spawn(move || {
-        while FLING_GENERATION.is_current(generation) && window.is_visible().unwrap_or(false) {
-            if !primary_button_held() {
-                let released = window.clone();
-                let _ = window.run_on_main_thread(move || {
-                    if FLING_GENERATION.is_current(generation) {
-                        finish_drag(&released, id, (0.0, 0.0));
-                    }
-                });
-                break;
-            }
-            thread::sleep(DRAG_FRAME);
-        }
-    });
-    Ok(())
-}
-
-#[cfg(target_os = "macos")]
-fn primary_button_held() -> bool {
-    #[link(name = "CoreGraphics", kind = "framework")]
-    extern "C" {
-        fn CGEventSourceButtonState(state_id: i32, button: u32) -> bool;
-    }
-    // SAFETY: Both arguments are valid CoreGraphics enum values; no pointers are involved.
-    unsafe { CGEventSourceButtonState(0, 0) } // CombinedSessionState, Left
+    mac_drag::play_fling(window, id, path);
 }
 
 const POSE_MENU_PREFIX: &str = "pose-menu:";
@@ -1125,6 +1078,10 @@ fn set_click_through(app: &AppHandle, value: Option<bool>) {
             #[cfg(target_os = "linux")]
             if next {
                 x11_drag::cancel();
+            }
+            #[cfg(target_os = "macos")]
+            if next {
+                FLING_GENERATION.begin();
             }
             let updated = {
                 let mut settings = shell.settings.lock().unwrap();
