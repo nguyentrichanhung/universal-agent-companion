@@ -2,8 +2,9 @@
 
 ## Rose trong bản cài và icon
 
-- Bằng chứng hiện có: kiểm bố cục gói `.deb` bằng `tools/package/check-layout.sh`; bản `.deb` build cục bộ khoảng 51,9 MiB; CI macOS đạt cho thay đổi quán tính.
-- Chưa kiểm trên máy thật: cài sạch và nâng cấp từ 0.3.0 đã cài Rose bằng script; icon trong launcher, Dock và khay. pending controller isolated check.
+- Bằng chứng đóng gói: bản `.deb` dựng cục bộ ngày 09/12 có kích thước 54.404.566 byte (51,88 MiB). Lệnh `dpkg-deb -c` cho thấy `usr/lib/U2AC/resources/rose-chibi/manifest.json`, giấy phép Rose, hội thoại, 92 tệp WebP và 1.272 tệp MP3; không có `resources/test-pack` hoặc tệp quyền sở hữu giọng nói. Lệnh `tools/package/check-layout.sh deb` kết thúc với mã 0.
+- Bằng chứng CI: các tác vụ Linux và macOS đạt cho thay đổi gói Rose và thay đổi kéo/quán tính; xem [lượt kiểm gói Rose](https://github.com/nguyentrichanhung/universal-agent-companion/actions/runs/48228228106) và [lượt kiểm kéo/quán tính](https://github.com/nguyentrichanhung/universal-agent-companion/actions/runs/48236499819) (macOS dựng, kiểm thử và kiểm bố cục `.dmg` sau khi gộp gói Rose). Lượt kiểm đầy đủ tương đương CI Linux cho thay đổi tài liệu này chưa kiểm.
+- Chưa kiểm trên máy thật: cài sạch và nâng cấp từ 0.3.0 đã cài Rose bằng script; icon trong launcher, Dock và khay.
 
 ## Chủ đề sáng/tối
 
@@ -22,7 +23,7 @@ Kiểm trên Linux X11 với bản dựng từ mã nguồn, không dùng bản 0
 | Thao tác | Kết quả mong đợi | Trạng thái |
 | --- | --- | --- |
 | Kéo rồi thả chậm | Rose nảy tại chỗ, không trượt. | chưa kiểm (chờ kiểm trên máy thật) |
-| Ném sang phải, sang trái, lên trên và xuống dưới | Rose trượt tối đa 70 px logic mỗi trục, dừng ở mép vùng làm việc. | chưa kiểm (chờ kiểm trên máy thật) |
+| Ném sang phải, sang trái, lên trên và xuống dưới | Rose trượt tối đa 70 px logic mỗi trục, luôn trong vùng làm việc; chỉ dừng ở mép nếu quỹ đạo chạm tới mép. | chưa kiểm (chờ kiểm trên máy thật) |
 | Ném về mép trái từ trong khoảng 24 px logic | Rose trượt, nảy rồi nấp ở mép trái; vẫn thấy Rose ló ra ở mép. | chưa kiểm (chờ kiểm trên máy thật) |
 | Bắt đầu kéo lại khi Rose đang trượt | Rose ngừng trượt và đi theo lần kéo mới. | chưa kiểm (chờ kiểm trên máy thật) |
 | Bật giảm chuyển động rồi ném | Rose không trượt. | chưa kiểm (chờ kiểm trên máy thật) |
@@ -35,7 +36,7 @@ Dùng bản `.dmg` từ CI. Chờ kiểm tra trong phiên riêng.
 | Thao tác | Kết quả mong đợi | Trạng thái |
 | --- | --- | --- |
 | Kéo rồi thả chậm | Rose nảy tại chỗ, không trượt. | chưa kiểm trên Mac (chờ chủ dự án) |
-| Ném sang phải, sang trái, lên trên và xuống dưới | Rose trượt tối đa 70 px logic mỗi trục, dừng ở mép vùng làm việc. | chưa kiểm trên Mac (chờ chủ dự án) |
+| Ném sang phải, sang trái, lên trên và xuống dưới | Rose trượt tối đa 70 px logic mỗi trục, luôn trong vùng làm việc; chỉ dừng ở mép nếu quỹ đạo chạm tới mép. | chưa kiểm trên Mac (chờ chủ dự án) |
 | Ném về mép trái từ trong khoảng 24 px logic | Rose trượt, nảy rồi nấp ở mép trái; vẫn thấy Rose ló ra ở mép. | chưa kiểm trên Mac (chờ chủ dự án) |
 | Bắt đầu kéo lại khi Rose đang trượt | Rose ngừng trượt và đi theo lần kéo mới. | chưa kiểm trên Mac (chờ chủ dự án) |
 | Bật giảm chuyển động rồi ném | Rose không trượt. | chưa kiểm trên Mac (chờ chủ dự án) |
