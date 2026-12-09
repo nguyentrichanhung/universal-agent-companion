@@ -915,6 +915,12 @@ static FLING_GENERATION: std::sync::LazyLock<drag::FlingGen> =
 fn start_drag(window: WebviewWindow, id: u32) -> Result<(), &'static str> {
     require_window(&window, "main")?;
     let shell = window.state::<Shell>();
+    // On Mac this synchronous WebKit command and click-through changes run on
+    // the event loop. Reject queued starts before claiming a token or undocking.
+    #[cfg(target_os = "macos")]
+    if shell.settings.lock().unwrap().prefs.click_through {
+        return Err("Không kéo được cửa sổ");
+    }
     window
         .state::<Mutex<GrowthService>>()
         .lock()

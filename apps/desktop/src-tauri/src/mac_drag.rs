@@ -95,21 +95,25 @@ pub fn start(window: &WebviewWindow, id: u32) -> Result<(), &'static str> {
             tracker.push(0, pointer);
             loop {
                 thread::sleep(DRAG_FRAME);
-                if !FLING_GENERATION.is_current(generation) {
+                if !FLING_GENERATION.is_current(generation) || !window.is_visible().unwrap_or(false)
+                {
                     return;
                 }
-                if !window.is_visible().unwrap_or(false) {
-                    break;
-                }
-                let Some(pointer) = pointer_position() else {
-                    break;
-                };
+                let pointer = pointer_position();
                 let held = primary_button_held();
+                let Some(pointer) = pointer else {
+                    if held {
+                        continue;
+                    }
+                    // Button-up is confirmed, but there's no final velocity sample.
+                    finish_drag(&window, id, (0.0, 0.0));
+                    return;
+                };
                 let now = started.elapsed().as_millis() as u64;
                 tracker.push(now, pointer);
                 if let Some(position) = anchor.follow(pointer) {
                     if move_window(&window, generation, position).is_err() {
-                        break;
+                        return;
                     }
                 }
                 if !held {
@@ -117,9 +121,6 @@ pub fn start(window: &WebviewWindow, id: u32) -> Result<(), &'static str> {
                     return;
                 }
             }
-            let _ = on_current(&window, generation, move |window| {
-                emit_drag_released(window, id, false);
-            });
         })
         .map_err(|_| FAILED)?;
     Ok(())
