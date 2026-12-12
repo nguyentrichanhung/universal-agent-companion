@@ -3,7 +3,10 @@ use crate::{
     prefs::ProactiveLevel,
 };
 use serde::{Deserialize, Serialize};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{
+    atomic::{AtomicU32, Ordering},
+    mpsc, Mutex,
+};
 
 pub const WALK_SPEED: f64 = 90.0;
 pub const WALK_FRAME_MS: u64 = 33;
@@ -16,6 +19,25 @@ pub enum RoamKind {
     Follow,
     Approach,
     Home,
+}
+
+pub fn roam_allowed(
+    level: ProactiveLevel,
+    reduced: bool,
+    docked: bool,
+    visible: bool,
+) -> Result<(), &'static str> {
+    if level == ProactiveLevel::Off {
+        Err("off")
+    } else if reduced {
+        Err("reduced")
+    } else if docked {
+        Err("docked")
+    } else if !visible {
+        Err("hidden")
+    } else {
+        Ok(())
+    }
 }
 
 pub fn roam_target(
@@ -173,10 +195,102 @@ impl RoamGen {
     }
 }
 
+#[derive(Default)]
+pub struct RoamState {
+    pub gen: RoamGen,
+    home: Mutex<Option<(i32, i32)>>,
+    playback: Mutex<Option<(u32, mpsc::Sender<()>)>>,
+}
+
+impl RoamState {
+    pub fn user_moved(&self, position: (i32, i32)) {
+        *self.home.lock().unwrap() = Some(position);
+    }
+
+    pub fn home(&self) -> Option<(i32, i32)> {
+        *self.home.lock().unwrap()
+    }
+
+    pub fn start(&self) -> (u32, mpsc::Receiver<()>) {
+        let mut playback = self.playback.lock().unwrap();
+        let generation = self.gen.start();
+        let (send, receive) = mpsc::channel();
+        *playback = Some((generation, send));
+        (generation, receive)
+    }
+
+    pub fn is_playing(&self) -> bool {
+        self.playback.lock().unwrap().is_some()
+    }
+
+    pub fn acknowledge_frame(&self, generation: u32) -> bool {
+        self.playback
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|(active, timer)| *active == generation && timer.send(()).is_ok())
+    }
+
+    pub fn finish(&self, generation: u32) -> bool {
+        self.stop(Some(generation)).is_some()
+    }
+
+    pub fn cancel(&self) -> Option<u32> {
+        self.stop(None)
+    }
+
+    fn stop(&self, generation: Option<u32>) -> Option<u32> {
+        let mut playback = self.playback.lock().unwrap();
+        let active = playback.as_ref()?.0;
+        if generation.is_some_and(|expected| expected != active) {
+            return None;
+        }
+        self.gen.cancel();
+        *playback = None;
+        Some(active)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::{body::Rect, prefs::ProactiveLevel::*};
+
+    #[test]
+    fn roam_allowed_rejects_disabled_motion_and_hidden_or_docked_windows() {
+        assert_eq!(roam_allowed(Off, true, true, false), Err("off"));
+        assert_eq!(roam_allowed(Light, true, true, false), Err("reduced"));
+        assert_eq!(roam_allowed(Medium, false, true, false), Err("docked"));
+        assert_eq!(roam_allowed(Strong, false, false, false), Err("hidden"));
+        assert_eq!(roam_allowed(Light, false, false, true), Ok(()));
+    }
+
+    #[test]
+    fn home_after_user_move() {
+        let roam = RoamState::default();
+        roam.user_moved((55, 88));
+        let (generation, timer) = roam.start();
+        assert!(roam.acknowledge_frame(generation));
+        assert_eq!(timer.try_recv(), Ok(()));
+        assert!(roam.finish(generation));
+        assert_eq!(timer.try_recv(), Err(mpsc::TryRecvError::Disconnected));
+        assert_eq!(roam.home(), Some((55, 88)));
+        roam.user_moved((23, 40));
+        assert_eq!(roam.home(), Some((23, 40)));
+    }
+
+    #[test]
+    fn cancelling_playback_disconnects_timer_and_rejects_queued_frames() {
+        let roam = RoamState::default();
+        let (generation, timer) = roam.start();
+        assert_eq!(roam.cancel(), Some(generation));
+        assert_eq!(timer.try_recv(), Err(mpsc::TryRecvError::Disconnected));
+        let (next, _) = roam.start();
+        assert!(!roam.gen.is_current(generation));
+        assert!(!roam.acknowledge_frame(generation));
+        assert!(!roam.finish(generation));
+        assert!(roam.gen.is_current(next));
+    }
 
     const WORK: Rect = Rect {
         x: 0,

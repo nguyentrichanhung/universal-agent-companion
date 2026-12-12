@@ -16,7 +16,7 @@ use crate::{mac_screen, macos_geometry, GrowthService};
 use {crate::work_rect, tauri::LogicalPosition, u2ac_desktop::body::still_docked};
 
 use crate::{
-    avatar_position, cancel_native_drag, require_window, size_fits_work_area,
+    avatar_position, cancel_native_drag, cancel_roam, require_window, size_fits_work_area,
     sync_avatar_visibility, window_rect, Shell, PREFS_EVENT,
 };
 
@@ -334,6 +334,7 @@ pub fn nudge_window(
     if !nudge_ok(dx, dy) {
         return Err("Bước di chuyển quá lớn");
     }
+    cancel_roam(window.app_handle());
     let monitor = window
         .current_monitor()
         .map_err(|_| "Không tìm được màn hình")?
@@ -380,6 +381,7 @@ pub fn nudge_window(
     window
         .set_position(avatar_position(x, y))
         .map_err(|_| "Không di chuyển được cửa sổ")?;
+    shell.roam.user_moved((x, y));
     let updated = {
         let mut settings = shell.settings.lock().unwrap();
         if settings.prefs.docked.is_some_and(|side| !keeps_dock(side)) {

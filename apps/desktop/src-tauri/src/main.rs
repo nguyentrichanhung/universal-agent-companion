@@ -46,7 +46,8 @@ use u2ac_desktop::{
     ingress::{self, ControlMsg, EventInbox},
     notice::{self, NOTICE_WINDOW},
     packs::{self, PackSnapshots, ASSET_ERROR},
-    prefs::{self, Prefs},
+    prefs::{self, Prefs, ProactiveLevel},
+    roam::{roam_allowed, roam_target, walk_path, RoamKind, RoamState, WALK_FRAME_MS, WALK_SPEED},
     runtime::Runtime,
     user_idle::platform_idle_ms,
 };
@@ -83,6 +84,7 @@ struct Shell {
     bubble: bubble::Bubble,
     speech_tray: bubble::SpeechTray,
     proactive_tray: proactive_tray::ProactiveTray,
+    roam: RoamState,
     extended: extended_desktop::Extended,
     #[cfg(target_os = "linux")]
     resize_position: Mutex<Option<(tauri::PhysicalSize<u32>, PhysicalPosition<i32>)>>,
@@ -334,6 +336,7 @@ fn set_avatar_visibility(
     if visible {
         window.show()?;
     } else {
+        cancel_roam(app);
         cancel_native_drag(window);
         let _ = keyboard::release(window);
         let _ = shell.bubble.hard_hide();
@@ -721,6 +724,9 @@ fn change_motion(app: &AppHandle, on: bool) {
         settings.changed();
         settings.prefs.clone()
     };
+    if on {
+        cancel_roam(app);
+    }
     sync_notices(app);
     let _ = shell.motion.set_checked(on);
     let _ = app.emit(PREFS_EVENT, updated);
@@ -779,6 +785,227 @@ fn avatar_position(x: i32, y: i32) -> Position {
     PhysicalPosition::new(x, y).into()
 }
 
+fn avatar_origin(window: &WebviewWindow) -> tauri::Result<(i32, i32)> {
+    let position = window.outer_position()?;
+    #[cfg(target_os = "macos")]
+    return Ok(macos_geometry::point_origin(
+        position,
+        window.scale_factor()?,
+    ));
+    #[cfg(not(target_os = "macos"))]
+    Ok((position.x, position.y))
+}
+
+fn save_avatar_position(shell: &Shell, (x, y): (i32, i32)) {
+    let mut settings = shell.settings.lock().unwrap();
+    let prefs = &mut settings.prefs;
+    let in_points = cfg!(target_os = "macos");
+    if (prefs.x, prefs.y, prefs.position_in_points) != (Some(x), Some(y), in_points) {
+        (prefs.x, prefs.y, prefs.position_in_points) = (Some(x), Some(y), in_points);
+        settings.changed();
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Facing {
+    Left,
+    Right,
+}
+
+#[derive(Serialize)]
+struct RoamStarted {
+    generation: u32,
+    facing: Facing,
+    duration_ms: u64,
+}
+
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum RoamEndReason {
+    Arrived,
+    Cancelled,
+}
+
+fn emit_roam_ended(app: &AppHandle, generation: u32, reason: RoamEndReason) {
+    #[derive(Clone, Serialize)]
+    struct RoamEnded {
+        generation: u32,
+        reason: RoamEndReason,
+    }
+    let _ = app.emit_to(
+        "main",
+        "u2ac://roam-ended",
+        RoamEnded { generation, reason },
+    );
+}
+
+fn cancel_roam(app: &AppHandle) {
+    if let Some(generation) = app.state::<Shell>().roam.cancel() {
+        emit_roam_ended(app, generation, RoamEndReason::Cancelled);
+    }
+}
+
+fn roam_policy(window: &WebviewWindow, shell: &Shell) -> Result<ProactiveLevel, &'static str> {
+    let visible =
+        shell.avatar_visible.load(Ordering::Relaxed) && window.is_visible().unwrap_or(false);
+    let (level, click_through) = {
+        let settings = shell.settings.lock().unwrap();
+        let prefs = &settings.prefs;
+        roam_allowed(
+            prefs.proactive_level,
+            shell.bubble.reduced(prefs),
+            prefs.docked.is_some(),
+            visible,
+        )?;
+        (prefs.proactive_level, prefs.click_through)
+    };
+    if click_through {
+        return Err("click-through");
+    }
+    let runtime = shell.presentation.lock().unwrap();
+    use PresentationState::*;
+    if runtime.1.source == Source::Live
+        && matches!(
+            runtime.1.state,
+            Processing
+                | Planning
+                | Working
+                | Coding
+                | Reading
+                | Searching
+                | Terminal
+                | Testing
+                | MultiAgent
+        )
+    {
+        return Err("busy");
+    }
+    Ok(level)
+}
+
+#[tauri::command]
+fn roam(
+    window: WebviewWindow,
+    shell: tauri::State<'_, Shell>,
+    kind: RoamKind,
+) -> Result<RoamStarted, &'static str> {
+    require_window(&window, "main")?;
+    let level = roam_policy(&window, &shell)?;
+    let monitor = window
+        .current_monitor()
+        .ok()
+        .flatten()
+        .ok_or("no-monitor")?;
+    let win = window_rect(&window).map_err(|_| "no-position")?;
+    #[cfg(target_os = "macos")]
+    let (win, work) = (
+        macos_geometry::point_rect(win, window.scale_factor().map_err(|_| "no-position")?),
+        mac_screen(&monitor).work,
+    );
+    #[cfg(not(target_os = "macos"))]
+    let work = work_rect(&monitor);
+    let cursor = if matches!(kind, RoamKind::Follow | RoamKind::Approach) {
+        let position = window.cursor_position().map_err(|_| "no-cursor")?;
+        // Tao reports the global cursor in primary-screen backing pixels on macOS.
+        #[cfg(target_os = "macos")]
+        let position = position.to_logical::<f64>(
+            window
+                .primary_monitor()
+                .ok()
+                .flatten()
+                .ok_or("no-monitor")?
+                .scale_factor(),
+        );
+        Some((position.x.round() as i32, position.y.round() as i32))
+    } else {
+        None
+    };
+    let start = (win.x, win.y);
+    let home = shell.roam.home().unwrap_or(start);
+    const ROLL_STEPS: u128 = 1 << 53;
+    let roll = (uuid::Uuid::new_v4().as_u128() % ROLL_STEPS) as f64 / ROLL_STEPS as f64;
+    let end = roam_target(level, kind, win, work, home, cursor, roll).ok_or("no-target")?;
+    // A manual drop may leave part of the window outside the work area.
+    let legal_start = resized_position(win, win.w, win.h, work, None);
+    let path = if legal_start == end && start != end {
+        vec![end]
+    } else {
+        walk_path(legal_start, end, WALK_SPEED, WALK_FRAME_MS)
+    };
+    if path.is_empty() {
+        return Err("no-path");
+    }
+    let duration_ms = (path.len() as u64 + 1) * WALK_FRAME_MS;
+    cancel_roam(window.app_handle());
+    let (generation, timer) = shell.roam.start();
+    let target = window.clone();
+    if thread::Builder::new()
+        .spawn(move || {
+            // Wait for each main-thread frame before arming the next. Ending the roam drops
+            // the channel sender, waking the timer even if it is between frames.
+            for position in path.into_iter().map(Some).chain([None]) {
+                if timer.recv_timeout(Duration::from_millis(WALK_FRAME_MS))
+                    != Err(mpsc::RecvTimeoutError::Timeout)
+                {
+                    return;
+                }
+                let frame = target.clone();
+                if target
+                    .run_on_main_thread(move || play_roam_frame(&frame, generation, position))
+                    .is_err()
+                {
+                    if target.state::<Shell>().roam.finish(generation) {
+                        emit_roam_ended(target.app_handle(), generation, RoamEndReason::Cancelled);
+                    }
+                    return;
+                }
+                if timer.recv().is_err() {
+                    return;
+                }
+            }
+        })
+        .is_err()
+    {
+        shell.roam.finish(generation);
+        return Err("no-timer");
+    }
+    Ok(RoamStarted {
+        generation,
+        facing: if end.0 < start.0 {
+            Facing::Left
+        } else {
+            Facing::Right
+        },
+        duration_ms,
+    })
+}
+
+fn play_roam_frame(window: &WebviewWindow, generation: u32, position: Option<(i32, i32)>) {
+    let shell = window.state::<Shell>();
+    if !shell.roam.gen.is_current(generation) {
+        return;
+    }
+    if roam_policy(window, &shell).is_err() {
+        cancel_roam(window.app_handle());
+    } else if let Some((x, y)) = position {
+        if !shell.roam.gen.is_current(generation) {
+            return;
+        }
+        if window.set_position(avatar_position(x, y)).is_ok() {
+            shell.roam.acknowledge_frame(generation);
+        } else {
+            cancel_roam(window.app_handle());
+        }
+    } else if shell.roam.finish(generation) {
+        // Give the native window loop a frame to apply the last requested move.
+        if let Ok(position) = avatar_origin(window) {
+            save_avatar_position(&shell, position);
+        }
+        emit_roam_ended(window.app_handle(), generation, RoamEndReason::Arrived);
+    }
+}
+
 fn monitor_dock_target(
     win: Rect,
     monitor: &tauri::Monitor,
@@ -830,6 +1057,7 @@ fn dock_on_drop(
     if !FLING_GENERATION.take_drop(id) {
         return Err("drop-cancelled");
     }
+    cancel_roam(window.app_handle());
     let monitors = window
         .available_monitors()
         .map_err(|_| "Không tìm được màn hình")?;
@@ -883,6 +1111,9 @@ fn dock_on_drop(
             .set_position(avatar_position(x, y))
             .map_err(|_| "Không di chuyển được cửa sổ")?;
     }
+    shell
+        .roam
+        .user_moved(target.map_or((win.x, win.y), |(_, x, y)| (x, y)));
     let side = target.map(|(side, _, _)| side);
     let (updated, new_snap) = {
         let mut settings = shell.settings.lock().unwrap();
@@ -951,6 +1182,7 @@ fn cancel_native_drag(window: &WebviewWindow) {
 fn drag_button(window: WebviewWindow, id: u32, pressed: bool) -> Result<(), &'static str> {
     require_window(&window, "main")?;
     if pressed {
+        cancel_roam(window.app_handle());
         if !drag_policy(&window).0 {
             return Err(drag::DRAG_FAILED);
         }
@@ -966,6 +1198,7 @@ fn drag_button(window: WebviewWindow, id: u32, pressed: bool) -> Result<(), &'st
 #[tauri::command]
 fn start_drag(window: WebviewWindow, id: u32) -> Result<(), &'static str> {
     require_window(&window, "main")?;
+    cancel_roam(window.app_handle());
     if !drag_policy(&window).0 {
         return Err(drag::DRAG_FAILED);
     }
@@ -1013,6 +1246,9 @@ fn start_drag(window: WebviewWindow, id: u32) -> Result<(), &'static str> {
 fn complete_drag(window: &WebviewWindow, generation: u32, id: u32, flung: bool) {
     if !FLING_GENERATION.complete(generation, id) {
         return;
+    }
+    if let Ok(position) = avatar_origin(window) {
+        window.state::<Shell>().roam.user_moved(position);
     }
     #[derive(Clone, Serialize)]
     struct Release {
@@ -1175,6 +1411,7 @@ fn set_click_through(app: &AppHandle, value: Option<bool>) {
         let next = value.unwrap_or_else(|| !shell.settings.lock().unwrap().prefs.click_through);
         if window.set_ignore_cursor_events(next).is_ok() {
             if next {
+                cancel_roam(app);
                 cancel_native_drag(&window);
             }
             let updated = {
@@ -1508,6 +1745,7 @@ fn finish_pack_action(
     let shell = app.state::<Shell>();
     let tray = &shell.character_tray;
     let notice = packs::publish_switch(imported, result, |view| {
+        cancel_roam(app);
         let _ = shell.bubble.hard_hide();
         let active_pack = (view.id != BUNDLED_ID).then(|| view.id.clone());
         let output = PackOutput::Loaded {
@@ -1685,6 +1923,7 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
             .primary_monitor()?
             .or_else(|| monitors.first().cloned()),
     };
+    let roam = RoamState::default();
     if let Some(monitor) = monitor {
         #[cfg(target_os = "macos")]
         let (work, scale) = (mac_screen(&monitor).work, 1.0);
@@ -1697,6 +1936,7 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
         resize_avatar(&main, size)?;
         // A hidden window can still have the initial monitor's backing scale here.
         main.set_position(avatar_position(position.x, position.y))?;
+        roam.user_moved((position.x, position.y));
         #[cfg(target_os = "macos")]
         if settings.prefs.x.zip(settings.prefs.y).is_some() {
             settings.prefs.position_in_points = true;
@@ -1706,6 +1946,9 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
         let side = 320.0 * settings.prefs.scale;
         resize_avatar(&main, LogicalSize::new(side, side))?;
         main.center()?;
+        if let Ok(position) = avatar_origin(&main) {
+            roam.user_moved(position);
+        }
     }
     if settings.prefs != old_prefs {
         settings.changed();
@@ -1804,6 +2047,7 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
         bubble: bubble::Bubble::default(),
         speech_tray,
         proactive_tray,
+        roam,
         extended,
         #[cfg(target_os = "linux")]
         resize_position: Mutex::new(None),
@@ -1860,7 +2104,18 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
             }
             id if id == IMPORT_PACK || id.starts_with(PACK_ITEM_PREFIX) => pack_menu_event(app, id),
             id if id.starts_with("proactive:") => {
-                proactive_tray::ProactiveTray::handle_event(app, id)
+                proactive_tray::ProactiveTray::handle_event(app, id);
+                if app
+                    .state::<Shell>()
+                    .settings
+                    .lock()
+                    .unwrap()
+                    .prefs
+                    .proactive_level
+                    == ProactiveLevel::Off
+                {
+                    cancel_roam(app);
+                }
             }
             id if extended_desktop::tray_event(app, id) => (),
             id => bubble::SpeechTray::handle_event(app, id),
@@ -2086,6 +2341,7 @@ fn main() -> tauri::Result<()> {
             preview_pose,
             play_demo,
             set_reduced_motion,
+            roam,
             drag_button,
             start_drag,
             dock_on_drop,
@@ -2151,25 +2407,22 @@ fn main() -> tauri::Result<()> {
                 match event {
                     WindowEvent::Focused(focused) => keyboard::on_focus(window, *focused),
                     WindowEvent::Moved(_position) => {
-                        #[cfg(target_os = "macos")]
-                        let position = window
-                            .outer_position()
-                            .ok()
-                            .zip(window.scale_factor().ok())
-                            .map(|(position, scale)| macos_geometry::point_origin(position, scale));
-                        #[cfg(not(target_os = "macos"))]
-                        let position = Some((_position.x, _position.y));
-                        if let (Some(shell), Some((x, y))) = (window.try_state::<Shell>(), position)
+                        if let Some(shell) = window
+                            .try_state::<Shell>()
+                            .filter(|shell| !shell.roam.is_playing())
                         {
-                            let mut settings = shell.settings.lock().unwrap();
-                            let prefs = &mut settings.prefs;
-                            let in_points = cfg!(target_os = "macos");
-                            if (prefs.x, prefs.y, prefs.position_in_points)
-                                != (Some(x), Some(y), in_points)
-                            {
-                                (prefs.x, prefs.y, prefs.position_in_points) =
-                                    (Some(x), Some(y), in_points);
-                                settings.changed();
+                            #[cfg(target_os = "macos")]
+                            let position = window
+                                .outer_position()
+                                .ok()
+                                .zip(window.scale_factor().ok())
+                                .map(|(position, scale)| {
+                                    macos_geometry::point_origin(position, scale)
+                                });
+                            #[cfg(not(target_os = "macos"))]
+                            let position = Some((_position.x, _position.y));
+                            if let Some(position) = position {
+                                save_avatar_position(&shell, position);
                             }
                         }
                         sync_notices(window.app_handle());

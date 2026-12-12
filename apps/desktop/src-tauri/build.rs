@@ -11,6 +11,7 @@ fn main() {
             "set_voice_volume",
             "get_pack_view",
             "get_prefs",
+            "roam",
             "drag_button",
             "start_drag",
             "report_click",
