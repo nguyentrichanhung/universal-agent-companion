@@ -126,6 +126,8 @@ type RoamEnded = { generation: number; reason: 'arrived' | 'cancelled' };
 let roaming: RoamStarted | undefined;
 let pendingRoam: { ended: Set<number>; present: boolean } | undefined;
 let walkFrame: number | undefined;
+type RoamListener = { unlisten?: () => void };
+let roamListener: RoamListener | undefined;
 
 export function walkPresentation(pack: PackView | undefined, reduced: boolean): WalkPresentation {
   const motion = pack?.motion;
@@ -174,6 +176,7 @@ function showWalk(started: RoamStarted) {
   const began = performance.now();
   void preload(clip.sheet).then(() => {
     if (roaming !== started || root.dataset.walk !== 'static-bob') return;
+    stopRig();
     root.dataset.walk = 'clip';
     root.classList.remove('anim-walk-bob');
     rigRoot.style.setProperty('background-image', `url(${JSON.stringify(clip.sheet)})`);
@@ -192,24 +195,32 @@ function showWalk(started: RoamStarted) {
   }).catch(() => {}); // The decoded sheet is optional; keep the bob if it fails.
 }
 
-function tickProactive() {
-  if (!snapshot) return;
-  const intent = proactive.tick({
-    snapshot, nowMs: performance.now(), level: appPrefs?.proactive_level ?? 'off', reduced: reducedMotion,
+function observeProactive(snapshot: UiSnapshot, level: Prefs['proactive_level']) {
+  return proactive.tick({
+    snapshot, nowMs: performance.now(), level, reduced: reducedMotion,
     docked: !!appPrefs?.docked || clickThrough || dragging || buttonId !== undefined || !pack,
-    walking: !!(roaming || pendingRoam), speechSilent: appPrefs?.speech_mode === 'silent',
+    walking: !!roaming, speechSilent: appPrefs?.speech_mode === 'silent',
   });
-  if (!intent || intent.kind === 'invite' || pendingRoam || !walkAllowed()) return;
+}
+
+function tickProactive() {
+  const level = appPrefs?.proactive_level;
+  if (!snapshot || !level || level === 'off' || pendingRoam || !roamListener?.unlisten) return;
+  const intent = observeProactive(snapshot, level);
+  if (!intent || intent.kind === 'invite' || !walkAllowed()) return;
   const request = { ended: new Set<number>(), present: true };
   pendingRoam = request;
   // Rust replaces the old generation only if it accepts the new approach.
   void invoke<RoamStarted>('roam', { kind: intent.kind }).then(started => {
+    if (pendingRoam !== request) return;
     pendingRoam = undefined;
     if (request.ended.has(started.generation)) return;
     stopWalkPresentation();
     roaming = started;
     if (request.present && walkAllowed()) showWalk(started);
-  }, () => { pendingRoam = undefined; }); // Rejection (e.g. native drag) creates no generation.
+  }, () => {
+    if (pendingRoam === request) pendingRoam = undefined;
+  }); // Rejection (e.g. native drag) creates no generation.
 }
 
 function onRoamEnded({ generation }: RoamEnded) {
@@ -221,6 +232,21 @@ function onRoamEnded({ generation }: RoamEnded) {
   roaming = undefined;
   stopWalkPresentation();
   render();
+}
+
+async function listenForRoamEnd() {
+  if (pageSuspended || roamListener) return;
+  const registration: RoamListener = {};
+  roamListener = registration;
+  try {
+    const unlisten = await listen<RoamEnded>('u2ac://roam-ended', ({ payload }) => {
+      if (roamListener === registration) onRoamEnded(payload);
+    });
+    if (roamListener === registration) registration.unlisten = unlisten;
+    else unlisten();
+  } catch {
+    if (roamListener === registration) roamListener = undefined;
+  }
 }
 
 function visibleArt(): HTMLElement {
@@ -247,7 +273,7 @@ function rigPose(rigLayers: RigLayerView[], tMs = rigClock.elapsed()) {
 }
 
 function startRig(rigLayers: RigLayerView[]) {
-  if (rigRunning) return;
+  if (rigRunning || document.documentElement.dataset.walk === 'clip') return;
   rigRunning = true;
   const animate = !reducedMotion && rigLayers.some(({ role }) => role === 'body' || role === 'head' || role === 'tail');
   const draw = (maxStepMs?: number) => {
@@ -463,9 +489,11 @@ async function init() {
   await listen<UiSnapshot>('u2ac://snapshot', ({ payload }) => update(payload));
   await listen('u2ac://keyboard-focus', focusAvatar);
   await listen<number>('u2ac://bubble-hidden', ({ payload }) => speech.stopVoice(payload));
-  await listen<RoamEnded>('u2ac://roam-ended', ({ payload }) => onRoamEnded(payload));
+  void listenForRoamEnd();
   await watchPrefs((prefs) => {
+    const previousLevel = appPrefs?.proactive_level;
     appPrefs = prefs;
+    if (snapshot && previousLevel !== 'off' && prefs.proactive_level === 'off') observeProactive(snapshot, 'off');
     if (!enabled('prompt_topics')) director.clearKeyword();
     if (snapshot) director.setSnapshot(speechSnapshot(snapshot), Date.now());
     const on = prefs.keyboard_mode === true;
@@ -564,6 +592,11 @@ function syncVisibility() {
 document.addEventListener('visibilitychange', syncVisibility);
 globalThis.addEventListener?.('pagehide', () => {
   pageSuspended = true;
+  const registration = roamListener;
+  roamListener = undefined;
+  registration?.unlisten?.();
+  pendingRoam = undefined;
+  roaming = undefined;
   syncVisibility();
   speech.stopVoice();
 });
@@ -571,6 +604,7 @@ globalThis.addEventListener?.('pageshow', (event) => {
   if (!event.persisted) return;
   rigClock.reset();
   pageSuspended = false;
+  void listenForRoamEnd();
   syncVisibility();
 });
 document.documentElement.classList.toggle('hidden-window', !visibleWindow());

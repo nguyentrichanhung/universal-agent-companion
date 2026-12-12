@@ -16,13 +16,16 @@ const walkPack: PackView = { ...base, motion: {
 } };
 
 let tick: () => void;
+let hidePage: (() => void) | undefined;
 afterEach(() => {
+  hidePage?.();
+  hidePage = undefined;
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   vi.resetModules();
 });
 
-async function setup(pack = base) {
+async function setup(pack = base, firstRoamListen?: Promise<void>) {
   const listeners = new Map<string, (event: { payload: unknown }) => void>();
   const emit = (event: string, payload: unknown) => listeners.get(`u2ac://${event}`)?.({ payload });
   const snapshot: UiSnapshot = {
@@ -37,7 +40,7 @@ async function setup(pack = base) {
     getAttribute() { return this.src; }, decode: async () => {}, setAttribute() {}, replaceChildren() {},
   });
   const root = element();
-  const rig = element();
+  const rig = { ...element(), clientWidth: 512, append: vi.fn(), ownerDocument: { createElement: element } };
   const badge = element();
   const layers = [element(), element()];
   const nodes = new Map([['#rig', rig], ['#badge', badge]]);
@@ -55,9 +58,18 @@ async function setup(pack = base) {
   vi.stubGlobal('setInterval', (fn: () => void) => { tick = fn; });
   vi.stubGlobal('requestAnimationFrame', vi.fn(() => 42));
   vi.stubGlobal('cancelAnimationFrame', vi.fn());
+  const pageEvents = new Map<string, (event: { persisted: boolean }) => void>();
+  vi.stubGlobal('addEventListener', (name: string, callback: (event: { persisted: boolean }) => void) => pageEvents.set(name, callback));
+  const unlistenRoam = vi.fn();
+  const listenRoam = vi.fn().mockImplementationOnce(() => firstRoamListen);
   vi.mocked(listen).mockImplementation(async (name, callback) => {
-    listeners.set(name, callback as (event: { payload: unknown }) => void);
-    return () => {};
+    const handler = callback as (event: { payload: unknown }) => void;
+    if (name === 'u2ac://roam-ended') await listenRoam();
+    listeners.set(name, handler);
+    return () => {
+      if (name === 'u2ac://roam-ended') unlistenRoam();
+      if (listeners.get(name) === handler) listeners.delete(name);
+    };
   });
   const roam = vi.fn<() => Promise<{ generation: number; facing: 'left'; duration_ms: number }>>();
   vi.mocked(invoke).mockImplementation(async (name) => {
@@ -70,8 +82,9 @@ async function setup(pack = base) {
   const { ProactiveDirector } = await import('@u2ac/character-engine');
   const director = vi.spyOn(ProactiveDirector.prototype, 'tick');
   await import('../src/overlay');
-  await vi.waitFor(() => expect(layers.some(layer => !layer.hidden)).toBe(true));
-  return { emit, roam, root, rig, badge, snapshot, prefs, director, domListeners };
+  hidePage = () => pageEvents.get('pagehide')?.({ persisted: false });
+  if (!firstRoamListen) await vi.waitFor(() => expect(!rig.hidden || layers.some(layer => !layer.hidden)).toBe(true));
+  return { emit, roam, root, rig, badge, snapshot, prefs, director, domListeners, pageEvents, listenRoam, unlistenRoam };
 }
 
 const started = (generation: number) => ({ generation, facing: 'left' as const, duration_ms: 1000 });
@@ -163,6 +176,7 @@ it('blocks visual and native walks for reduced motion or a busy agent and recove
   roam.mockRejectedValueOnce('dragging').mockResolvedValueOnce(started(1));
   director.mockReturnValueOnce({ kind: 'wander' });
   tick();
+  director.mockClear();
   await vi.waitFor(() => {
     tick();
     expect(director).toHaveBeenLastCalledWith(expect.objectContaining({ walking: false }));
@@ -172,4 +186,96 @@ it('blocks visual and native walks for reduced motion or a busy agent and recove
   tick();
   await vi.waitFor(() => expect(root.dataset).toMatchObject({ walk: 'static-bob' }));
   expect(roam).toHaveBeenCalledTimes(2);
+});
+
+it('preserves the approach edge while wander IPC is pending', async () => {
+  const { emit, roam, director, snapshot, root } = await setup();
+  const wander = Promise.withResolvers<ReturnType<typeof started>>();
+  tick();
+  director.mockReturnValueOnce({ kind: 'wander' });
+  roam.mockReturnValueOnce(wander.promise).mockResolvedValueOnce(started(2));
+  tick();
+  emit('snapshot', { ...snapshot, seq: 2, state: 'waiting', pending_approvals: 1 });
+  tick();
+  expect(roam).toHaveBeenCalledTimes(1);
+  wander.resolve(started(1));
+  await vi.waitFor(() => {
+    tick();
+    expect(invoke).toHaveBeenCalledWith('roam', { kind: 'approach' });
+  });
+  await vi.waitFor(() => expect(root.dataset).toMatchObject({ walk: 'static-bob' }));
+});
+
+it('suspends rig paints behind a walk clip and resumes on arrival', async () => {
+  const rigPack: PackView = { ...walkPack, motion: { ...walkPack.motion!, idle_rig: true, rig: { layers: [
+    { id: 'body', role: 'body', asset: 'body.png', parent: null, z: 0, pivot: [0.5, 0.9], variants: {} },
+  ] } } };
+  vi.spyOn(performance, 'now').mockReturnValue(1000);
+  const timeouts = vi.spyOn(globalThis, 'setTimeout');
+  const clears = vi.spyOn(globalThis, 'clearTimeout');
+  const { emit, roam, root, director } = await setup(rigPack);
+  const rigTimers = () => timeouts.mock.calls.flatMap(([, delay], index) => delay === 100 ? [timeouts.mock.results[index].value] : []);
+  const timer = rigTimers().at(-1);
+  expect(timer).toBeDefined();
+  director.mockReturnValueOnce({ kind: 'wander' });
+  roam.mockResolvedValueOnce(started(1));
+  tick();
+  await vi.waitFor(() => expect(root.dataset).toMatchObject({ walk: 'clip' }));
+  expect(clears).toHaveBeenCalledWith(timer);
+  const timersBeforeTick = rigTimers().length;
+  tick();
+  expect(rigTimers()).toHaveLength(timersBeforeTick);
+  emit('roam-ended', { generation: 1, reason: 'arrived' });
+  expect(rigTimers()).toHaveLength(timersBeforeTick + 1);
+});
+
+it('unlistens on pagehide, including late registration, and restores without old walking state', async () => {
+  const first = Promise.withResolvers<void>();
+  const { emit, roam, root, director, pageEvents, listenRoam, unlistenRoam } = await setup(base, first.promise);
+  await vi.waitFor(() => expect(listenRoam).toHaveBeenCalledTimes(1));
+  pageEvents.get('pagehide')!({ persisted: true });
+  first.resolve();
+  await vi.waitFor(() => expect(unlistenRoam).toHaveBeenCalledTimes(1));
+  pageEvents.get('pageshow')!({ persisted: true });
+  const pending = Promise.withResolvers<ReturnType<typeof started>>();
+  director.mockReturnValueOnce({ kind: 'wander' });
+  roam.mockReturnValueOnce(pending.promise);
+  await vi.waitFor(() => {
+    tick();
+    expect(roam).toHaveBeenCalledTimes(1);
+  });
+  expect(listenRoam).toHaveBeenCalledTimes(2);
+  pageEvents.get('pagehide')!({ persisted: true });
+  expect(unlistenRoam).toHaveBeenCalledTimes(2);
+  pageEvents.get('pageshow')!({ persisted: true });
+  director.mockReturnValueOnce({ kind: 'wander' });
+  roam.mockResolvedValueOnce(started(2));
+  await vi.waitFor(() => {
+    tick();
+    expect(root.dataset).toMatchObject({ walk: 'static-bob' });
+  });
+  expect(listenRoam).toHaveBeenCalledTimes(3);
+  pending.resolve(started(1));
+  await new Promise(resolve => setTimeout(resolve, 0));
+  emit('roam-ended', { generation: 2, reason: 'arrived' });
+  expect(root.dataset).not.toHaveProperty('walk');
+  tick();
+  expect(director).toHaveBeenLastCalledWith(expect.objectContaining({ walking: false }));
+});
+
+it('observes the off level once without stopping the pose ticker', async () => {
+  const { emit, prefs, director } = await setup();
+  const { PoseDirector } = await import('@u2ac/character-engine');
+  const pick = vi.spyOn(PoseDirector.prototype, 'pick');
+  tick();
+  director.mockClear();
+  emit('prefs', { ...prefs, proactive_level: 'off' });
+  pick.mockClear();
+  tick();
+  tick();
+  expect(director).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ level: 'off' }));
+  expect(pick).toHaveBeenCalledTimes(2);
+  emit('prefs', prefs);
+  tick();
+  expect(director).toHaveBeenLastCalledWith(expect.objectContaining({ level: 'strong' }));
 });
