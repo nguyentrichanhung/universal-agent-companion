@@ -138,20 +138,70 @@ fn rejects_nonfinite_coordinates() {
     assert!(validate_motion(&motion).is_err());
 }
 
-#[test]
-fn rejects_non_square_sheet() {
+fn validate_changed_fixture(change: impl FnOnce(&Path)) -> Result<(), Vec<PackError>> {
     let dir = std::env::temp_dir().join(format!("u2ac-motion-{}", uuid::Uuid::new_v4()));
     fs::create_dir(&dir).unwrap();
     for entry in fs::read_dir(FIXTURE).unwrap() {
         let entry = entry.unwrap();
         fs::copy(entry.path(), dir.join(entry.file_name())).unwrap();
     }
-    let sheet = dir.join("walk.webp");
-    image::RgbImage::new(512, 256).save(&sheet).unwrap();
-    let errors = validate_dir(&dir).unwrap_err();
+    change(&dir);
+    let result = validate_dir(&dir).map(|_| ());
     fs::remove_dir_all(&dir).unwrap();
+    result
+}
+
+#[test]
+fn rejects_non_square_sheet() {
+    let errors = validate_changed_fixture(|dir| {
+        image::RgbImage::new(512, 256)
+            .save(dir.join("walk.webp"))
+            .unwrap();
+    })
+    .unwrap_err();
     assert!(errors.iter().any(|error| matches!(error,
         PackError::File(path, reason) if path.ends_with("walk.webp") && reason.contains("kích thước")
+    )));
+}
+
+#[test]
+fn rejects_rig_images_that_do_not_match_canvas() {
+    let errors = validate_changed_fixture(|dir| {
+        for name in ["body.png", "eyes-half.png"] {
+            image::RgbaImage::new(32, 32).save(dir.join(name)).unwrap();
+        }
+    })
+    .unwrap_err();
+    for name in ["body.png", "eyes-half.png"] {
+        assert!(
+            errors.iter().any(|error| matches!(error,
+                PackError::File(path, reason) if path.ends_with(name) && reason.contains("64×64")
+            )),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn accepts_pose_image_that_does_not_match_canvas() {
+    validate_changed_fixture(|dir| {
+        image::RgbaImage::new(32, 32)
+            .save(dir.join("idle.png"))
+            .unwrap();
+    })
+    .unwrap();
+}
+
+#[test]
+fn rejects_sheet_not_divisible_by_columns() {
+    let errors = validate_changed_fixture(|dir| {
+        let mut manifest: Value = serde_json::from_str(MANIFEST).unwrap();
+        manifest["motion"]["clips"]["walk"]["columns"] = json!(3);
+        fs::write(dir.join("manifest.json"), manifest.to_string()).unwrap();
+    })
+    .unwrap_err();
+    assert!(errors.iter().any(|error| matches!(error,
+        PackError::File(path, reason) if path.ends_with("walk.webp") && reason.contains("chia hết cho 3")
     )));
 }
 
