@@ -167,10 +167,8 @@ pub enum Arrival {
 pub fn roam_arrival(target: (i32, i32), native: Option<(i32, i32)>, timed_out: bool) -> Arrival {
     if timed_out {
         Arrival::TimedOut
-    } else if let Some(position) =
-        native.filter(|&(x, y)| x.abs_diff(target.0) <= 1 && y.abs_diff(target.1) <= 1)
-    {
-        Arrival::Arrived(position)
+    } else if native == Some(target) {
+        Arrival::Arrived(target)
     } else {
         Arrival::Pending
     }
@@ -298,14 +296,26 @@ mod tests {
         );
         assert_eq!(roam_arrival(target, None, false), Arrival::Pending);
         assert_eq!(
-            roam_arrival(target, Some((99, 201)), false),
-            Arrival::Arrived((99, 201))
+            roam_arrival(target, Some(target), false),
+            Arrival::Arrived(target)
         );
         assert_eq!(
             roam_arrival(target, Some((98, 200)), true),
             Arrival::TimedOut
         );
         assert_eq!(roam_arrival(target, Some(target), true), Arrival::TimedOut);
+    }
+
+    #[test]
+    fn roam_arrival_rejects_the_penultimate_frame() {
+        let target = (103, 203);
+        let path = roam_path((100, 200), target, 1.0);
+        let penultimate = path[path.len() - 2];
+        assert_eq!(penultimate, (102, 202));
+        assert_eq!(
+            roam_arrival(target, Some(penultimate), false),
+            Arrival::Pending
+        );
     }
 
     #[test]

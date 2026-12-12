@@ -339,7 +339,7 @@ fn set_avatar_visibility(
     if visible {
         window.show()?;
     } else {
-        cancel_roam(app);
+        cancel_active_roam(app);
         cancel_native_drag(window);
         let _ = keyboard::release(window);
         let _ = shell.bubble.hard_hide();
@@ -669,7 +669,7 @@ fn apply_scale(app: &AppHandle, scale: f64) {
             *shell.resize_position.lock().unwrap() =
                 (old_size != size).then_some((size, PhysicalPosition::new(target.0, target.1)));
         }
-        cancel_roam(app);
+        cancel_active_roam(app);
         cancel_native_drag(&window);
         let outcome = resize_safely(
             || window.set_position(avatar_position(safe.0, safe.1)),
@@ -729,7 +729,7 @@ fn change_motion(app: &AppHandle, on: bool) {
         settings.prefs.clone()
     };
     if on {
-        cancel_roam(app);
+        cancel_active_roam(app);
     }
     sync_notices(app);
     let _ = shell.motion.set_checked(on);
@@ -844,10 +844,17 @@ fn emit_roam_ended(app: &AppHandle, generation: u32, reason: RoamEndReason) {
     );
 }
 
-fn cancel_roam(app: &AppHandle) {
+fn cancel_active_roam(app: &AppHandle) {
     if let Some(generation) = app.state::<Shell>().roam.cancel() {
         emit_roam_ended(app, generation, RoamEndReason::Cancelled);
     }
+}
+
+#[tauri::command]
+fn cancel_roam(window: WebviewWindow) -> Result<(), &'static str> {
+    require_window(&window, "main")?;
+    cancel_active_roam(window.app_handle());
+    Ok(())
 }
 
 fn roam_policy(window: &WebviewWindow, shell: &Shell) -> Result<ProactiveLevel, &'static str> {
@@ -945,8 +952,13 @@ fn roam(
     if path.is_empty() {
         return Err("no-path");
     }
+    #[cfg(target_os = "linux")]
+    let expected_end =
+        linux_applied_position(end, window.scale_factor().map_err(|_| "no-position")?);
+    #[cfg(not(target_os = "linux"))]
+    let expected_end = end;
     let duration_ms = (path.len() as u64 + 1) * WALK_FRAME_MS;
-    cancel_roam(window.app_handle());
+    cancel_active_roam(window.app_handle());
     let (generation, timer) = shell.roam.start();
     let target = window.clone();
     if thread::Builder::new()
@@ -978,7 +990,10 @@ fn roam(
             // A native move request can be asynchronous; keep prefs suppressed until confirmed.
             let deadline = Instant::now() + Duration::from_millis(ARRIVAL_TIMEOUT_MS);
             while step(
-                RoamFrame::Confirm { end, deadline },
+                RoamFrame::Confirm {
+                    end: expected_end,
+                    deadline,
+                },
                 interval.min(deadline.saturating_duration_since(Instant::now())),
             ) {}
         })
@@ -998,6 +1013,15 @@ fn roam(
     })
 }
 
+#[cfg(target_os = "linux")]
+fn linux_applied_position((x, y): (i32, i32), scale: f64) -> (i32, i32) {
+    // Tao moves GTK in integer logical coordinates and reads them back as physical pixels.
+    let position = avatar_position(x, y)
+        .to_logical::<i32>(scale)
+        .to_physical::<i32>(scale);
+    (position.x, position.y)
+}
+
 enum RoamFrame {
     Move((i32, i32)),
     Confirm { end: (i32, i32), deadline: Instant },
@@ -1009,7 +1033,7 @@ fn play_roam_frame(window: &WebviewWindow, generation: u32, frame: RoamFrame) {
         return;
     }
     if roam_policy(window, &shell).is_err() {
-        cancel_roam(window.app_handle());
+        cancel_active_roam(window.app_handle());
         return;
     }
     match frame {
@@ -1020,7 +1044,7 @@ fn play_roam_frame(window: &WebviewWindow, generation: u32, frame: RoamFrame) {
             if window.set_position(avatar_position(x, y)).is_ok() {
                 shell.roam.acknowledge_frame(generation);
             } else {
-                cancel_roam(window.app_handle());
+                cancel_active_roam(window.app_handle());
             }
         }
         RoamFrame::Confirm { end, deadline } => {
@@ -1035,7 +1059,7 @@ fn play_roam_frame(window: &WebviewWindow, generation: u32, frame: RoamFrame) {
                         emit_roam_ended(window.app_handle(), generation, RoamEndReason::Arrived);
                     }
                 }
-                Arrival::TimedOut => cancel_roam(window.app_handle()),
+                Arrival::TimedOut => cancel_active_roam(window.app_handle()),
             }
         }
     }
@@ -1092,7 +1116,7 @@ fn dock_on_drop(
     if !FLING_GENERATION.take_drop(id) {
         return Err("drop-cancelled");
     }
-    cancel_roam(window.app_handle());
+    cancel_active_roam(window.app_handle());
     let monitors = window
         .available_monitors()
         .map_err(|_| "Không tìm được màn hình")?;
@@ -1217,7 +1241,7 @@ fn cancel_native_drag(window: &WebviewWindow) {
 fn drag_button(window: WebviewWindow, id: u32, pressed: bool) -> Result<(), &'static str> {
     require_window(&window, "main")?;
     if pressed {
-        cancel_roam(window.app_handle());
+        cancel_active_roam(window.app_handle());
         if !drag_policy(&window).0 {
             return Err(drag::DRAG_FAILED);
         }
@@ -1233,7 +1257,7 @@ fn drag_button(window: WebviewWindow, id: u32, pressed: bool) -> Result<(), &'st
 #[tauri::command]
 fn start_drag(window: WebviewWindow, id: u32) -> Result<(), &'static str> {
     require_window(&window, "main")?;
-    cancel_roam(window.app_handle());
+    cancel_active_roam(window.app_handle());
     if !drag_policy(&window).0 {
         return Err(drag::DRAG_FAILED);
     }
@@ -1436,7 +1460,7 @@ fn pose_menu_event(app: &AppHandle, id: &str) -> bool {
 #[tauri::command]
 fn report_click(window: WebviewWindow, shell: tauri::State<'_, Shell>) -> Result<(), &'static str> {
     require_window(&window, "main")?;
-    cancel_roam(window.app_handle());
+    cancel_active_roam(window.app_handle());
     eprintln!("CLICK {}", shell.clicks.fetch_add(1, Ordering::Relaxed) + 1);
     Ok(())
 }
@@ -1447,7 +1471,7 @@ fn set_click_through(app: &AppHandle, value: Option<bool>) {
         let next = value.unwrap_or_else(|| !shell.settings.lock().unwrap().prefs.click_through);
         if window.set_ignore_cursor_events(next).is_ok() {
             if next {
-                cancel_roam(app);
+                cancel_active_roam(app);
                 cancel_native_drag(&window);
             }
             let updated = {
@@ -1781,7 +1805,7 @@ fn finish_pack_action(
     let shell = app.state::<Shell>();
     let tray = &shell.character_tray;
     let notice = packs::publish_switch(imported, result, |view| {
-        cancel_roam(app);
+        cancel_active_roam(app);
         let _ = shell.bubble.hard_hide();
         let active_pack = (view.id != BUNDLED_ID).then(|| view.id.clone());
         let output = PackOutput::Loaded {
@@ -2150,7 +2174,7 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
                     .proactive_level
                     == ProactiveLevel::Off
                 {
-                    cancel_roam(app);
+                    cancel_active_roam(app);
                 }
             }
             id if extended_desktop::tray_event(app, id) => (),
@@ -2378,6 +2402,7 @@ fn main() -> tauri::Result<()> {
             play_demo,
             set_reduced_motion,
             roam,
+            cancel_roam,
             drag_button,
             start_drag,
             dock_on_drop,
@@ -2512,6 +2537,17 @@ mod common;
 mod tests {
     use super::{common::TestDir, Settings};
     use std::fs;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_roam_arrival_matches_gtk_integer_logical_position() {
+        let expected = super::linux_applied_position((103, 203), 2.0);
+        assert_eq!(expected, (104, 204));
+        assert_eq!(
+            super::roam_arrival(expected, Some(expected), false),
+            super::Arrival::Arrived(expected)
+        );
+    }
 
     #[test]
     fn notebook_menu_selection_dispatches_open_and_other_ids_do_not() {

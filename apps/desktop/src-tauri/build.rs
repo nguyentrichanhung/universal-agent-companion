@@ -12,6 +12,7 @@ fn main() {
             "get_pack_view",
             "get_prefs",
             "roam",
+            "cancel_roam",
             "drag_button",
             "start_drag",
             "report_click",

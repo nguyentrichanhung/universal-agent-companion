@@ -599,6 +599,7 @@ document.addEventListener('pointerdown', (event) => {
 document.addEventListener('pointerenter', (event) => {
   if (event.target !== document.documentElement || event.isTrusted === false || clickThrough || !visibleWindow()) return;
   proactive.touched(performance.now());
+  void invoke('cancel_roam').catch(() => {});
 }, true);
 document.addEventListener('pointerleave', (event) => {
   if (event.target === document.documentElement) lookX = null;

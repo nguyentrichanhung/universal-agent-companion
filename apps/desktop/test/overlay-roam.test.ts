@@ -42,8 +42,11 @@ async function setup(pack = base) {
   const layers = [element(), element()];
   const nodes = new Map([['#rig', rig], ['#badge', badge]]);
   vi.stubGlobal('Image', class { src = ''; async decode() {} });
+  const domListeners = new Map<string, (event: { target: unknown; isTrusted: boolean }) => void>();
   vi.stubGlobal('document', {
-    documentElement: root, addEventListener() {}, querySelectorAll: () => layers,
+    documentElement: root,
+    addEventListener: (name: string, callback: (event: { target: unknown; isTrusted: boolean }) => void) => domListeners.set(name, callback),
+    querySelectorAll: () => layers,
     querySelector: (id: string) => {
       if (!nodes.has(id)) nodes.set(id, element());
       return nodes.get(id);
@@ -68,10 +71,21 @@ async function setup(pack = base) {
   const director = vi.spyOn(ProactiveDirector.prototype, 'tick');
   await import('../src/overlay');
   await vi.waitFor(() => expect(layers.some(layer => !layer.hidden)).toBe(true));
-  return { emit, roam, root, rig, badge, snapshot, prefs, director };
+  return { emit, roam, root, rig, badge, snapshot, prefs, director, domListeners };
 }
 
 const started = (generation: number) => ({ generation, facing: 'left' as const, duration_ms: 1000 });
+
+it('cancels a roam when the pointer enters Rose, not a descendant', async () => {
+  const { domListeners, root, rig } = await setup();
+  const enter = domListeners.get('pointerenter')!;
+  vi.mocked(invoke).mockClear();
+  enter({ target: rig, isTrusted: true });
+  enter({ target: root, isTrusted: false });
+  expect(invoke).not.toHaveBeenCalled();
+  enter({ target: root, isTrusted: true });
+  expect(invoke).toHaveBeenCalledExactlyOnceWith('cancel_roam');
+});
 
 it('selects clip, rig bob or static bob and always falls back for reduced motion', async () => {
   await setup();
