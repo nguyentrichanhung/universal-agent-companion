@@ -18,8 +18,9 @@ Chỉnh toạ độ trực tiếp trên ảnh nguồn, tính từ góc trên tr�
   Thân luôn ở trên cùng để hai bàn tay không quay theo đầu.
 - `JAW` phân vùng cần nối tiếp da má dưới tay và tóc sau vai/váy. Màu lấy từ
   vùng da hoặc tóc lân cận, làm mượt và dùng OpenCV Telea ở sát mép cắt.
-  Lọn tóc cạnh gấu lấy thêm vân tóc phản chiếu từ mép gần; phần vẽ bù
-  thu hẹp về phía gấu váy để không kéo dài lọn tóc ở đáy.
+  Mép vai được xoá quầng sáng của váy trước khi quay. `LEFT_HEM` giới hạn
+  phần vẽ bù ở gấu thành lọn tóc có vân lấy từ vùng tóc bên cạnh và nét mực cong.
+  `ALPHA_REPAIRS` tô kín một số vết bán trong suốt nhỏ có sẵn trong kính và tóc.
 - `EYES` giữ đồng tử, lòng trắng và hàng mi, không gồm lông mày. Mắt mở dùng
   điểm ảnh gốc. Hai bản còn lại dùng màu da theo sắc má và mi Bézier theo
   màu mực gốc; bản hé giữ phần dưới đồng tử. Lớp đầu có nền da sau miếng mắt
@@ -28,6 +29,6 @@ Chỉnh toạ độ trực tiếp trên ảnh nguồn, tính từ góc trên tr�
   `(256, 501.76)` px. Các giá trị chuẩn hoá nằm trong manifest.
 
 `check.py` đọc chính các WebP và điểm xoay từ manifest. Nó so màu tư thế trung
-tính, dựng hai góc ±6° với tỉ lệ thở `sy = 1.015`, kiểm vùng khớp và vùng
-bên trong silhouette đã biến đổi, rồi kiểm hai miếng mắt. Kết quả PNG được ghi
+tính, dựng hai góc ±6° với tỉ lệ thở `sy = 1.015`, hợp hai mặt nạ nhị phân sau khi biến đổi, co vào 6 px
+rồi kiểm alpha ảnh ghép. Nó kiểm thêm vùng khớp và cả hai miếng mắt. Kết quả PNG được ghi
 vào `captures/` của Task 4 (hoặc truyền thư mục đích làm đối số).

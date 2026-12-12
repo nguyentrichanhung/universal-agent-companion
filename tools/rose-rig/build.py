@@ -46,12 +46,22 @@ LOCK = [
     (243, 364), (245, 354),
 ]
 
+# The underpainting ends in rounded locks, not along the dress's scalloped edge.
+LEFT_HEM = [(83, 361), (190, 366), (185, 443), (170, 442), (157, 436),
+            (151, 436), (148, 433), (145, 431), (141, 432), (138, 436),
+            (134, 438), (131, 437), (127, 434), (125, 431), (125, 426),
+            (131, 417), (129, 412), (124, 411), (116, 413), (108, 415),
+            (98, 414), (90, 409)]
+# Small porous marks in the flattened source: sunglasses, hairlines and strands.
+ALPHA_REPAIRS = [(204, 71, 4), (149, 140, 4), (394, 207, 4), (126, 270, 5),
+                 (107, 373, 4), (84, 374, 6), (113, 314, 4)]
+
 # Draw round the lash tips, sclera and iris; brows, cheek hatching and hair stay in head.
 EYES = [
-    [(192, 213), (197, 210), (200, 208), (198, 202), (205, 205), (212, 204),
-     (212, 198), (223, 196), (235, 196), (249, 199), (260, 205),
-     (265, 217), (267, 230), (263, 237), (259, 243), (250, 248), (237, 247),
-     (222, 242), (211, 241), (203, 242), (201, 237), (199, 231), (197, 221), (191, 220)],
+    [(192, 212), (198, 208), (201, 204), (205, 201), (208, 199), (213, 197),
+     (223, 195), (235, 195), (250, 196), (262, 200),
+     (269, 214), (270, 227), (263, 237), (259, 243), (250, 248), (237, 247),
+     (222, 242), (211, 241), (203, 242), (201, 237), (199, 231), (197, 223), (192, 220)],
     [(297, 246), (300, 236), (304, 227), (314, 220), (323, 219), (337, 222),
      (350, 232), (354, 228), (357, 226), (357, 234), (365, 235), (363, 242),
      (358, 245), (355, 251), (350, 253), (346, 260), (341, 266), (335, 270),
@@ -75,9 +85,11 @@ def source_regions(source):
     # Include the pale antialiased ruffle edges, without picking up dark hair.
     y, x = np.indices(SIZE)
     near = cv2.dilate(dress.astype(np.uint8), np.ones((5, 5), np.uint8)) != 0
-    rim = near & (source[..., 0] > 162) & (y >= 296)
+    rim = near & (source[..., 0] > 143) & (y >= 296)
     knuckles = near & (y < 289) & (x >= 201) & (x <= 242)
-    body = (dress | rim | knuckles) & ~mask(LOCK) & (source[..., 3] > 0)
+    lace_openings = mask([(188, 291), (195, 293), (217, 311), (221, 321),
+                          (215, 324), (201, 315), (188, 304)]) & (source[..., 0] > 162)
+    body = (dress | rim | knuckles | lace_openings) & ~mask(LOCK) & (source[..., 3] > 0)
     return body, (source[..., 3] > 0) & ~body
 
 
@@ -119,7 +131,11 @@ def eye_variant(source, eye_masks, closed):
         clean_skin = (source[..., 0] > 235) & (source[..., 1] > 171)
         blend = np.clip(depth / 4, 0, 1)
         blend = np.where(clean_skin, blend, 1)[..., None]
-        if cx > 250:
+        if cx < 250:
+            # End the paint at the temple without clipping the hair above the lash.
+            temple = np.interp(yy, [195, 203, 211, 223, 240], [202, 198, 191, 193, 201])
+            blend *= np.clip((xx - temple) / 3, 0, 1)[..., None]
+        else:
             # Preserve the hairline beside the right eye, even over the lash tips.
             hairline = 359 - 0.69 * (yy - 240)
             blend *= np.clip((hairline - xx + 1) / 4, 0, 1)[..., None]
@@ -153,32 +169,68 @@ def build():
     half, _ = eye_variant(source, eye_masks, False)
     closed, skin = eye_variant(source, eye_masks, True)
     head_art[eyes, :3] = skin[eyes]
+    y, x = np.indices(SIZE)
+    for cx, cy, radius in ALPHA_REPAIRS:
+        distance = np.hypot(x - cx, y - cy)
+        repair = head & (distance <= radius + 1)
+        weight = np.clip(radius + 1 - distance[repair], 0, 1)
+        a = head_art[..., 3][repair]
+        head_art[..., 3][repair] = np.rint(a + weight * (255 - a)).astype(np.uint8)
 
     # Continue hair/skin into the opaque foreground only. Use nearest matching
     # hair/cheek colour for the deep overlap and inpaint the first pixels at the cut.
     face = mask(JAW)
     distance = np.asarray(distance_transform_edt(~(head & (source[..., 3] >= 240))))
-    y, x = np.indices(SIZE)
     skirt_depth = np.maximum(0, y - 424) * 0.75
+    hem = (x < 170) & (y >= 376)
     overlap = body & (source[..., 3] >= 240) & (distance <= 34 - skirt_depth)
-    donors = [(face, (source[..., 0] > 207) & (source[..., 1] > 139)),
-              (~face, source[..., 0] < 158)]
-    for region, pigment in donors:
+    hem_shape = mask(LEFT_HEM)
+    hem_fade = cv2.GaussianBlur(hem_shape.astype(np.float32), (0, 0), 1.35)
+    overlap &= ~hem | (hem_fade > 0.04)
+    outside = np.asarray(distance_transform_edt(~body))
+    dress_edge = (y >= 294) & (y < 453) & ~face & (outside <= 3.1)
+    skin_tone = (source[..., 0] > 207) & (source[..., 1] > 139)
+    hair_tone = (source[..., 0] < 155) & ~dress_edge
+    for is_hair, region, pigment in [(False, face, skin_tone), (True, ~face, hair_tone)]:
         known = head & ~eyes & region & pigment & (source[..., 3] >= 240)
         near = np.asarray(distance_transform_edt(~known, return_distances=False, return_indices=True))
-        continuation = source[tuple(near)]
+        # Follow the strand's tangent instead of projecting one colour along the
+        # ruffle. A second, deeper sample carries texture across the left hem.
+        dy = y - near[0]
+        dx = x - near[1]
+        reflect = np.where(hem, 0.85, 0.55)
+        sample_y = np.rint(near[0] - reflect * dy + 0.45 * dx).astype(int).clip(0, 511)
+        sample_x = np.rint(near[1] - reflect * dx - 0.45 * dy).astype(int).clip(0, 511)
+        continuation = source[tuple(near[:, sample_y, sample_x])][..., :3]
+        if is_hair:
+            # Bring in a coherent section of the neighbouring curl at the hem.
+            curl_x = np.clip(x - 22 - (y - 410) // 7, 0, 511)
+            curl_y = np.clip(y + 2 - (x - 120) // 4, 0, 511)
+            strand = source[tuple(near[:, curl_y, curl_x])][..., :3]
+            clone = np.clip((y - 374) / 17, 0, 1) * np.clip(distance / 6, 0, 1)
+            clone *= hem
+            continuation = np.rint(continuation * (1 - clone[..., None]) + strand * clone[..., None]).astype(np.uint8)
+        colors = cv2.GaussianBlur(continuation, (0, 0), 0.95)
         fill = overlap & region
-        # Reflect the neighbouring strands behind the skirt rather than stretching
-        # a single edge pixel across the wider overlap.
-        skirt = fill & (y >= 376)
-        mirror_y = np.clip(2 * near[0, skirt] - y[skirt], 0, SIZE[1] - 1)
-        mirror_x = np.clip(2 * near[1, skirt] - x[skirt], 0, SIZE[0] - 1)
-        continuation[skirt] = source[tuple(near[:, mirror_y, mirror_x])]
-        colors = cv2.GaussianBlur(continuation[..., :3], (0, 0), sigmaX=1.0, sigmaY=1.5)
-        edge = fill & (distance <= 5)
+        # Old white dress antialiasing must not rotate with the hair. Repaint
+        # inside the cut and just outside it where the traced edge picked up lace.
+        fringe = head & region & dress_edge
+        edge = fill & (distance <= 3)
         head_art[fill, :3] = colors[fill]
-        head_art[fill, 3] = continuation[fill, 3]
+        head_art[fill, 3] = np.where(hem[fill], 255 * hem_fade[fill], 255).astype(np.uint8)
         head_art[edge, :3] = cv2.inpaint(colors, edge.astype(np.uint8), 3, cv2.INPAINT_TELEA)[edge]
+        fade = np.clip((3.4 - outside[fringe]) / 2.4, 0, 1)[:, None]
+        head_art[fringe, :3] = np.rint(head_art[fringe, :3] * (1 - fade) + colors[fringe] * fade).astype(np.uint8)
+
+    # Carry the warm hair ink around the exposed inner curl at the left hem.
+    strands = Image.new("RGBA", (SIZE[0] * 4, SIZE[1] * 4))
+    ink = ImageDraw.Draw(strands)
+    curve(ink, ((127, 394), (139, 402), (148, 416), (133, 433)), 2, (129, 84, 71, 82))
+    curve(ink, ((134, 395), (148, 407), (150, 419), (138, 429)), 1, (146, 98, 82, 67))
+    strands = strands.resize(SIZE, Image.Resampling.LANCZOS)
+    strand_pixels = overlap & hem
+    inked = Image.alpha_composite(Image.fromarray(head_art), strands)
+    head_art[strand_pixels, :3] = np.array(inked)[strand_pixels, :3]
 
     layers = {"body": cut(source, body), "head": head_art, "eyes-open": cut(source, eyes),
               "eyes-half": half, "eyes-closed": closed}

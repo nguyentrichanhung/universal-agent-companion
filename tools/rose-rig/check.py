@@ -82,14 +82,16 @@ def main(output):
         pose, matrices = render(layers, images, deg=angle, sy=1.015)
         # Move each source region before taking the union and eroding it: fixed
         # source coverage would mistake the legitimately vacated silhouette for holes.
-        expected_body = warp(body * alpha, matrices["body"]) > 229.5
-        expected_head = warp(head * alpha, matrices["head"]) > 229.5
-        interior = np.asarray(binary_erosion(expected_body | expected_head, erosion, iterations=6), dtype=bool)
+        moved_body = warp(body.astype(np.float32), matrices["body"]) >= 0.5
+        moved_head = warp(head.astype(np.float32), matrices["head"]) >= 0.5
+        interior = np.asarray(binary_erosion(moved_body | moved_head, erosion, iterations=6), dtype=bool)
         # The moved masks can separate at the joint. Also check the gap between
-        # them across the hands, neck and shoulders, inside the source silhouette.
+        # them across the hands, neck and shoulders, near opaque source regions.
         source_inside = np.asarray(binary_erosion(warp(alpha, matrices["body"]) >= 240, erosion, iterations=6), dtype=bool)
-        near_body = np.asarray(distance_transform_edt(~expected_body)) <= 9
-        near_head = np.asarray(distance_transform_edt(~expected_head)) <= 12
+        opaque_body = warp(body * alpha, matrices["body"]) > 229.5
+        opaque_head = warp(head * alpha, matrices["head"]) > 229.5
+        near_body = np.asarray(distance_transform_edt(~opaque_body)) <= 9
+        near_head = np.asarray(distance_transform_edt(~opaque_head)) <= 12
         joint = source_inside & near_body & near_head
         joint[:268] = joint[380:] = False
         checked = interior | joint

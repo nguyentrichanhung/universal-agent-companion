@@ -3,7 +3,15 @@ use u2ac_character_pack::manifest::{asset_for, check_assets, load_manifest};
 use u2ac_event_protocol::presentation::PresentationState;
 
 const EXAMPLE: &str = include_str!("../../../characters/rose-chibi/manifest.json");
+const LEGACY: &str = include_str!("../../../characters/test-pack/manifest.json");
 const SCHEMA: &str = include_str!("../../../schemas/character-pack.v1.schema.json");
+
+fn valid_legacy_fixture() -> (serde_json::Value, serde_json::Value) {
+    let schema = serde_json::from_str(SCHEMA).unwrap();
+    let fixture = serde_json::from_str(LEGACY).unwrap();
+    assert!(jsonschema::is_valid(&schema, &fixture));
+    (fixture, schema)
+}
 
 #[test]
 fn rose_chibi_example_is_valid() {
@@ -67,6 +75,7 @@ fn missing_state_falls_back_to_idle() {
 
 #[test]
 fn rejects_unsafe_assets() {
+    let (valid, schema) = valid_legacy_fixture();
     for asset in [
         "../x.webp",
         "/etc/x.png",
@@ -79,7 +88,8 @@ fn rejects_unsafe_assets() {
         let mut json: serde_json::Value = serde_json::from_str(EXAMPLE).unwrap();
         json["states"]["idle"]["asset"] = asset.into();
         assert!(load_manifest(&json.to_string()).is_err(), "{asset}");
-        let schema = serde_json::from_str(SCHEMA).unwrap();
+        let mut json = valid.clone();
+        json["states"]["idle"]["asset"] = asset.into();
         assert!(
             !jsonschema::is_valid(&schema, &json),
             "schema accepted {asset}"
@@ -106,26 +116,21 @@ fn rose_chibi_assets_exist_when_pack_present() {
 
 #[test]
 fn legacy_pack_validates_against_v1_schema() {
-    let schema = serde_json::from_str(SCHEMA).unwrap();
-    let example =
-        serde_json::from_str(include_str!("../../../characters/test-pack/manifest.json")).unwrap();
-    assert!(jsonschema::is_valid(&schema, &example));
+    valid_legacy_fixture();
 }
 
 #[test]
 fn rejects_invalid_animation_and_version() {
+    let (valid, schema) = valid_legacy_fixture();
     for (field, value) in [("schema_version", "2.0"), ("animation", "dance")] {
-        let mut json: serde_json::Value = serde_json::from_str(EXAMPLE).unwrap();
+        let mut json = valid.clone();
         if field == "animation" {
             json["states"]["idle"][field] = value.into();
         } else {
             json[field] = value.into();
         }
         assert!(load_manifest(&json.to_string()).is_err());
-        assert!(!jsonschema::is_valid(
-            &serde_json::from_str(SCHEMA).unwrap(),
-            &json
-        ));
+        assert!(!jsonschema::is_valid(&schema, &json));
     }
 }
 
@@ -154,8 +159,7 @@ fn check_assets_rejects_missing_oversized_and_symlink_components() {
 
 #[test]
 fn requires_idle_and_positive_square_canvas() {
-    let valid: serde_json::Value = serde_json::from_str(EXAMPLE).unwrap();
-    let schema = serde_json::from_str(SCHEMA).unwrap();
+    let (valid, schema) = valid_legacy_fixture();
     for (width, height, schema_rejects) in [
         (serde_json::json!(0), serde_json::json!(0), true),
         (serde_json::json!(-1), serde_json::json!(512), true),
