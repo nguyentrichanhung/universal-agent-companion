@@ -710,7 +710,6 @@ it('keeps static art until the actual rig image decodes and keeps the frozen rig
     ...speechPack, states: { ...speechPack.states, idle: { ...speechPack.states.idle, asset_url: 'replacement.webp' } },
   });
   await advance();
-  expect(globalThis.cancelAnimationFrame).toHaveBeenCalledWith(1);
   expect(rig.hidden).toBe(false);
   expect(rig.children).toHaveLength(1);
   expect(decodes).toHaveBeenCalledWith('replacement.webp', layers.find(image => image.src === 'replacement.webp'));
@@ -719,6 +718,33 @@ it('keeps static art until the actual rig image decodes and keeps the frozen rig
   expect(rig.hidden).toBe(true);
   expect(rig.children).toHaveLength(0);
   expect(visibility).not.toContain(false);
+});
+
+it('repaints only at blink edges under reduced motion and cancels the pending edge when hidden', async () => {
+  const overlay = await setupSpeech({ mode: 'silent' });
+  const random = vi.spyOn(Math, 'random').mockReturnValue(0.5);
+  try {
+    const eye = {
+      ...motionPack.motion.rig.layers[0], id: 'eyes', role: 'eyes', asset: 'open.webp',
+      variants: { open: 'open.webp', closed: 'closed.webp' },
+    };
+    overlay.emit('u2ac://pack', { ...motionPack, motion: { ...motionPack.motion, rig: { layers: [eye, ...motionPack.motion.rig.layers] } } });
+    await advance();
+    const image = overlay.rig.children.find(layer => layer.src === 'open.webp')!;
+    expect(image.src).toBe('open.webp');
+    await advance(4499);
+    expect(image.src).toBe('open.webp');
+    await advance(1);
+    expect(image.src).toBe('closed.webp');
+    await advance(119);
+    expect(image.src).toBe('closed.webp');
+    await advance(1);
+    expect(image.src).toBe('open.webp');
+    Object.defineProperty(document, 'hidden', { value: true });
+    overlay.handlers.visibilitychange({});
+    await advance(4500);
+    expect(image.src).toBe('open.webp');
+  } finally { random.mockRestore(); }
 });
 
 it('keeps static art if the actual rig image fails to decode', async () => {

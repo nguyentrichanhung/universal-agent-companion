@@ -2,7 +2,7 @@ import { expect, it, vi } from 'vitest';
 import type { LayerPose } from '@u2ac/character-engine';
 import view from '../../../fixtures/golden/pack-view.test-pack.json';
 import type { PackView, Pose } from '@u2ac/character-engine';
-import { createRigView, layerOrigin, layerTransform, usesRig } from '../src/rig-view';
+import { createRigView, layerOrigin, layerTransform, nextRigDelay, shouldWrite, usesRig } from '../src/rig-view';
 
 const layer: LayerPose = {
   id: 'body', url: 'body.webp', z: 0, hidden: false, pivot: [0.5, 0.8],
@@ -12,6 +12,23 @@ const layer: LayerPose = {
 it('formats the layer transform and normalized pivot as CSS', () => {
   expect(layerTransform(layer, 256)).toBe('matrix(1, 0, 0, 1, 25.6, -51.2)');
   expect(layerOrigin(layer)).toBe('0 0');
+});
+
+it('tests normalized matrix deltas against the last written pose, without missing blink or visibility changes', () => {
+  const breath = (sy: number): LayerPose => ({ ...layer, matrix: [1, 0, 0, sy, 0.1, -0.2] });
+  expect(shouldWrite(breath(1.0019), layer)).toBe(false);
+  expect(shouldWrite(breath(1.002), layer)).toBe(false);
+  expect(shouldWrite(breath(1.0021), layer)).toBe(true);
+  expect(shouldWrite({ ...breath(1.0019), url: 'closed.webp' }, layer)).toBe(true);
+  expect(shouldWrite({ ...layer, hidden: true }, layer)).toBe(true);
+});
+
+it('schedules the earlier tick or blink edge, with no periodic tick in blink-only mode', () => {
+  expect(nextRigDelay(1000, 1099, true)).toBe(99);
+  expect(nextRigDelay(1000, 1120, true)).toBe(100);
+  expect(nextRigDelay(1000, null, true)).toBe(100);
+  expect(nextRigDelay(1000, 1120, false)).toBe(120);
+  expect(nextRigDelay(1000, null, false)).toBeNull();
 });
 
 it('reuses layer nodes and makes no DOM writes for unchanged poses', () => {
@@ -29,6 +46,8 @@ it('reuses layer nodes and makes no DOM writes for unchanged poses', () => {
   rig.show([{ ...layer, pivot: [...layer.pivot] }]);
   expect(root.ownerDocument.createElement).toHaveBeenCalledExactlyOnceWith('img');
   expect(root.append).toHaveBeenCalledExactlyOnceWith(image);
+  expect(write).not.toHaveBeenCalled();
+  rig.show([{ ...layer, matrix: [1, 0, 0, 1.001, 0.1, -0.2] }]);
   expect(write).not.toHaveBeenCalled();
   rig.show([{ ...layer, matrix: [1, 0, 0, 1, 0.2, -0.2] }]);
   expect(write).toHaveBeenCalledWith(style, 'transform', 'matrix(1, 0, 0, 1, 51.2, -51.2)', expect.anything());

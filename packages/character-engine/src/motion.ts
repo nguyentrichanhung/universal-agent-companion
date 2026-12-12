@@ -7,9 +7,9 @@ export class MotionClock {
   private last: number;
   private total = 0;
   constructor(private now: () => number) { this.last = now(); }
-  elapsed(): number {
+  elapsed(maxStepMs = 250): number {
     const current = this.now();
-    this.total += Math.min(250, Math.max(0, current - this.last));
+    this.total += Math.min(maxStepMs, Math.max(0, current - this.last));
     this.last = current;
     return this.total;
   }
@@ -27,11 +27,23 @@ export function clipFrameAt(clip: ClipView, elapsedMs: number): { index: number;
   return { index: clip.frames - 1, done: false };
 }
 
+const BLINK_MS = 120;
 interface BlinkSchedule { starts: number[]; next: number; phase: number; retainedFrom: number }
 const schedules = new WeakMap<RigLayerView[], BlinkSchedule>();
 const headStates = new WeakMap<RigLayerView[], { angle: number; lastT: number }>();
 
 export function testOnlyBlinkScheduleSize(rig: RigLayerView[]): number { return schedules.get(rig)?.starts.length ?? 0; }
+
+// Inspect the existing schedule after evaluateRig has advanced it through tMs.
+export function nextBlinkEdge(rig: RigLayerView[], tMs: number): number | null {
+  const schedule = schedules.get(rig);
+  if (!schedule || !rig.some(layer => layer.role === 'eyes' && layer.variants.open !== layer.variants.closed)) return null;
+  for (const start of schedule.starts) {
+    if (start > tMs) return start;
+    if (start + BLINK_MS > tMs) return start + BLINK_MS;
+  }
+  return schedule.next > tMs ? schedule.next : null;
+}
 
 export function evaluateRig(rig: RigLayerView[], tMs: number, inputs: RigInputs, rng: () => number, locked?: ReadonlySet<string>, canvasSide = 512): LayerPose[] {
   let schedule = schedules.get(rig);
@@ -45,13 +57,13 @@ export function evaluateRig(rig: RigLayerView[], tMs: number, inputs: RigInputs,
     schedule.retainedFrom = tMs;
   }
   schedule.retainedFrom = Math.max(schedule.retainedFrom, tMs - 1000);
-  schedule.starts = schedule.starts.filter((start) => start + 120 >= schedule.retainedFrom);
+  schedule.starts = schedule.starts.filter((start) => start + BLINK_MS >= schedule.retainedFrom);
   while (schedule.next <= tMs) {
     let start = schedule.next;
-    if (start + 120 >= schedule.retainedFrom) schedule.starts.push(start);
+    if (start + BLINK_MS >= schedule.retainedFrom) schedule.starts.push(start);
     if (rng() < 0.15) {
       start += 220;
-      if (start + 120 >= schedule.retainedFrom) schedule.starts.push(start);
+      if (start + BLINK_MS >= schedule.retainedFrom) schedule.starts.push(start);
     }
     schedule.next = start + 3000 + rng() * 3000;
   }
@@ -61,7 +73,7 @@ export function evaluateRig(rig: RigLayerView[], tMs: number, inputs: RigInputs,
     if (schedule.starts[mid] <= tMs) low = mid + 1;
     else high = mid;
   }
-  const blinking = low > 0 && tMs < schedule.starts[low - 1] + 120;
+  const blinking = low > 0 && tMs < schedule.starts[low - 1] + BLINK_MS;
   const target = inputs.lookX === null ? 3 * Math.sin(2 * Math.PI * tMs / 8000 + schedule.phase) : 6 * inputs.lookX;
   let head = headStates.get(rig);
   if (!head) {

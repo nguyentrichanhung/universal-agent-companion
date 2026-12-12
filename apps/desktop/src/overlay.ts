@@ -1,14 +1,14 @@
 import { followTheme } from './theme';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import { evaluateRig, MotionClock, ExtendedCues, weatherEffect, LruCache, MAX_PARTICLES, particleBurst, inSpeechQuietHours, PoseDirector, SnapshotGate, SpeechDirector, speechBlocked, tiltFor, zoneAt } from '@u2ac/character-engine';
+import { evaluateRig, MotionClock, nextBlinkEdge, ExtendedCues, weatherEffect, LruCache, MAX_PARTICLES, particleBurst, inSpeechQuietHours, PoseDirector, SnapshotGate, SpeechDirector, speechBlocked, tiltFor, zoneAt } from '@u2ac/character-engine';
 import type { ExtendedSpeechKey, GrowthSpeechKey, PackView, Reaction, RigLayerView, Shape, SpeechEvent, SpeechOffer, SpeechPrefs, UiSnapshot } from '@u2ac/character-engine';
 import { watchPack, watchPrefs, watchValue, watchWeather, type BubbleAck, type Feature, type Prefs, type WeatherView } from './ipc';
 import { growthEvent, watchGrowth } from './growth-ipc';
 import type { GrowthCue, GrowthKind, GrowthSummary } from './growth-ipc';
 import { modeLabel, showBusyGlow, stateLabels } from './label';
 import { keyAction } from './keys';
-import { createRigView, usesRig } from './rig-view';
+import { createRigView, nextRigDelay, usesRig } from './rig-view';
 import { createSwapper } from './swap';
 import { canPlayVoice, createVoicePlayer } from './voice';
 import { renderWeather } from './weather-effects';
@@ -21,7 +21,8 @@ const layers = [...document.querySelectorAll<HTMLImageElement>('body > img')];
 const rigRoot = document.querySelector<HTMLElement>('#rig')!;
 const rig = createRigView(rigRoot);
 const rigClock = new MotionClock(() => performance.now());
-let rigFrame: number | undefined;
+let rigTimer: ReturnType<typeof setTimeout> | undefined;
+let rigRunning = false;
 let rigReady: Promise<boolean> | undefined;
 let rigUnavailable = false;
 let retiringRig = false;
@@ -122,9 +123,9 @@ function visibleArt(): HTMLElement {
 }
 
 function stopRig() {
-  if (rigFrame === undefined) return;
-  cancelAnimationFrame(rigFrame);
-  rigFrame = undefined;
+  clearTimeout(rigTimer);
+  rigTimer = undefined;
+  rigRunning = false;
 }
 
 function clearRig() {
@@ -134,23 +135,32 @@ function clearRig() {
   retiringRig = false;
 }
 
-function rigPose(rigLayers: RigLayerView[]) {
-  return evaluateRig(rigLayers, rigClock.elapsed(), {
+function rigPose(rigLayers: RigLayerView[], tMs = rigClock.elapsed()) {
+  return evaluateRig(rigLayers, tMs, {
     mood: performance.now() < happyUntil ? 'happy' : 'calm', lookX, reduced: reducedMotion,
   }, Math.random, undefined, pack?.canvas.width);
 }
 
 function startRig(rigLayers: RigLayerView[]) {
-  if (rigFrame !== undefined) return;
-  let lastDraw = -Infinity;
-  const draw = (time: number) => {
-    if (time - lastDraw >= 33) {
-      lastDraw = time;
-      rig.show(rigPose(rigLayers));
+  if (rigRunning) return;
+  rigRunning = true;
+  const animate = !reducedMotion && rigLayers.some(({ role }) => role === 'body' || role === 'head' || role === 'tail');
+  const draw = (maxStepMs?: number) => {
+    if (!visibleWindow()) { stopRig(); return; }
+    const frameStart = performance.now();
+    const tMs = rigClock.elapsed(maxStepMs);
+    rig.show(rigPose(rigLayers, tMs), reducedMotion);
+    const delay = nextRigDelay(tMs, nextBlinkEdge(rigLayers, tMs), animate);
+    if (delay !== null) {
+      const wait = Math.max(0, Math.ceil(delay - (performance.now() - frameStart)));
+      rigTimer = setTimeout(() => {
+        rigTimer = undefined;
+        // A planned blink-only wait can be long; still cap unexpected stalls.
+        draw(Math.max(250, Math.ceil(delay)));
+      }, wait);
     }
-    rigFrame = requestAnimationFrame(draw);
   };
-  rigFrame = requestAnimationFrame(draw);
+  draw();
 }
 
 function requestArtSwap(from: HTMLElement, to: HTMLElement, animation: string, land: () => void, request: number) {
@@ -191,10 +201,8 @@ function renderRig(rigLayers: RigLayerView[], current: HTMLElement, place: () =>
       place();
       rigRoot.className = '';
       rigRoot.style.setProperty('--tilt', `${tilt}deg`);
-      rigRoot.hidden = false;
-      rig.show(rigPose(rigLayers));
-      current.hidden = true;
       startRig(rigLayers);
+      current.hidden = true;
       status.hidden = true;
       showBadge(badgeKind);
       syncBodyEffect(rigRoot);
@@ -364,6 +372,7 @@ async function init() {
       }
     }
     prefersReducedMotion = prefs.reduced_motion;
+    if (scale !== prefs.scale) stopRig();
     scale = prefs.scale;
     clickThrough = prefs.click_through;
     if (clickThrough) cancelNativeDrag();
@@ -767,7 +776,9 @@ function clearEffects() {
 }
 
 function updateMotion() {
-  reducedMotion = prefersReducedMotion || (systemMotion?.matches ?? false);
+  const reduced = prefersReducedMotion || (systemMotion?.matches ?? false);
+  if (reduced !== reducedMotion) stopRig();
+  reducedMotion = reduced;
   document.documentElement.classList.toggle('reduced-motion', reducedMotion);
   if (reducedMotion) clearEffects();
   render();

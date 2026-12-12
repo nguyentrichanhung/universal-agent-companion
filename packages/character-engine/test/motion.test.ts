@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { MotionClock, clipFrameAt, evaluateRig } from '../src';
+import { MotionClock, clipFrameAt, evaluateRig, nextBlinkEdge } from '../src';
 import type { ClipView, RigInputs, RigLayerView } from '../src';
 import { testOnlyBlinkScheduleSize } from '../src/motion';
 
@@ -113,6 +113,23 @@ describe('motion', () => {
     expect(starts.length).toBeLessThanOrEqual(20);
     for (let i = 1; i < starts.length; i++) expect(starts[i] - starts[i - 1] >= 3000 || starts[i] - starts[i - 1] <= 300).toBe(true);
     expect(evaluateRig(layers, starts[0], inputs, () => 0)).toEqual(evaluateRig(layers, starts[0], inputs, () => 1));
+  });
+
+  it('reads upcoming blink edges without extending the schedule', () => {
+    const layers = rig();
+    expect(nextBlinkEdge(layers, 0)).toBeNull();
+    evaluateRig(layers, 0, inputs, () => 0);
+    expect(nextBlinkEdge(layers, 0)).toBe(3000);
+    expect(testOnlyBlinkScheduleSize(layers)).toBe(0);
+    evaluateRig(layers, 3000, inputs, () => 0);
+    expect(nextBlinkEdge(layers, 3000)).toBe(3120);
+    expect(nextBlinkEdge(layers, 3120)).toBe(3220);
+    expect(nextBlinkEdge(layers, 3220)).toBe(3340);
+    expect(nextBlinkEdge(layers, 3340)).toBe(6220);
+    expect(testOnlyBlinkScheduleSize(layers)).toBe(2);
+    const withoutEyes = rig().filter(layer => layer.role !== 'eyes');
+    evaluateRig(withoutEyes, 0, inputs, () => 0);
+    expect(nextBlinkEdge(withoutEyes, 0)).toBeNull();
   });
 
   it('allows a double blink without shortening the next normal interval', () => {
