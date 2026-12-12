@@ -1,5 +1,5 @@
 {
-  "schema_version": "1.0",
+  "schema_version": "1.1",
   "id": "rose-chibi",
   "name": "U2AC Rose Chibi",
   "display_name": "Rose",
@@ -90,6 +90,20 @@
     }
   },
   "fallback_state": "idle",
+  "motion": {
+    "rig": {
+      "layers": [
+        { "id": "body", "asset": "assets/rig/body.webp", "parent": null, "z": 20, "pivot": [0.5, 0.98], "role": "body", "variants": {} },
+        { "id": "head", "asset": "assets/rig/head.webp", "parent": "body", "z": 10, "pivot": [0.521484375, 0.595703125], "role": "head", "variants": {} },
+        { "id": "eyes", "asset": "assets/rig/eyes-open.webp", "parent": "head", "z": 11, "pivot": [0.53515625, 0.453125], "role": "eyes",
+          "variants": { "open": "assets/rig/eyes-open.webp", "half": "assets/rig/eyes-half.webp", "closed": "assets/rig/eyes-closed.webp" } }
+      ]
+    },
+    "clips": {},
+    "idle_rig": true,
+    "walk": null,
+    "state_clips": {}
+  },
   "poses": {
     "abstract": {
       "asset": "assets/generated/dsh-whale-state-abstract.webp",

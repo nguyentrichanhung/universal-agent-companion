@@ -1,0 +1,113 @@
+#!/usr/bin/env python3
+"""Check the shipped rig and save owner-review PNGs."""
+import json
+import sys
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+# Python resolves the sibling build.py; repo-root Pyright may pick the installed build package.
+from build import EYES, PACK, ROOT, SIZE, SOURCE, mask, source_regions  # pyright: ignore[reportAttributeAccessIssue]
+from PIL import Image
+from scipy.ndimage import binary_erosion, distance_transform_edt
+
+CAPTURES = ROOT / ".superpowers/sdd/2026-12-12-rose-living-motion/captures"
+
+
+def local(pivot, deg: float = 0, sy: float = 1):
+    x, y = np.asarray(pivot) * SIZE
+    c, s = np.cos(np.deg2rad(deg)), np.sin(np.deg2rad(deg))
+    return np.array([[c, -s * sy, x - c * x + s * sy * y],
+                     [s, c * sy, y - s * x - c * sy * y], [0, 0, 1]])
+
+
+def warp(image, matrix):
+    return cv2.warpAffine(image, matrix[:2], SIZE, flags=cv2.INTER_LINEAR)
+
+
+def premultiplied(image):
+    rgba = image.astype(np.float32) / 255
+    rgba[..., :3] *= rgba[..., 3:]
+    return rgba
+
+
+def render(layers, images, deg: float = 0, sy: float = 1, eye="open"):
+    matrices = {}
+    for layer in layers:  # Manifest lists parents before their children.
+        name = layer["id"]
+        transform = local(layer["pivot"], deg if name == "head" else 0, sy if name == "body" else 1)
+        parent = layer["parent"]
+        matrices[name] = matrices[parent] @ transform if parent else transform
+    composite = np.zeros((512, 512, 4), dtype=np.float32)
+    for layer in sorted(layers, key=lambda layer: layer["z"]):
+        name = layer["id"]
+        image = images[f"eyes-{eye}" if name == "eyes" else name]
+        front = warp(premultiplied(image), matrices[name])
+        composite = front + composite * (1 - front[..., 3:])
+    alpha = composite[..., 3:]
+    colors = np.divide(composite[..., :3], alpha, out=np.zeros_like(composite[..., :3]), where=alpha > 0)
+    return np.rint(np.concatenate((colors, alpha), axis=2) * 255).astype(np.uint8), matrices
+
+
+def save(image, label, output):
+    Image.fromarray(image).save(output / f"task-4-{label}.png")
+
+
+def main(output):
+    source = np.array(Image.open(SOURCE).convert("RGBA"))
+    motion = json.loads((PACK / "manifest.json").read_text())["motion"]
+    layers = motion["rig"]["layers"]
+    paths = {layer["id"]: layer["asset"] for layer in layers if layer["id"] != "eyes"}
+    eye_layer = next(layer for layer in layers if layer["id"] == "eyes")
+    paths.update({f"eyes-{name}": path for name, path in eye_layer["variants"].items()})
+    images = {}
+    for name, path in paths.items():
+        with Image.open(PACK / path) as image:
+            assert image.mode == "RGBA" and image.size == SIZE, f"{name}: not full-canvas RGBA"
+            images[name] = np.asarray(image)
+    output.mkdir(parents=True, exist_ok=True)
+    neutral, _ = render(layers, images)
+    opaque = source[..., 3] == 255
+    different = np.max(np.abs(neutral.astype(int) - source), axis=2) > 8
+    mismatch = np.count_nonzero(different & opaque) / np.count_nonzero(opaque)
+    assert mismatch <= 0.02, f"neutral mismatch: {mismatch:.2%}"
+    print(f"Neutral opaque pixels beyond 8/255: {mismatch:.2%}")
+    save(neutral, "neutral", output)
+
+    body, head = source_regions(source)
+    alpha = source[..., 3].astype(np.float32)
+    erosion = np.ones((3, 3), dtype=bool)
+    for angle, label in [(-6, "minus-6"), (6, "plus-6")]:
+        pose, matrices = render(layers, images, deg=angle, sy=1.015)
+        # Move each source region before taking the union and eroding it: fixed
+        # source coverage would mistake the legitimately vacated silhouette for holes.
+        expected_body = warp(body * alpha, matrices["body"]) > 229.5
+        expected_head = warp(head * alpha, matrices["head"]) > 229.5
+        interior = np.asarray(binary_erosion(expected_body | expected_head, erosion, iterations=6), dtype=bool)
+        # The moved masks can separate at the joint. Also check the gap between
+        # them across the hands, neck and shoulders, inside the source silhouette.
+        source_inside = np.asarray(binary_erosion(warp(alpha, matrices["body"]) >= 240, erosion, iterations=6), dtype=bool)
+        near_body = np.asarray(distance_transform_edt(~expected_body)) <= 9
+        near_head = np.asarray(distance_transform_edt(~expected_head)) <= 12
+        joint = source_inside & near_body & near_head
+        joint[:268] = joint[380:] = False
+        checked = interior | joint
+        holes = np.count_nonzero(checked & (pose[..., 3] <= 229.5))
+        assert not holes, f"{angle:+}°: {holes} insufficiently opaque interior/joint pixels"
+        print(f"{angle:+}° at sy=1.015: {holes} holes in {np.count_nonzero(checked):,} interior/joint pixels")
+        save(pose, label, output)
+
+    for name in ("half", "closed"):
+        change = np.max(np.abs(premultiplied(images[f"eyes-{name}"]) - premultiplied(images["eyes-open"])), axis=2) > 8 / 255
+        assert not np.any(change & ~mask(*EYES)), f"{name}: changed pixels outside the eyes"
+        for eye in EYES:
+            region = mask(eye)
+            assert np.count_nonzero(change & region) >= 0.25 * np.count_nonzero(region), f"{name}: eye did not close"
+    save(render(layers, images, eye="closed")[0], "blink", output)
+    save(render(layers, images, eye="half")[0], "half", output)
+    print("Half and closed variants differ in both eye patches only")
+
+
+if __name__ == "__main__":
+    main(Path(sys.argv[1]) if len(sys.argv) > 1 else CAPTURES)

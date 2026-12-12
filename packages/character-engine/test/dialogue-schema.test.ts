@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 
 const root = resolve(import.meta.dirname, '../../..');
 const json = (path: string) => JSON.parse(readFileSync(resolve(root, path), 'utf8'));
-const manifest = structuredClone(json('characters/rose-chibi/manifest.json'));
+const manifest = structuredClone(json('characters/test-pack/manifest.json'));
 const view = structuredClone(json('fixtures/golden/pack-view.test-pack.json'));
 delete manifest.dialogue;
 delete view.dialogue;

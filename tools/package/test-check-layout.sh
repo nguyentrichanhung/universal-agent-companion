@@ -28,7 +28,10 @@ printf 'wrong licence\n' > "$rose/LICENSE"
 reject 'different Rose LICENSE'
 mv "$tmp/LICENSE" "$rose/LICENSE"
 set -- "$rose"/assets/generated/*.webp
-rm "$1"
+mv "$1" "$tmp/pose.webp"
 reject 'missing manifest asset'
+mv "$tmp/pose.webp" "$1"
+rm "$rose/assets/rig/eyes-closed.webp"
+reject 'missing Rose rig variant'
 test "$failed" -eq 0
-echo 'Package layout accepts complete Rose and rejects all three damaged layouts.'
+echo 'Package layout accepts complete Rose and rejects all four damaged layouts.'

@@ -79,3 +79,17 @@ fn rose_maps_and_lines_cover_extended_keys() {
         }
     }
 }
+
+#[test]
+fn rose_motion_valid() {
+    use std::path::Path;
+    use u2ac_character_pack::validate::validate_dir;
+
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../characters/rose-chibi");
+    // validate_dir enforces the 64 MiB limit on the entire pack directory.
+    let pack = validate_dir(&dir).expect("Rose pack must validate");
+    assert_eq!(pack.manifest.schema_version, "1.1");
+    let motion = pack.manifest.motion.expect("Rose must ship motion");
+    assert!(motion.idle_rig);
+    assert_eq!(motion.rig.expect("Rose must ship a rig").layers.len(), 3);
+}

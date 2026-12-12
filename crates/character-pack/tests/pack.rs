@@ -105,9 +105,10 @@ fn rose_chibi_assets_exist_when_pack_present() {
 }
 
 #[test]
-fn example_validates_against_schema() {
+fn legacy_pack_validates_against_v1_schema() {
     let schema = serde_json::from_str(SCHEMA).unwrap();
-    let example = serde_json::from_str(EXAMPLE).unwrap();
+    let example =
+        serde_json::from_str(include_str!("../../../characters/test-pack/manifest.json")).unwrap();
     assert!(jsonschema::is_valid(&schema, &example));
 }
 
