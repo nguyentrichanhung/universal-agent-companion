@@ -1,16 +1,35 @@
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import type { LayerPose } from '@u2ac/character-engine';
 import view from '../../../fixtures/golden/pack-view.test-pack.json';
 import type { PackView, Pose } from '@u2ac/character-engine';
-import { layerOrigin, layerTransform, usesRig } from '../src/rig-view';
+import { createRigView, layerOrigin, layerTransform, usesRig } from '../src/rig-view';
+
+const layer: LayerPose = {
+  id: 'body', url: 'body.webp', z: 0, hidden: false, pivot: [0.5, 0.8],
+  rotateDeg: 5, dx: 2, dy: -1, sx: 1, sy: 1.01,
+};
 
 it('formats the layer transform and normalized pivot as CSS', () => {
-  const layer: LayerPose = {
-    id: 'body', url: 'body.webp', z: 0, hidden: false, pivot: [0.5, 0.8],
-    rotateDeg: 5, dx: 2, dy: -1, sx: 1, sy: 1.01,
-  };
   expect(layerTransform(layer)).toBe('translate(2px, -1px) rotate(5deg) scale(1, 1.01)');
   expect(layerOrigin(layer)).toBe('50% 80%');
+});
+
+it('reuses layer nodes and makes no DOM writes for unchanged poses', () => {
+  const write = vi.fn(() => true);
+  const style = new Proxy({}, { set: write });
+  const image = new Proxy({ style }, { set: write });
+  const root = {
+    hidden: true, append: vi.fn(), ownerDocument: { createElement: vi.fn(() => image) },
+  };
+  const rig = createRigView(root as unknown as HTMLElement);
+  rig.show([layer]);
+  expect(root.append).toHaveBeenCalledExactlyOnceWith(image);
+  expect(write).toHaveBeenCalled();
+  write.mockClear();
+  rig.show([{ ...layer, pivot: [...layer.pivot] }]);
+  expect(root.ownerDocument.createElement).toHaveBeenCalledExactlyOnceWith('img');
+  expect(root.append).toHaveBeenCalledExactlyOnceWith(image);
+  expect(write).not.toHaveBeenCalled();
 });
 
 const legacy = view as PackView;

@@ -19,11 +19,12 @@ void followTheme();
 
 const layers = [...document.querySelectorAll<HTMLImageElement>('body > img')];
 const rigRoot = document.querySelector<HTMLElement>('#rig')!;
-let rig = createRigView(rigRoot);
+const rig = createRigView(rigRoot);
 const rigClock = new MotionClock(() => performance.now());
 let rigFrame: number | undefined;
 let rigReady: Promise<boolean> | undefined;
 let rigUnavailable = false;
+let retiringRig = false;
 let lookX: number | null = null;
 let happyUntil = 0;
 const badge = document.querySelector<HTMLElement>('#badge')!;
@@ -126,19 +127,30 @@ function stopRig() {
   rigFrame = undefined;
 }
 
+function clearRig() {
+  rig.hide();
+  rig.clear();
+  rigReady = undefined;
+  retiringRig = false;
+}
+
+function rigPose(rigLayers: RigLayerView[]) {
+  return evaluateRig(rigLayers, rigClock.elapsed(), {
+    mood: performance.now() < happyUntil ? 'happy' : 'calm', lookX, reduced: reducedMotion,
+  }, Math.random);
+}
+
 function startRig(rigLayers: RigLayerView[]) {
   if (rigFrame !== undefined) return;
   let lastDraw = -Infinity;
   const draw = (time: number) => {
     if (time - lastDraw >= 33) {
       lastDraw = time;
-      rig.show(evaluateRig(rigLayers, rigClock.elapsed(), {
-        mood: time < happyUntil ? 'happy' : 'calm', lookX, reduced: reducedMotion,
-      }, Math.random));
+      rig.show(rigPose(rigLayers));
     }
     rigFrame = requestAnimationFrame(draw);
   };
-  draw(performance.now());
+  rigFrame = requestAnimationFrame(draw);
 }
 
 function requestArtSwap(from: HTMLElement, to: HTMLElement, animation: string, land: () => void, request: number) {
@@ -160,12 +172,12 @@ function renderRig(rigLayers: RigLayerView[], current: HTMLElement, place: () =>
     showBadge(badgeKind);
     return;
   }
-  // Keep the static art visible until the rig images (including blink variants) decode.
-  rigReady ??= Promise.all(rigLayers.flatMap(layer => layer.role === 'eyes'
-    ? [layer.variants.open, layer.variants.closed] : [layer.asset]).map(preload)).then(() => true, () => false);
+  // Decode the actual attached images without revealing the rig or hiding static art.
+  rigReady ??= rig.prepare(rigPose(rigLayers)).then(() => true, () => false);
   void rigReady.then(ready => {
     if (generation !== request) return;
     if (!ready) {
+      clearRig();
       rigUnavailable = true;
       console.warn('Không tải được lớp ảnh chuyển động; dùng ảnh tĩnh');
       render();
@@ -176,8 +188,9 @@ function renderRig(rigLayers: RigLayerView[], current: HTMLElement, place: () =>
       place();
       rigRoot.className = '';
       rigRoot.style.setProperty('--tilt', `${tilt}deg`);
-      startRig(rigLayers);
+      rigRoot.hidden = false;
       current.hidden = true;
+      startRig(rigLayers);
       status.hidden = true;
       showBadge(badgeKind);
       syncBodyEffect(rigRoot);
@@ -235,7 +248,7 @@ function render() {
     } else delete root.dataset.dock;
   };
   const rigLayers = pack?.motion?.rig?.layers;
-  if (rigLayers && !rigUnavailable && usesRig(pack, pose, reducedMotion)) {
+  if (rigLayers && !retiringRig && !rigUnavailable && usesRig(pack, pose, reducedMotion)) {
     renderRig(rigLayers, current, place, pose.badge, request);
     return;
   }
@@ -267,11 +280,11 @@ function render() {
     const land = () => {
       if (generation !== request) return;
       place();
-      if (current === rigRoot) rig.hide();
-      else visible.hidden = true;
       next.className = animation;
       currentAnimation = animation;
       next.hidden = false;
+      if (current === rigRoot) clearRig();
+      else visible.hidden = true;
       showBadge(pose.badge);
       status.hidden = true;
       active = 1 - active;
@@ -283,8 +296,7 @@ function render() {
   }).catch(() => {
     if (generation !== request) return;
     swapper.cancel();
-    if (current === rigRoot) rig.hide();
-    else visible.hidden = true;
+    if (current !== rigRoot) visible.hidden = true;
     showBadge(attention ?? 'error');
     const message = 'Không hiển thị được ảnh nhân vật';
     showStatus(message);
@@ -359,12 +371,9 @@ async function init() {
     discardGrowth();
     stopRig();
     rigClock.reset();
-    if (pack?.motion?.rig) {
-      rig.hide();
-      rigRoot.replaceChildren();
-      rig = createRigView(rigRoot);
-    }
-    rigReady = undefined;
+    // Keep the outgoing frame until the replacement static pose has decoded.
+    if (rig.visible()) retiringRig = true;
+    else if (rigReady) clearRig();
     rigUnavailable = false;
     lookX = null;
     cache = new LruCache<Promise<HTMLImageElement> | undefined>(2);
@@ -420,7 +429,6 @@ function syncVisibility() {
   if (!visible) {
     stopRig();
     rigClock.reset();
-    if (rig.visible()) rig.hide();
     lookX = null;
     cancelNativeDrag();
     director.clearKeyword();

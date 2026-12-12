@@ -16,29 +16,40 @@ export function usesRig(pack: PackView | undefined, pose: Pose, _reduced: boolea
 
 export interface RigView { show(poses: LayerPose[]): void; hide(): void; visible(): boolean }
 
-export function createRigView(root: HTMLElement): RigView {
+export function createRigView(root: HTMLElement): RigView & { prepare(poses: LayerPose[]): Promise<unknown>; clear(): void } {
   const layers = new Map<string, { image: HTMLImageElement; previous?: LayerPose }>();
-  return {
-    show(poses) {
-      for (const p of poses) {
-        let layer = layers.get(p.id);
-        if (!layer) {
-          const image = root.ownerDocument.createElement('img');
-          image.alt = '';
-          image.draggable = false;
-          root.append(image);
-          layer = { image };
-          layers.set(p.id, layer);
-        }
-        const { image, previous } = layer;
-        if (p.url !== previous?.url) image.src = p.url;
-        if (p.z !== previous?.z) image.style.zIndex = String(p.z);
-        if (p.pivot[0] !== previous?.pivot[0] || p.pivot[1] !== previous?.pivot[1]) image.style.transformOrigin = layerOrigin(p);
-        if (p.rotateDeg !== previous?.rotateDeg || p.dx !== previous?.dx || p.dy !== previous?.dy
-          || p.sx !== previous?.sx || p.sy !== previous?.sy) image.style.transform = layerTransform(p);
-        if (p.hidden !== previous?.hidden) image.hidden = p.hidden;
-        layer.previous = p;
+  function paint(poses: LayerPose[]) {
+    for (const p of poses) {
+      let layer = layers.get(p.id);
+      if (!layer) {
+        const image = root.ownerDocument.createElement('img');
+        image.alt = '';
+        image.draggable = false;
+        root.append(image);
+        layer = { image };
+        layers.set(p.id, layer);
       }
+      const { image, previous } = layer;
+      if (p.url !== previous?.url) image.src = p.url;
+      if (p.z !== previous?.z) image.style.zIndex = String(p.z);
+      if (p.pivot[0] !== previous?.pivot[0] || p.pivot[1] !== previous?.pivot[1]) image.style.transformOrigin = layerOrigin(p);
+      if (p.rotateDeg !== previous?.rotateDeg || p.dx !== previous?.dx || p.dy !== previous?.dy
+        || p.sx !== previous?.sx || p.sy !== previous?.sy) image.style.transform = layerTransform(p);
+      if (p.hidden !== previous?.hidden) image.hidden = p.hidden;
+      layer.previous = p;
+    }
+  }
+  return {
+    prepare(poses) {
+      paint(poses);
+      return Promise.all([...layers.values()].map(({ image }) => image.decode()));
+    },
+    clear() {
+      root.replaceChildren();
+      layers.clear();
+    },
+    show(poses) {
+      paint(poses);
       if (root.hidden) root.hidden = false;
     },
     hide() { if (!root.hidden) root.hidden = true; },
