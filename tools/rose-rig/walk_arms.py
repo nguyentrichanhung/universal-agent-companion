@@ -78,6 +78,16 @@ def upper_body(stretch):
     joint = (x >= 202) & (x <= 217) & (y >= 330) & (y <= 343)
     dark = joint & (left[..., 0] < .58 * left[..., 3])
     left[dark, :3] = left[dark, :3] * .35 + left[dark, 3:] * [.56, .43, .40]
+    # Match the donor references: about 73 px shoulder-to-wrist and a 34–38 px fist
+    # at a roughly 190 px head width. Keep the sleeve pinned while lengthening the arm.
+    stretch_arm = np.maximum(y - 326, 0) * (1 - 1 / 1.42)
+    widen = 1 + .15 * np.clip((y - 326) / 27, 0, 1)
+    left = cv2.remap(left, (208 + (x - 208) / widen).astype(np.float32),
+                     (y - stretch_arm).astype(np.float32), cv2.INTER_LINEAR)
+    alpha = left[..., 3]
+    edge = np.clip(alpha - cv2.erode(alpha, np.ones((3, 3), np.uint8)), 0, 1)
+    ink = edge * np.clip((y - 350) / 11, 0, 1) * .86
+    left[..., :3] = left[..., :3] * (1 - ink[..., None]) + (ink * alpha)[..., None] * [.43, .24, .20]
     right = np.ascontiguousarray(left[:, ::-1])
     torso = warp(cut(stretch, CHEST), np.array([[1.06, 0, -18], [0, .70, 124]]))
     # Cover the donor's two tufts across the top corners of the neckline.
@@ -89,4 +99,4 @@ def upper_body(stretch):
 
 
 def swing_arm(side, swing):
-    return local([(209 if side == 0 else 302) / 512, 315 / 512], 19 * swing)
+    return local([(209 if side == 0 else 302) / 512, 315 / 512], 29 * swing)

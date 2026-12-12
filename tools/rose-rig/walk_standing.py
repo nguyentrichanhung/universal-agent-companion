@@ -8,8 +8,8 @@ import cv2
 import numpy as np
 from build import PACK, SIZE, SOURCE, mask  # pyright: ignore[reportAttributeAccessIssue]
 from check import CAPTURES, local, premultiplied, warp
-from PIL import Image, ImageOps
-from walk_arms import clean_cheeks, swing_arm, upper_body
+from PIL import Image, ImageDraw, ImageOps
+from walk_arms import BOSS, clean_cheeks, swing_arm, upper_body
 
 STRETCH = SOURCE.with_name("dsh-whale-state-daily-stretch.webp")
 MEETING = SOURCE.with_name("dsh-whale-state-work-meeting.webp")
@@ -145,11 +145,17 @@ def draw_frames():
         pose = warp(head, hair)
         pose = over(pose, feet[1])
         pose = over(pose, feet[0])
-        pose = over(pose, warp(skirt, dress))
+        # Ease the skirt occlusion rather than popping an arm behind it at contact.
+        back = int(sway < 0)
+        front = 1 - back
+        back_arm = warp(arms[back], chest @ swing_arm(back, sway))
+        back_arm[..., :3] *= 1 - .10 * abs(sway)
+        ruffles = warp(skirt, dress)
+        swing_depth = sway**2
+        pose = over(pose, ruffles)
+        pose = over(pose, back_arm * (1 - ruffles[..., 3:] * swing_depth))
         pose = over(pose, warp(body, chest))
-        # The mirrored arms tip together on screen: one comes inward as the other swings out.
-        pose = over(pose, warp(arms[1], chest @ swing_arm(1, sway)))
-        pose = over(pose, warp(arms[0], chest @ swing_arm(0, sway)))
+        pose = over(pose, warp(arms[front], chest @ swing_arm(front, sway)))
         pose = over(pose, warp(jaw, hair))
         frame = rgba(pose).resize((256, 256), Image.Resampling.LANCZOS)
         if i in hem_ink:
@@ -174,10 +180,10 @@ def previews(sheet, frames, output):
             pair.alpha_composite(ImageOps.mirror(frame), (256, 0))
             pairs.append(pair.convert("RGB"))
         pairs[0].save(output / f"task-12e-walk-{name}.gif", save_all=True, append_images=pairs[1:], duration=60, loop=0)
-    zoom = Image.new("RGBA", (330 * 4, 288), dark)
+    zoom = Image.new("RGBA", (390 * 4, 330), dark)
     for i, index in enumerate((0, 4, 8, 12)):
-        crop = frames[index].crop((73, 103, 183, 199)).resize((330, 288), Image.Resampling.NEAREST)
-        zoom.alpha_composite(crop, (i * 330, 0))
+        crop = frames[index].crop((63, 100, 193, 210)).resize((390, 330), Image.Resampling.NEAREST)
+        zoom.alpha_composite(crop, (i * 390, 0))
     zoom.save(output / "task-12e-zoom-3x.png")
     scale = Image.new("RGBA", (1024, 256), light)
     for i, (reference, frame) in enumerate(((MEETING, frames[0]), (WIN, frames[4]))):
@@ -185,6 +191,16 @@ def previews(sheet, frames, output):
             scale.alpha_composite(donor.convert("RGBA").resize((256, 256), Image.Resampling.LANCZOS), (512 * i, 0))
         scale.alpha_composite(frame, (512 * i + 256, 0))
     scale.save(output / "task-12e-vs-standing.png")
+
+    with Image.open(BOSS) as boss, Image.open(SOURCE.with_name("dsh-whale-state-work-idea.webp")) as idea:
+        references = [art.convert("RGBA").resize((256, 256), Image.Resampling.LANCZOS) for art in (boss, idea)]
+    compare = Image.new("RGBA", (1024, 276), light)
+    labels = ImageDraw.Draw(compare)
+    for i, (frame, label) in enumerate(zip([*references, frames[4], frames[12]],
+                                          ("Work boss", "Work idea", "Walk: step 1", "Walk: step 2"), strict=True)):
+        compare.alpha_composite(frame, (256 * i, 0))
+        labels.text((256 * i + 12, 257), label, fill="#5c3d38")
+    compare.save(output / "task-12e-arm-compare.png")
 
 
 def main(output):

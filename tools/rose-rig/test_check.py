@@ -7,6 +7,8 @@ from unittest.mock import patch
 
 import check
 from PIL import Image
+from walk_arms import upper_body
+from walk_standing import STRETCH, load
 
 
 class ClipDefectsTest(unittest.TestCase):
@@ -41,6 +43,16 @@ class ClipDefectsTest(unittest.TestCase):
                         expected = f"{name} frame 8 {error}"
                         with patch.object(check, "PACK", Path(tmp)), self.assertRaisesRegex(AssertionError, expected):
                             check.check_clip(name, {**clip, "sheet": "defect.webp"}, 253)
+
+    def test_walk_fist_matches_donor_scale(self):
+        _, arms = upper_body(load(STRETCH))
+        # 512 px arm coordinates: wrist around row 382, shoulder pivot at row 315.
+        for arm in arms:
+            fist = arm[383:, :, 3] >= .65
+            self.assertTrue(fist[400 - 383].any(), "fist ends at the upper skirt")
+            width = int(fist.sum(axis=1).max())
+            self.assertGreaterEqual(width, 34)
+            self.assertLessEqual(width, 40)
 
     def test_standing_walk_alternates_passing_feet(self):
         with Image.open(check.PACK / "assets/clips/walk.webp") as sheet:

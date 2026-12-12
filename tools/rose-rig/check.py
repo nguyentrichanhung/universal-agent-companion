@@ -88,8 +88,8 @@ def check_clip(name, clip, idle_baseline):
     if name == "walk":
         joins = {
             "cheeks/jaw": (slice(122, 145), slice(113, 153)),
-            "left shoulder/arm": (slice(133, 183), slice(79, 116)),
-            "right shoulder/arm": (slice(133, 183), slice(137, 175)),
+            "left shoulder/arm": (slice(133, 204), slice(79, 127)),
+            "right shoulder/arm": (slice(133, 204), slice(137, 187)),
             **joins,
         }
     else:
