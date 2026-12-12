@@ -2,7 +2,7 @@
 import unittest
 
 import numpy as np
-from mesh_rig import Mesh, joint_weights, limb, skin, spring
+from mesh_rig import Mesh, affine, joint_weights, limb, skin, spring
 
 
 class MeshRigTest(unittest.TestCase):
@@ -10,7 +10,9 @@ class MeshRigTest(unittest.TestCase):
         points = np.array([[0., 0.], [5., 0.], [10., 0.]])
         matrices = np.array([[[1., 0., 0.], [0., 1., 0.]], [[1., 0., 0.], [0., 1., 4.]]])
         weights = joint_weights(points[:, 0], [5], 4)
-        np.testing.assert_allclose(skin(points, weights, matrices), [[0, 0], [5, 2], [10, 4]])
+        expected = [[0, 0], [5, 2], [10, 4]]
+        np.testing.assert_allclose(skin(points, weights, matrices), expected)
+        np.testing.assert_allclose(skin(points, weights, [matrices[0], affine((0, 0), offset=(0, 4))]), expected)
 
     def test_limb_reaches_grip_and_selects_elbow_side(self):
         for side in [-1, 1]:

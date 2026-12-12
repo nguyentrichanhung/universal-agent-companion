@@ -19,7 +19,7 @@ def joint_weights(axis, joints, radius):
 
 
 def skin(points, weights, matrices):
-    transforms = np.asarray(matrices)[:, :2]
+    transforms = np.asarray([matrix[:2] for matrix in matrices])
     homogeneous = np.column_stack((points, np.ones(len(points))))
     return np.einsum('vi,vb,bji->vj', homogeneous, weights, transforms)
 
@@ -87,7 +87,7 @@ class Mesh:
         self.triangles = triangles
         self.weights = weights(self.vertices)
 
-    def draw(self, canvas, matrices):
+    def draw(self, canvas, matrices, texture=None):
         """Fill a shared inverse UV map before sampling, so triangles don't alpha-crack."""
         moved = skin(self.vertices, self.weights, matrices)
         height, width = canvas.shape[:2]
@@ -114,6 +114,6 @@ class Mesh:
             use = (u >= -1e-5) & (v >= -1e-5) & (u + v <= 1.00001)
             uv = src[0] + u[use, None] * (src[1] - src[0]) + v[use, None] * (src[2] - src[0])
             remap[lo[1] - y0:hi[1] - y0, lo[0] - x0:hi[0] - x0][use] = uv
-        front = cv2.remap(self.texture, remap, None, cv2.INTER_LINEAR)
+        front = cv2.remap(self.texture if texture is None else texture, remap, None, cv2.INTER_LINEAR)
         region = canvas[y0:y1, x0:x1]
         region[:] = front + region * (1 - front[..., 3:])

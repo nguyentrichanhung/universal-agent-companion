@@ -32,3 +32,28 @@ Chỉnh toạ độ trực tiếp trên ảnh nguồn, tính từ góc trên tr�
 tính, dựng hai góc ±6° với tỉ lệ thở `sy = 1.015`, hợp hai mặt nạ nhị phân sau khi biến đổi, co vào 6 px
 rồi kiểm alpha ảnh ghép. Nó kiểm thêm vùng khớp và cả hai miếng mắt. Kết quả PNG được ghi
 vào `captures/` của Task 4 (hoặc truyền thư mục đích làm đối số).
+
+## Tái tạo múa lân
+
+Dùng thêm Shapely 2. `mesh_rig.py` lấy mẫu viền và điểm trong ảnh, tam giác hóa
+Delaunay, trộn ma trận xương ở các khớp, rồi nội suy UV để dựng hình ở 512 px.
+`lion_v2.py` dùng rig mắt/tóc đã duyệt, tay `daily-stretch` và áo `work-boss`,
+chân trụ `work-meeting` và dép nhấc từ `game-win`. Hông dẫn nhịp; lò xo kéo trễ
+đuôi tóc, bèo váy, tai, râu và khăn. Đầu lân và thanh nắm được vẽ riêng, không
+dựa trên đầu lân cũ. Khung đầu và cuối trùng hình nghỉ.
+
+```sh
+python3 tools/rose-rig/lion_v2.py
+python3 tools/rose-rig/check.py
+python3 -m unittest discover -s tools/rose-rig
+```
+
+Dùng `--previous /đường/dẫn/sheet-cũ.webp` để ghi thêm bản đối chiếu. Có thể lấy
+sheet cuối của Task 15c từ lịch sử Git. `--output` đổi thư mục ảnh xem trước;
+`--sheet` đổi đường dẫn WebP.
+
+Rig đánh giá ở 24 nhịp/giây, xuất 60 khung / 5 giây (~12 fps, `durations_ms` trong
+manifest), ô 256 px trong lưới 8 × 8. `check.py` kiểm hàng chân trụ 253, bước nhảy,
+viền sáng, lỗ và vết nối ở khớp; khoảng trống giữa các lọn/tay nắm được tách khỏi
+lỗ do lỗi. Ngân sách thường trú 24 MiB cho rig + walk + fidget (thực tế 13 MiB).
+Sheet lân giải nén riêng, tối đa 16 MiB; desktop chỉ giữ sheet khi phát clip.

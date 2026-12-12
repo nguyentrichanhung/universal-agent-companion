@@ -2,6 +2,7 @@
 """Check the shipped rig and save owner-review PNGs."""
 import json
 import sys
+from functools import lru_cache
 from pathlib import Path
 
 import cv2
@@ -57,7 +58,7 @@ def save(image, label, output):
     Image.fromarray(image).save(output / f"task-4-{label}.png")
 
 
-def check_join(frame, label):
+def halo_pixels(frame):
     alpha = frame[..., 3]
     opaque = alpha >= 200
     # Diagnose a pale seam before treating it as an enclosed alpha hole.
@@ -66,8 +67,12 @@ def check_join(frame, label):
     # Ignore nonopaque neighbours when finding the darkest nearby ink.
     nearby_ink = cv2.erode(np.where(opaque, floor, 255).astype(np.uint8), np.ones((3, 3), np.uint8))
     light = (floor >= 215) & (rgb.max(axis=2) - floor <= 15)
-    halo = (alpha >= 64) & ~opaque & light & (floor - nearby_ink > 55)
-    assert not halo.any(), f"{label}: light halo"
+    return (alpha >= 64) & ~opaque & light & (floor - nearby_ink > 55)
+
+
+def check_join(frame, label):
+    assert not halo_pixels(frame).any(), f"{label}: light halo"
+    opaque = frame[..., 3] >= 200
     holes = np.asarray(binary_fill_holes(opaque)) & ~opaque
     assert not holes.any(), f"{label}: transparent hole"
 
@@ -109,45 +114,78 @@ def check_clip(name, clip, idle_baseline):
     return rgba.nbytes
 
 
-LION_DANCE = range(7, 25)
-LION_HOPS = (11, 20)
+@lru_cache(maxsize=1)
+def lion_review_frames():
+    from lion_v2 import pose_frames
+
+    # The staged poses provide moving joint positions and disambiguate purposeful
+    # empty spaces (between curls/legs, under handles) in the flattened sheet.
+    return [(np.asarray(frame), joints) for frame, joints in pose_frames()]
+
+
+def check_joint_seam(patch, label):
+    r, g, b = patch[..., :3].astype(int).transpose(2, 0, 1)
+    opaque = patch[..., 3] >= 200
+    skin = opaque & (r >= 182) & (g >= 113) & (r - g < 85) & (g - b < 62)
+    ink = opaque & (r <= 156) & (g <= 116) & (b <= 117)
+    # Outline is legal along a silhouette, not with solid skin on both sides.
+    crossing = np.zeros((3, 3), dtype=bool)
+    for dy, dx in ((0, 1), (1, 0), (1, 1), (1, -1)):
+        crossing |= skin[2 + dy:5 + dy, 2 + dx:5 + dx] & skin[2 - dy:5 - dy, 2 - dx:5 - dx]
+    assert np.count_nonzero(ink[2:5, 2:5] & crossing) < 3, f"{label}: joint seam"
+
+
+def check_lion_frame(frame, index, idle, review):
+    from lion_v2 import BASELINE, FPS, FRAMES, hop_height
+
+    label = f"lion dance frame {index}"
+    ys, xs = np.nonzero(frame[..., 3])
+    assert ys.size, f"{label}: empty frame"
+    assert ys.min() >= 2, f"{label}: horn lacks top clearance"
+    assert xs.min() >= 2 and xs.max() < 254, f"{label}: clipped side"
+    hop = round(hop_height(index / FPS) * 5)
+    if hop:
+        assert ys.max() == BASELINE - hop, f"{label}: incorrect hop"
+    else:
+        assert ys.max() == BASELINE, f"{label}: planted baseline shifted"
+    if index in (0, FRAMES - 1):
+        assert np.array_equal(premultiplied(frame), premultiplied(idle)), f"{label}: idle handoff mismatch"
+    # The unmodified resting art has two pale specular pixels on the sunglasses.
+    halo = halo_pixels(frame)
+    inherited = halo_pixels(idle) & np.all(frame == idle, axis=2)
+    assert not np.any(halo & ~inherited), f"{label}: light halo"
+    expected, joints = review
+    opaque = frame[..., 3] >= 200
+    # Hair loops and the opening between the feet are not leaks. The authored
+    # empty spaces can move with the pose; pixels inside the joint core cannot.
+    holes = (binary_fill_holes(opaque) & ~opaque) & (expected[..., 3] >= 200)
+    assert not holes.any(), f"{label}: transparent hole"
+    for name, xy in joints.items():
+        x, y = np.rint(xy).astype(int)
+        assert opaque[y, x], f"{label} {name}: transparent hole"
+        if name.startswith(("shoulder", "elbow", "hip", "knee")):
+            check_joint_seam(frame[y - 3:y + 4, x - 3:x + 4], f"{label} {name}")
 
 
 def check_lion(clip, idle):
-    assert (clip["columns"], clip["frames"]) == (6, 32), "lion dance: expected 32 frames in a 6 × 6 grid"
+    from lion_v2 import COLUMNS, DURATIONS, FRAME, FRAMES
+
+    assert (clip["columns"], clip["frames"]) == (COLUMNS, FRAMES), "lion dance: wrong grid"
+    assert clip["durations_ms"] == DURATIONS, "lion dance: wrong playback timing"
     with Image.open(PACK / clip["sheet"]) as sheet:
-        assert sheet.mode == "RGBA" and sheet.size == (1536, 1536), "lion dance: wrong sheet format"
+        assert sheet.mode == "RGBA" and sheet.size == (COLUMNS * FRAME,) * 2, "lion dance: wrong sheet format"
         rgba = np.asarray(sheet)
-    baseline = np.flatnonzero(idle[..., 3].any(axis=1))[-1]
-    for i in range(32):
-        x, y = i % 6 * 256, i // 6 * 256
-        frame = rgba[y:y + 256, x:x + 256]
-        rows = np.flatnonzero(frame[..., 3].any(axis=1))
-        assert rows.size, f"lion dance frame {i}: empty frame"
-        if i in LION_HOPS:
-            assert rows[0] >= 2, f"lion dance frame {i}: horn lacks top clearance"
-            assert 2 <= baseline - rows[-1] <= 8, f"lion dance frame {i}: incorrect hop"
-        else:
-            assert rows[-1] == baseline, f"lion dance frame {i}: planted baseline shifted"
-        if i in LION_DANCE:
-            check_join(frame[2:81, 46:210], f"lion dance frame {i} lion head")
-            for x0, x1 in ((48, 69), (171, 195)):
-                check_join(frame[61:83, x0:x1], f"lion dance frame {i} rail grip")
-        elif i in (3, 4, 5, 6, 25, 26, 27, 28):
-            # Follow the moving prop and hand separately, leaving the open space under the rail alone.
-            pose = i if i < 7 else 31 - i
-            x, y, radius, grip_x, grip_y = {
-                3: (166, 143, 25, 190, 168), 4: (155, 126, 34, 188, 155),
-                5: (141, 104, 43, 186, 142), 6: (129, 78, 52, 184, 119),
-            }[pose]
-            check_join(frame[y - radius // 2:y + radius // 2, x - radius:x + radius], f"lion dance frame {i} lion head")
-            check_join(frame[grip_y - 7:grip_y + 7, grip_x - 8:grip_x + 8], f"lion dance frame {i} rail grip")
-            if pose == 6:
-                check_join(frame[114:137, 62:82], f"lion dance frame {i} rail grip")
-        if i in (0, 31):
-            assert np.array_equal(premultiplied(frame), premultiplied(idle)), f"lion dance frame {i}: idle handoff mismatch"
-    print(f"Lion dance: planted baseline {baseline}, two hops, exact idle handoff")
+    for i, review in enumerate(lion_review_frames()):
+        x, y = i % COLUMNS * FRAME, i // COLUMNS * FRAME
+        check_lion_frame(rgba[y:y + FRAME, x:x + FRAME], i, idle, review)
+    print("Lion dance: baseline 253, two hops, exact idle handoff, joins and clearance")
     return rgba.nbytes
+
+
+def check_decoded_budget(steady, lion):
+    assert steady <= 24 * 1024**2, f"steady rig + walk/fidget: {steady} bytes decoded"
+    assert lion <= 16 * 1024**2, f"transient lion sheet: {lion} bytes decoded"
+    print(f"Steady rig + walk/fidget: {steady / 1024**2:g} MiB; transient lion sheet: {lion / 1024**2:g} MiB decoded")
 
 
 def main(output):
@@ -170,9 +208,7 @@ def main(output):
     decoded = sum(image.nbytes for image in images.values())
     for name in ("walk", "fidget"):
         decoded += check_clip(name, motion["clips"][name], idle_baseline)
-    decoded += check_lion(motion["clips"]["lion-dance"], idle)
-    assert decoded <= 24 * 1024**2, f"rig and clips: {decoded} bytes decoded"
-    print(f"Rig and clips: {decoded / 1024**2:g} MiB decoded")
+    check_decoded_budget(decoded, check_lion(motion["clips"]["lion-dance"], idle))
     opaque = source[..., 3] == 255
     different = np.max(np.abs(neutral.astype(int) - source), axis=2) > 8
     mismatch = np.count_nonzero(different & opaque) / np.count_nonzero(opaque)

@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 import check
 import numpy as np
-from lion_dance import idle_frame
+from lion_v2 import BASELINE, COLUMNS, FRAMES, idle_frame
 from PIL import Image
 from walk_arms import upper_body
 from walk_standing import STRETCH, load, place_arm
@@ -46,21 +46,76 @@ class ClipDefectsTest(unittest.TestCase):
                         with patch.object(check, "PACK", Path(tmp)), self.assertRaisesRegex(AssertionError, expected):
                             check.check_clip(name, {**clip, "sheet": "defect.webp"}, 253)
 
-    def test_lion_rejects_holes_and_clipped_horn(self):
+    def test_lion_rejects_wrong_grid_or_timing(self):
+        idle = np.asarray(idle_frame())
         clip = json.loads((check.PACK / "manifest.json").read_text())["motion"]["clips"]["lion-dance"]
-        with Image.open(check.PACK / clip["sheet"]) as original, tempfile.TemporaryDirectory() as tmp:
-            defects = ((8, 128, 25, "lion head: transparent hole"),
-                       (3, 166, 136, "lion head: transparent hole"),
-                       (6, 72, 117, "rail grip: transparent hole"),
-                       (11, 128, 0, "horn lacks top clearance"))
-            for index, x, y, error in defects:
-                with self.subTest(frame=index):
-                    sheet = original.copy()
-                    pixel = (99, 51, 41, 255) if y == 0 else (0, 0, 0, 0)
-                    sheet.putpixel((index % 6 * 256 + x, index // 6 * 256 + y), pixel)
-                    sheet.save(Path(tmp) / "defect.webp", lossless=True)
-                    with patch.object(check, "PACK", Path(tmp)), self.assertRaisesRegex(AssertionError, f"frame {index}.*{error}"):
-                        check.check_lion({**clip, "sheet": "defect.webp"}, np.asarray(idle_frame()))
+        for override, error in (({"columns": 9}, "grid"), ({"frames": 65}, "grid"),
+                                ({"durations_ms": [20] * FRAMES}, "playback timing")):
+            with self.subTest(override=override), self.assertRaisesRegex(AssertionError, error):
+                check.check_lion({**clip, **override}, idle)
+        with tempfile.TemporaryDirectory() as tmp:
+            Image.new("RGBA", (1536, 1536)).save(Path(tmp) / "wrong.webp", lossless=True)
+            with patch.object(check, "PACK", Path(tmp)), self.assertRaisesRegex(AssertionError, "wrong sheet format"):
+                check.check_lion({**clip, "sheet": "wrong.webp"}, idle)
+
+    def test_lion_rejects_art_and_motion_regressions(self):
+        idle = np.asarray(idle_frame())
+        reviews = check.lion_review_frames()
+        clip = json.loads((check.PACK / "manifest.json").read_text())["motion"]["clips"]["lion-dance"]
+        with Image.open(check.PACK / clip["sheet"]) as sheet:
+            def frame(index):
+                x, y = index % COLUMNS * 256, index // COLUMNS * 256
+                return np.array(sheet.crop((x, y, x + 256, y + 256)))
+
+            contact = frame(9)
+            assert contact[BASELINE, :, 3].any()
+            contact[BASELINE, :, 3] = 0
+            with self.assertRaisesRegex(AssertionError, "planted baseline shifted"):
+                check.check_lion_frame(contact, 9, idle, reviews[9])
+            offscreen = frame(29)
+            offscreen[0, 128] = (100, 50, 25, 255)
+            with self.assertRaisesRegex(AssertionError, "horn lacks top clearance"):
+                check.check_lion_frame(offscreen, 29, idle, reviews[29])
+            offside = frame(29)
+            offside[98, 0] = (100, 50, 25, 255)
+            with self.assertRaisesRegex(AssertionError, "clipped side"):
+                check.check_lion_frame(offside, 29, idle, reviews[29])
+            landed = frame(29)
+            landed[BASELINE, 110] = (100, 50, 25, 255)
+            with self.assertRaisesRegex(AssertionError, "incorrect hop"):
+                check.check_lion_frame(landed, 29, idle, reviews[29])
+            endpoint = frame(0)
+            endpoint[118, 135] = (100, 50, 25, 255)
+            with self.assertRaisesRegex(AssertionError, "idle handoff mismatch"):
+                check.check_lion_frame(endpoint, 0, idle, reviews[0])
+
+            for label in ("lion face", "grip 1", "shoulder 1", "elbow 1", "hip 0", "knee 1"):
+                with self.subTest(label=label):
+                    broken = frame(21)
+                    _, joints = reviews[21]
+                    x, y = np.rint(joints[label]).astype(int)
+                    broken[y, x] = (0, 0, 0, 0)
+                    with self.assertRaisesRegex(AssertionError, "transparent hole"):
+                        check.check_lion_frame(broken, 21, idle, reviews[21])
+            faded = frame(21)
+            _, joints = reviews[21]
+            x, y = np.rint(joints["lion forehead"]).astype(int)
+            faded[y, x] = (255, 255, 255, 190)
+            with self.assertRaisesRegex(AssertionError, "light halo"):
+                check.check_lion_frame(faded, 21, idle, reviews[21])
+            elbow = frame(9)
+            _, joints = reviews[9]
+            x, y = np.rint(joints["elbow 0"]).astype(int)
+            elbow[y, x - 2:x + 3] = (103, 61, 56, 255)
+            with self.assertRaisesRegex(AssertionError, "joint seam"):
+                check.check_lion_frame(elbow, 9, idle, reviews[9])
+
+    def test_lion_memory_is_separate_and_bounded(self):
+        mib = 1024 ** 2
+        check.check_decoded_budget(24 * mib, 16 * mib)
+        for steady, transient, label in ((24 * mib + 1, 0, "steady"), (0, 16 * mib + 1, "transient")):
+            with self.subTest(label=label), self.assertRaisesRegex(AssertionError, label):
+                check.check_decoded_budget(steady, transient)
 
     def test_walk_fist_matches_donor_scale(self):
         _, arms = upper_body(load(STRETCH))
