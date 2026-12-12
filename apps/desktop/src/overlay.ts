@@ -134,7 +134,8 @@ type WalkPresentation = 'clip' | 'rig-bob' | 'static-bob';
 type RoamStarted = { generation: number; facing: 'left' | 'right'; duration_ms: number };
 type RoamEnded = { generation: number; reason: 'arrived' | 'cancelled' };
 let roaming: (RoamStarted & { completeOnArrival: boolean }) | undefined;
-let pendingRoam: { ended: Map<number, RoamEnded['reason']>; present: boolean; completeOnArrival: boolean } | undefined;
+type PendingRoam = { ended: Map<number, RoamEnded['reason']>; present: boolean; completeOnArrival: boolean; menuCancels?: boolean; done?: Promise<RoamStarted | undefined> };
+let pendingRoam: PendingRoam | undefined;
 let approachCancellation: Promise<boolean> | undefined;
 let arrivalCompletionUntil = -Infinity;
 let walkFrame: number | undefined;
@@ -231,6 +232,7 @@ function stopMenuClip(redraw = true) {
   if (!menuClipActive) return;
   menuClipActive = false;
   delete document.documentElement.dataset.menuClip;
+  document.documentElement.style.removeProperty('--menu-facing');
   rigRoot.style.removeProperty('background-image');
   rigRoot.style.removeProperty('background-size');
   rigRoot.style.removeProperty('background-position');
@@ -240,15 +242,25 @@ function stopMenuClip(redraw = true) {
 function playMenuClip(id: string) {
   stopMenuClip();
   stopFidget();
-  if (pendingRoam) pendingRoam.present = false;
-  if (roaming || pendingRoam) void invoke('cancel_roam').catch(() => {});
+  const pending = pendingRoam;
+  const facing = roaming?.facing;
+  if (pending) { pending.present = false; pending.completeOnArrival = false; pending.menuCancels = true; }
+  const cancelActive = roaming ? invoke('cancel_roam').then(() => true, () => false) : Promise.resolve(true);
+  const cancelled = (async () => {
+    const activeCancelled = await cancelActive;
+    const started = await pending?.done;
+    if (started) await invoke('cancel_roam');
+    if (!activeCancelled) throw new Error('roam cancellation failed');
+    return facing ?? started?.facing;
+  })();
   suppressWalkPresentation();
   const clip = pack?.motion?.clips[id];
-  if (!clip || reducedMotion || !visibleWindow()) return;
+  if (!clip || reducedMotion || !visibleWindow()) { void cancelled.catch(() => {}); return; }
   menuClipActive = true;
   const token = ++menuClipToken;
-  void preload(clip.sheet).then(() => {
+  void Promise.all([preload(clip.sheet), cancelled]).then(([, clipFacing]) => {
     if (token !== menuClipToken) return;
+    if (clipFacing) document.documentElement.style.setProperty('--menu-facing', clipFacing === 'left' ? '-1' : '1');
     stopRig();
     document.documentElement.dataset.menuClip = 'clip';
     rigRoot.style.setProperty('background-image', `url(${JSON.stringify(clip.sheet)})`);
@@ -329,29 +341,31 @@ function tickProactive() {
     return;
   }
   if (!walkAllowed()) return;
-  const request = { ended: new Map<number, RoamEnded['reason']>(), present: true,
+  const request: PendingRoam = { ended: new Map<number, RoamEnded['reason']>(), present: true,
     completeOnArrival: intent.kind === 'approach' && snapshot.state === 'completed' };
   pendingRoam = request;
   stopFidget();
   const cancelling = intent.kind === 'approach' ? approachCancellation : undefined;
   approachCancellation = undefined;
   const start = () => invoke<RoamStarted>('roam', { kind: intent.kind });
-  void (cancelling ? cancelling.then(ok => ok && pendingRoam === request && request.present && walkAllowed() ? start() : undefined) : start()).then(started => {
-    if (pendingRoam !== request) return;
+  request.done = (cancelling ? cancelling.then(ok => ok && pendingRoam === request && request.present && walkAllowed() ? start() : undefined) : start()).then(started => {
+    if (pendingRoam !== request) return request.menuCancels ? started : undefined;
     pendingRoam = undefined;
-    if (started && !request.present) void invoke('cancel_roam').catch(() => {});
-    if (!started) return;
+    if (started && !request.present && !request.menuCancels) void invoke('cancel_roam').catch(() => {});
+    if (!started) return undefined;
     const reason = request.ended.get(started.generation);
     if (reason) {
       if (reason === 'arrived' && request.completeOnArrival) showArrivalCompletion();
-      return;
+      return started;
     }
     stopWalkPresentation();
     const walk = { ...started, completeOnArrival: request.completeOnArrival };
     roaming = walk;
     if (request.present && walkAllowed()) showWalk(walk);
+    return started;
   }, () => {
     if (pendingRoam === request) pendingRoam = undefined;
+    return undefined;
   }); // Rejection (e.g. native drag) creates no generation.
 }
 
@@ -792,7 +806,6 @@ let dragged = false;
 let menuOrigin: [number, number] = [0.5, 0.5];
 
 function touchProactive() {
-  stopMenuClip();
   stopFidget();
   proactive.touched(performance.now());
   if (clearArrivalCompletion()) render();
@@ -800,6 +813,7 @@ function touchProactive() {
 
 document.addEventListener('pointerdown', (event) => {
   if (event.button !== 0 || event.isPrimary === false || event.isTrusted === false || clickThrough || !visibleWindow()) return;
+  stopMenuClip();
   touchProactive();
   // Invalidate queued native work immediately, not after crossing the drag threshold.
   if (dragging) cancelNativeDrag();
@@ -870,6 +884,7 @@ function focusAvatar() {
 globalThis.addEventListener?.('focus', focusAvatar);
 document.addEventListener('keydown', (event) => {
   if (event.isTrusted === false) return;
+  stopMenuClip();
   if (!keyboardMode) { stopFidget(); return; }
   touchProactive();
   const action = keyAction(event);
@@ -924,7 +939,7 @@ function pat(x: number, y: number) {
 }
 document.addEventListener('contextmenu', (event) => {
   event.preventDefault();
-  if (event.isTrusted) stopFidget();
+  if (event.isTrusted) { stopMenuClip(); stopFidget(); }
   if (event.isTrusted && clearArrivalCompletion()) render();
   if (Number.isFinite(event.clientX) && Number.isFinite(event.clientY)) {
     menuOrigin = [event.clientX / innerWidth, event.clientY / innerHeight];

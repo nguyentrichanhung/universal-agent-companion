@@ -399,6 +399,12 @@ fn check_interactions(m: &PackManifest) -> Result<(), String> {
             ));
         }
         list(&format!("menu.{}", item.id), &item.poses)?;
+        if m.schema_version == "1.1" && item.poses.is_empty() && item.clip.is_none() {
+            return Err(format!(
+                "interactions.menu.{}: cần tư thế hoặc clip",
+                item.id
+            ));
+        }
         if let Some(clip) = &item.clip {
             if m.schema_version != "1.1"
                 || !m

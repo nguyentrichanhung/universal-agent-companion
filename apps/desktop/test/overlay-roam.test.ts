@@ -534,3 +534,118 @@ it('cancels an active roam before presenting a menu clip', async () => {
   emit('roam-ended', { generation: 1, reason: 'cancelled' });
   expect(root.dataset).toHaveProperty('menuClip', 'clip');
 });
+
+it('waits for pending roam and native cancellation before playing, preserving left facing', async () => {
+  const menuPack: PackView = { ...walkPack, interactions: { ...base.interactions,
+    menu: [{ id: 'dance', label: 'Múa', poses: [], clip: 'walk' }] } };
+  const { root, emit, roam, director } = await setup(menuPack);
+  tick();
+  director.mockReturnValueOnce({ kind: 'wander' });
+  let resolveRoam!: (value: ReturnType<typeof started>) => void;
+  roam.mockReturnValueOnce(new Promise(resolve => { resolveRoam = resolve; }));
+  tick();
+  const original = vi.mocked(invoke).getMockImplementation()!;
+  let resolveCancel!: () => void;
+  vi.mocked(invoke).mockImplementation((name, args) => name === 'cancel_roam'
+    ? new Promise(resolve => { resolveCancel = () => resolve(undefined); }) : original(name, args));
+  emit('pose-menu', 'dance');
+  await Promise.resolve();
+  expect(root.dataset).not.toHaveProperty('menuClip');
+  resolveRoam(started(1));
+  await vi.waitFor(() => expect(resolveCancel).toBeDefined());
+  expect(root.dataset).not.toHaveProperty('menuClip');
+  resolveCancel();
+  await vi.waitFor(() => expect(root.dataset).toHaveProperty('menuClip', 'clip'));
+  expect(root.style.setProperty).toHaveBeenCalledWith('--menu-facing', '-1');
+});
+
+it('keeps menu playback on hover and stops it on a trusted key', async () => {
+  const menuPack: PackView = { ...walkPack, interactions: { ...base.interactions,
+    menu: [{ id: 'dance', label: 'Múa', poses: [], clip: 'walk' }] } };
+  const { root, emit, domListeners } = await setup(menuPack);
+  emit('pose-menu', 'dance');
+  await vi.waitFor(() => expect(root.dataset).toHaveProperty('menuClip', 'clip'));
+  domListeners.get('pointerenter')!({ target: root, isTrusted: true });
+  expect(root.dataset).toHaveProperty('menuClip', 'clip');
+  domListeners.get('keydown')!({ target: root, isTrusted: true });
+  expect(root.dataset).not.toHaveProperty('menuClip');
+});
+
+it('waits for active roam cancellation and keeps the left-facing walk direction', async () => {
+  const menuPack: PackView = { ...walkPack, interactions: { ...base.interactions,
+    menu: [{ id: 'dance', label: 'Múa', poses: [], clip: 'walk' }] } };
+  const { root, emit, roam, director } = await setup(menuPack);
+  tick(); director.mockReturnValueOnce({ kind: 'wander' });
+  roam.mockResolvedValueOnce(started(1)); tick();
+  await vi.waitFor(() => expect(root.dataset).toHaveProperty('walk', 'clip'));
+  const original = vi.mocked(invoke).getMockImplementation()!;
+  let finish!: () => void;
+  vi.mocked(invoke).mockImplementation((name, args) => name === 'cancel_roam'
+    ? new Promise(resolve => { finish = () => resolve(undefined); }) : original(name, args));
+  emit('pose-menu', 'dance');
+  await Promise.resolve();
+  expect(root.dataset).not.toHaveProperty('menuClip');
+  finish();
+  await vi.waitFor(() => expect(root.dataset).toHaveProperty('menuClip', 'clip'));
+  expect(root.style.setProperty).toHaveBeenCalledWith('--menu-facing', '-1');
+});
+
+it('hands off from a fidget to a menu clip and restarts the idle rig', async () => {
+  vi.spyOn(Math, 'random').mockReturnValue(0);
+  const clock = vi.spyOn(performance, 'now').mockReturnValue(1000);
+  const realTimeout = globalThis.setTimeout;
+  let trigger!: () => void;
+  const timer = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((fn: () => void, delay?: number) => {
+    if (delay === 40000) trigger = fn;
+    return realTimeout(fn, delay);
+  }) as typeof setTimeout);
+  const rigPack: PackView = { ...fidgetPack, interactions: { ...base.interactions,
+    menu: [{ id: 'dance', label: 'Múa', poses: [], clip: 'fidget' }] }, motion: {
+    ...fidgetPack.motion!, idle_rig: true, rig: { layers: [
+      { id: 'body', role: 'body', asset: 'body.png', parent: null, z: 0, pivot: [0.5, 0.9], variants: {} },
+    ] },
+  } };
+  const { root, rig, emit } = await setup(rigPack);
+  await vi.waitFor(() => expect(rig.hidden).toBe(false));
+  clock.mockReturnValue(41000); trigger();
+  await vi.waitFor(() => expect(root.dataset).toHaveProperty('fidget', 'clip'));
+  emit('pose-menu', 'dance');
+  await vi.waitFor(() => expect(root.dataset).toHaveProperty('menuClip', 'clip'));
+  expect(root.dataset).not.toHaveProperty('fidget');
+  timer.mockClear();
+  clock.mockReturnValue(41200);
+  vi.mocked(requestAnimationFrame).mock.calls.at(-1)![0](41200);
+  expect(root.dataset).not.toHaveProperty('menuClip');
+  expect(rig.hidden).toBe(false);
+  expect(timer).toHaveBeenCalledWith(expect.any(Function), expect.any(Number));
+});
+
+it('does not start a menu clip when native cancellation fails', async () => {
+  const menuPack: PackView = { ...walkPack, interactions: { ...base.interactions,
+    menu: [{ id: 'dance', label: 'Múa', poses: [], clip: 'walk' }] } };
+  const { root, emit, roam, director } = await setup(menuPack);
+  tick(); director.mockReturnValueOnce({ kind: 'wander' });
+  roam.mockResolvedValueOnce(started(1)); tick();
+  await vi.waitFor(() => expect(root.dataset).toHaveProperty('walk', 'clip'));
+  const original = vi.mocked(invoke).getMockImplementation()!;
+  vi.mocked(invoke).mockImplementation((name, args) => name === 'cancel_roam'
+    ? Promise.reject(new Error('native failure')) : original(name, args));
+  emit('pose-menu', 'dance');
+  await new Promise(resolve => setTimeout(resolve, 0));
+  expect(root.dataset).not.toHaveProperty('menuClip');
+});
+
+it('cancels a late pending roam after pagehide without starting the clip', async () => {
+  const menuPack: PackView = { ...walkPack, interactions: { ...base.interactions,
+    menu: [{ id: 'dance', label: 'Múa', poses: [], clip: 'walk' }] } };
+  const { root, emit, roam, director, pageEvents } = await setup(menuPack);
+  tick(); director.mockReturnValueOnce({ kind: 'wander' });
+  let finish!: (value: ReturnType<typeof started>) => void;
+  roam.mockReturnValueOnce(new Promise(resolve => { finish = resolve; })); tick();
+  vi.mocked(invoke).mockClear();
+  emit('pose-menu', 'dance');
+  pageEvents.get('pagehide')!({ persisted: false });
+  finish(started(1));
+  await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith('cancel_roam'));
+  expect(root.dataset).not.toHaveProperty('menuClip');
+});

@@ -237,6 +237,15 @@ fn menu_clip_references_existing_schema_1_1_clip() {
     let mut manifest: Value = serde_json::from_str(MANIFEST).unwrap();
     manifest["interactions"]["menu"] =
         json!([{ "id": "dance", "label": "Múa", "poses": [], "clip": "walk" }]);
+    let mut no_clip = manifest.clone();
+    no_clip["interactions"]["menu"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("clip");
+    assert!(load_manifest(&no_clip.to_string()).is_err());
+    no_clip["schema_version"] = json!("1.0");
+    no_clip.as_object_mut().unwrap().remove("motion");
+    assert!(load_manifest(&no_clip.to_string()).is_ok());
     let parsed = load_manifest(&manifest.to_string()).unwrap();
     assert_eq!(
         serde_json::to_value(&parsed.interactions).unwrap()["menu"][0]["clip"],

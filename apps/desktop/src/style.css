@@ -100,6 +100,7 @@
 .overlay :is(img, #rig).body-effect.anim-hop-soft { --body-motion: hop-soft 240ms ease-out; }
 .overlay :is(img, #rig).body-effect.anim-spin-soft { --body-motion: spin-soft 600ms ease-in-out; transform-origin: center; }
 .overlay[data-walk] :is(body > img, #rig) { transform: scaleX(var(--walk-facing)); }
+.overlay[data-menu-clip='clip'] #rig { transform: scaleX(var(--menu-facing, 1)); }
 .overlay.anim-walk-bob :is(body > img, #rig) { animation: walk-bob 400ms ease-in-out infinite; }
 @keyframes walk-bob { 50% { translate: 0 -2px; } }
 .overlay:is([data-walk='clip'], [data-fidget='clip'], [data-menu-clip='clip']) #rig { display: block !important; animation: none; background-repeat: no-repeat; }
