@@ -143,10 +143,35 @@ class ClipDefectsTest(unittest.TestCase):
                     previous = frame.copy()
                     review = check.lion_review_frames()[index]
                     check.check_lion_frame(frame, index, idle, review)
-                    cx, cy = np.rint(review[0]["knee 0"]).astype(int)
+                    cx, cy = np.rint(review[0]["cheek"]).astype(int)
                     frame[cy, cx, 3] = 224
                     with self.assertRaisesRegex(AssertionError, "semi-transparent core"):
                         check.check_lion_frame(frame, index, idle, review)
+
+    def test_poof_only_exempts_its_antialiased_edge(self):
+        cloud = np.array([[0, 120, 255]], dtype=np.uint8)
+        alpha = np.array([[255, 224, 255]], dtype=np.uint8)
+        core = np.ones_like(cloud, dtype=bool)
+        check.check_lion_opacity(alpha, cloud, core, "test")
+        for col, error in ((0, "semi-transparent core"), (2, "semi-transparent poof")):
+            bad = alpha.copy()
+            bad[0, col] = 224
+            with self.subTest(col=col), self.assertRaisesRegex(AssertionError, error):
+                check.check_lion_opacity(bad, cloud, core, "test")
+        bad = alpha.copy()
+        bad[0, 1] = 0
+        with self.assertRaisesRegex(AssertionError, "transparent hole"):
+            check.check_lion_opacity(bad, cloud, core, "test")
+
+    def test_poof_peaks_at_each_donor_switch(self):
+        from lion_v2 import PUFF_SCALE, poof
+
+        self.assertEqual(set(PUFF_SCALE), {2, 3, 4, 56, 57, 58})
+        for before, peak, after in ((2, 3, 4), (56, 57, 58)):
+            with self.subTest(peak=peak):
+                sizes = [np.count_nonzero(poof(i)[..., 3] >= .98) for i in (before, peak, after)]
+                self.assertGreater(sizes[1], 2 * max(sizes[0], sizes[2]))
+                self.assertTrue(np.all(poof(peak)[224:248, 105:151, 3] >= .98))
 
     def test_lion_rejects_forearm_over_cheek(self):
         from lion_v2 import arm_face_overlap

@@ -499,6 +499,52 @@ def stage(time):
             hop, sway, float(x), float(theta), float(mouth), float(blink), float(crouch))
 
 
+PUFF_SCALE = {2: .37, 3: 1., 4: .50, 56: .46, 57: 1., 58: .30}
+TRANSITION_HOP = {4: 3, 56: 2}
+
+
+@lru_cache(maxsize=6)
+def poof(index):
+    canvas = np.zeros((FRAME, FRAME, 4), dtype=np.float32)
+    scale = PUFF_SCALE.get(index)
+    if scale is None:
+        return canvas
+    d = Drawing((57, 167, 200, 254))
+    # Five overlapping cel shapes, with flatter undersides so the feet stay grounded.
+    for x, y, rx, ry in ((89, 221, 23, 19), (164, 221, 24, 20),
+                         (109, 210, 26, 23), (147, 207, 26, 24)):
+        d.ellipse((x - rx, y - ry, x + rx, y + ry), '#f1cabb', INK, 1.35)
+        d.ellipse((x - rx + 2, y - ry + 1.5, x + rx - 2, y + ry - 5), '#fff5de')
+    d.path((82, 224), [((82, 214), (91, 207), (104, 209)),
+                       ((110, 197), (135, 196), (143, 207)),
+                       ((161, 203), (176, 214), (175, 229)),
+                       ((174, 249), (154, 252), (130, 253)),
+                       ((108, 253), (79, 246), (82, 224))], '#f1cabb', INK, 1.35)
+    d.path((84, 223), [((87, 214), (95, 209), (105, 211)),
+                       ((112, 199), (134, 199), (142, 209)),
+                       ((158, 205), (172, 215), (172, 228)),
+                       ((170, 242), (153, 247), (128, 248)),
+                       ((107, 248), (83, 240), (84, 223))], '#fff5de')
+    for x, y, size, color in ((74, 192, 7, GOLD), (96, 181, 5, '#f6a4ab'),
+                              (160, 180, 6, GOLD), (185, 194, 8, '#f6a4ab')):
+        d.path((x - size, y), [((x - 2, y - 1), (x - 1, y - 2), (x, y - size)),
+                              ((x + 1, y - 2), (x + 2, y - 1), (x + size, y)),
+                              ((x + 2, y + 1), (x + 1, y + 2), (x, y + size)),
+                              ((x - 1, y + 2), (x - 2, y + 1), (x - size, y))], color, INK, 1)
+    pivot = np.array([128., 238.])
+    dimensions = (round(d.image.width * scale / 4), round(d.image.height * scale / 4))
+    ink = d.image.resize(dimensions, Image.Resampling.LANCZOS)
+    origin = np.rint(pivot + (d.origin - pivot) * scale - [0, TRANSITION_HOP.get(index, 0)]).astype(int)
+    paint(canvas, (premultiplied(np.asarray(ink)), origin), np.eye(3))
+    return canvas
+
+
+def finish_frame(frame, index):
+    if index in PUFF_SCALE:
+        frame = rgba(over(premultiplied(np.asarray(frame)), poof(index)))
+    return clean_fringe(frame)
+
+
 def bridge_vertices(vertices, rise, body=False):
     """Drive the approved seated layers toward the standing rig's first crouch."""
     x, y = vertices.T
@@ -509,7 +555,7 @@ def bridge_vertices(vertices, rise, body=False):
         center = np.exp(-((x - 128) / 43)**4)
         xx += rise * legs * center * 12 * np.tanh((x - 128) / 11)
         # Pin the sandal sole and leave the toes rigid while the knee shortens.
-        yy += rise * 20 * center * smooth((y - 167) / 30) * (1 - smooth((y - 204) / 27))
+        yy += rise * 12 * center * smooth((y - 167) / 30) * (1 - smooth((y - 201) / 29))
         for side, hx, hy in ((-1, 110, 146), (1, 156, 150)):
             hand = np.exp(-((x - hx) / 14)**4 - ((y - hy) / 22)**4)
             yy += rise * 16 * hand
@@ -561,7 +607,7 @@ def pose_frames():
             poses.append((idle, {}, None))
             continue
         if index in (1, 2, FRAMES - 3, FRAMES - 2):
-            rise = {1: .35, 2: 1., FRAMES - 3: 1., FRAMES - 2: .42}[index]
+            rise = {1: .38, 2: 1., FRAMES - 3: 1., FRAMES - 2: .45}[index]
             canvas = np.zeros((FRAME, FRAME, 4), dtype=np.float32)
             seated_head.draw_vertices(canvas, bridge_vertices(seated_head.vertices, rise))
             seated_body.draw_vertices(canvas, bridge_vertices(seated_body.vertices, rise, body=True))
@@ -570,8 +616,13 @@ def pose_frames():
             xy = bridge_vertices(np.array(list(cores.values())), rise, body=True)
             joints = dict(zip(cores, xy, strict=True))
             joints['cheek'] = bridge_vertices(np.array([[133, 126]]), rise)[0]
-            poses.append((clean_fringe(rgba(canvas)), joints, None))
+            poses.append((finish_frame(rgba(canvas), index), joints, None))
             continue
+        transition_hop = TRANSITION_HOP.get(index, 0)
+        if transition_hop:
+            # Stretch the torso away from the briefly raised sandals.
+            chest[1, 2] -= transition_hop
+            head[1, 2] -= 1.5 * transition_hop
         joints = {}
         canvas = np.zeros((*SIZE, 4), dtype=np.float32)
         if visible:
@@ -678,10 +729,10 @@ def pose_frames():
         frame = rgba(canvas).resize((FRAME, FRAME), Image.Resampling.LANCZOS)
         box = frame.getchannel('A').getbbox()
         assert box is not None
-        dy = BASELINE - box[3] + 1 - round(hop * 5)
+        dy = BASELINE - box[3] + 1 - round(hop * 5) - transition_hop
         planted = Image.new('RGBA', frame.size)
         planted.paste(frame, (0, dy))
-        poses.append((clean_fringe(planted), {name: xy * .5 + [0, dy] for name, xy in joints.items()},
+        poses.append((finish_frame(planted, index), {name: xy * .5 + [0, dy] for name, xy in joints.items()},
                       arm_face_overlap(arm_layer[..., 3], face_mask) if face_mask is not None else None))
     return poses
 

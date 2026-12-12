@@ -138,8 +138,22 @@ def check_arm_clearance(overlap, label):
     assert not overlap, f"{label}: arm overlaps face ({overlap} pixels)"
 
 
+def check_lion_opacity(alpha, cloud, core, label):
+    assert np.all(alpha[core] >= 200), f"{label}: transparent hole"
+    assert np.all(alpha[core & (cloud == 0)] >= 250), f"{label}: semi-transparent core"
+    assert np.all(alpha[cloud >= 250] >= 250), f"{label}: semi-transparent poof"
+
+
 def check_lion_frame(frame, index, idle, review):
-    from lion_v2 import BASELINE, FPS, FRAMES, hop_height
+    from lion_v2 import (
+        BASELINE,
+        FPS,
+        FRAMES,
+        PUFF_SCALE,
+        TRANSITION_HOP,
+        hop_height,
+        poof,
+    )
 
     label = f"lion dance frame {index}"
     joints, overlap = review
@@ -149,7 +163,7 @@ def check_lion_frame(frame, index, idle, review):
     assert ys.size, f"{label}: empty frame"
     assert ys.min() >= 2, f"{label}: horn lacks top clearance"
     assert xs.min() >= 2 and xs.max() < 254, f"{label}: clipped side"
-    hop = round(hop_height(index / FPS) * 5)
+    hop = round(hop_height(index / FPS) * 5) + TRANSITION_HOP.get(index, 0)
     if hop:
         assert ys.max() == BASELINE - hop, f"{label}: incorrect hop"
     else:
@@ -162,16 +176,21 @@ def check_lion_frame(frame, index, idle, review):
     assert not np.any(halo & ~inherited), f"{label}: light halo"
     # Narrow disks at bends avoid the silhouette and gaps between limbs. Larger
     # disks cover solid face/bodice/prop areas, not the cape fringe, curls or rail gaps.
+    alpha = frame[..., 3]
+    cloud = np.rint(poof(index)[..., 3] * 255).astype(np.uint8) if index in PUFF_SCALE else np.zeros_like(alpha)
+    check_lion_opacity(alpha, cloud, np.zeros_like(alpha, dtype=bool), label)
     for name, (cx, cy) in joints.items():
         radius = 2 if name.startswith(("shoulder", "elbow", "hip", "knee", "grip")) else 4
         x, y = np.rint([cx, cy]).astype(int)
         gy, gx = np.ogrid[y - radius:y + radius + 1, x - radius:x + radius + 1]
         disk = (gx - cx)**2 + (gy - cy)**2 <= radius**2
-        core = frame[y - radius:y + radius + 1, x - radius:x + radius + 1, 3][disk]
-        assert np.all(core >= 200), f"{label} {name}: transparent hole"
-        assert np.all(core >= 250), f"{label} {name}: semi-transparent core"
+        region = np.s_[y - radius:y + radius + 1, x - radius:x + radius + 1]
+        check_lion_opacity(alpha[region], cloud[region], disk, f"{label} {name}")
         if name.startswith(("shoulder", "elbow", "hip", "knee")):
-            check_joint_seam(frame[y - 3:y + 4, x - 3:x + 4], f"{label} {name}")
+            seam = np.s_[y - 3:y + 4, x - 3:x + 4]
+            patch = frame[seam].copy()
+            patch[cloud[seam] > 0] = 0
+            check_joint_seam(patch, f"{label} {name}")
 
 
 def check_lion(clip, idle):
@@ -185,7 +204,7 @@ def check_lion(clip, idle):
     for i, review in enumerate(lion_review_frames()):
         x, y = i % COLUMNS * FRAME, i // COLUMNS * FRAME
         check_lion_frame(rgba[y:y + FRAME, x:x + FRAME], i, idle, review)
-    print("Lion dance: baseline 253, two hops, exact idle handoff, joins and clearance")
+    print("Lion dance: baseline 253, dance and transition hops, exact idle handoff, joins and clearance")
     return rgba.nbytes
 
 
