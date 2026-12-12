@@ -44,6 +44,30 @@ describe('motion', () => {
     for (const p of poses) expect(p.matrix).toEqual([1, 0, 0, 1, 0, 0]);
   });
 
+  it('composes a 10000-deep chain listed leaf first without recursion', () => {
+    const layers: RigLayerView[] = Array.from({ length: 10000 }, (_, i) => ({
+      id: String(i), parent: i === 9999 ? null : String(i + 1), role: 'other',
+      z: i, asset: 'shared.png', pivot: [0.5, 0.5], variants: {},
+    }));
+    const poses = evaluateRig(layers, 0, inputs, rng);
+    expect(poses.find(p => p.id === '0')!.matrix).toEqual([1, 0, 0, 1, 0, 0]);
+  });
+
+  it('applies head rotation before body scaling for eyes listed first', () => {
+    const layers = rig().filter(l => ['eyes', 'head', 'body'].includes(l.id));
+    const [eyes, head, body] = layers;
+    eyes.parent = 'head'; head.parent = 'body';
+    head.pivot = [0.5, 0.6]; body.pivot = [0.5, 0.98];
+    evaluateRig(layers, 1001, { ...inputs, lookX: 1 }, rng);
+    const poses = evaluateRig(layers, 1000, { ...inputs, lookX: 1 }, rng);
+    const [a, b, c, d, e, f] = poses.find(p => p.id === 'eyes')!.matrix;
+    const x = 0.5, y = 0.45, angle = 6 * Math.PI / 180;
+    const rotatedX = 0.5 + Math.cos(angle) * (x - 0.5) - Math.sin(angle) * (y - 0.6);
+    const rotatedY = 0.6 + Math.sin(angle) * (x - 0.5) + Math.cos(angle) * (y - 0.6);
+    expect(a*x + c*y + e).toBeCloseTo(rotatedX, 12);
+    expect(b*x + d*y + f).toBeCloseTo(0.98 + 1.015 * (rotatedY - 0.98), 12);
+  });
+
   it('selects clip frames at boundaries and clamps once clips', () => {
     for (const [time, index] of [[0, 0], [99, 0], [100, 1], [299, 1], [300, 2], [400, 0]]) {
       expect(clipFrameAt(clip, time)).toEqual({ index, done: false });

@@ -192,6 +192,7 @@ function renderRig(rigLayers: RigLayerView[], current: HTMLElement, place: () =>
       rigRoot.className = '';
       rigRoot.style.setProperty('--tilt', `${tilt}deg`);
       rigRoot.hidden = false;
+      rig.show(rigPose(rigLayers));
       current.hidden = true;
       startRig(rigLayers);
       status.hidden = true;

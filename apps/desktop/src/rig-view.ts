@@ -33,8 +33,10 @@ export function createRigView(root: HTMLElement): RigView & { prepare(poses: Lay
       if (p.url !== previous?.url) image.src = p.url;
       if (p.z !== previous?.z) image.style.zIndex = String(p.z);
       if (!previous) image.style.transformOrigin = layerOrigin(p);
-      const transform = layerTransform(p, width);
-      if (transform !== layer.transform) image.style.transform = layer.transform = transform;
+      if (width > 0) {
+        const transform = layerTransform(p, width);
+        if (transform !== layer.transform) image.style.transform = layer.transform = transform;
+      }
       if (p.hidden !== previous?.hidden) image.hidden = p.hidden;
       layer.previous = p;
     }

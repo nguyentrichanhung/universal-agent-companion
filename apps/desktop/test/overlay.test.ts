@@ -579,12 +579,13 @@ async function setupSpeech(options: {
   vi.setSystemTime(new Date(2026, 11, 7, 7));
   vi.mocked(invoke).mockReset();
   const visibility: boolean[] = [];
+  const rigTransformsAtStaticHide: (string | undefined)[] = [];
   const decodes = vi.fn(async (_src: string, _image: ImageStub) => {});
   class ImageStub {
     src = ''; className = ''; style = {};
     private isHidden = true;
     get hidden() { return this.isHidden; }
-    set hidden(value) { this.isHidden = value; recordVisibility(); }
+    set hidden(value) { this.isHidden = value; if (value && layers.includes(this) && !rig.hidden) rigTransformsAtStaticHide.push((rig.children[0]?.style as { transform?: string })?.transform); recordVisibility(); }
     getAttribute() { return this.src; }
     decode() { return decodes(this.src, this); }
   }
@@ -595,6 +596,7 @@ async function setupSpeech(options: {
   let rigHidden = true;
   const rig = {
     get hidden() { return rigHidden; },
+    get clientWidth() { return rigHidden ? 0 : 256; },
     set hidden(value) { rigHidden = value; recordVisibility(); },
     className: '', style: { setProperty() {} }, children: [] as ImageStub[],
     ownerDocument: { createElement: () => new ImageStub() },
@@ -653,7 +655,7 @@ async function setupSpeech(options: {
   await vi.advanceTimersByTimeAsync(0);
   const emit = (name: string, payload?: unknown) => events[name]?.({ payload });
   return {
-    emit, handlers, pick, react, decodes, rig, layers, visibility,
+    emit, handlers, pick, react, decodes, rig, layers, visibility, rigTransformsAtStaticHide,
     setSystemMotion(matches: boolean) {
       media.matches = matches;
       for (const [, handler] of media.addEventListener.mock.calls) handler({ matches });
@@ -695,12 +697,14 @@ it('keeps static art until the actual rig image decodes and keeps the frozen rig
   overlay.emit('u2ac://pack', motionPack);
   await advance();
   expect(rig.children[0]?.src).toBe('body.webp');
+  expect((rig.children[0]?.style as { transform?: string }).transform).toBeUndefined();
   expect(decodes).toHaveBeenCalledWith('body.webp', rig.children[0]);
   expect(rig.hidden).toBe(true);
   expect(layers.some(image => !image.hidden)).toBe(true);
   rigDecode.resolve();
   await advance();
   expect(rig.hidden).toBe(false);
+  expect(overlay.rigTransformsAtStaticHide.at(-1)).toBe('matrix(1, 0, 0, 1, 0, 0)');
 
   overlay.emit('u2ac://pack', {
     ...speechPack, states: { ...speechPack.states, idle: { ...speechPack.states.idle, asset_url: 'replacement.webp' } },

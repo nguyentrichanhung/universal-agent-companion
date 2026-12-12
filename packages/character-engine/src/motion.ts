@@ -86,22 +86,28 @@ export function evaluateRig(rig: RigLayerView[], tMs: number, inputs: RigInputs,
   const byId = new Map(poses.map(p => [p.id, p]));
   const parents = new Map(rig.map(layer => [layer.id, layer.parent]));
   const composed = new Set<string>();
-  function compose(p: LayerPose): void {
-    if (composed.has(p.id)) return;
-    const parent = byId.get(parents.get(p.id) ?? '');
-    if (parent) compose(parent);
-    const angle = p.rotateDeg * Math.PI / 180;
-    const a = Math.cos(angle) * p.sx, b = Math.sin(angle) * p.sx;
-    const c = angle === 0 ? 0 : -Math.sin(angle) * p.sy, d = Math.cos(angle) * p.sy;
-    const [x, y] = p.pivot;
-    const e = x + p.dx / canvasSide - a * x - c * y;
-    const f = y + p.dy / canvasSide - b * x - d * y;
-    if (parent) {
-      const [A, B, C, D, E, F] = parent.matrix;
-      p.matrix = [A*a + C*b, B*a + D*b, A*c + C*d, B*c + D*d, A*e + C*f + E, B*e + D*f + F];
-    } else p.matrix = [a, b, c, d, e, f];
-    composed.add(p.id);
+  for (const pose of poses) {
+    const chain: LayerPose[] = [];
+    let current: LayerPose | undefined = pose;
+    while (current && !composed.has(current.id)) {
+      chain.push(current);
+      current = byId.get(parents.get(current.id) ?? '');
+    }
+    while (chain.length) {
+      const p = chain.pop()!;
+      const parent = byId.get(parents.get(p.id) ?? '');
+      const angle = p.rotateDeg * Math.PI / 180;
+      const a = Math.cos(angle) * p.sx, b = Math.sin(angle) * p.sx;
+      const c = angle === 0 ? 0 : -Math.sin(angle) * p.sy, d = Math.cos(angle) * p.sy;
+      const [x, y] = p.pivot;
+      const e = x + p.dx / canvasSide - a * x - c * y;
+      const f = y + p.dy / canvasSide - b * x - d * y;
+      if (parent) {
+        const [A, B, C, D, E, F] = parent.matrix;
+        p.matrix = [A*a + C*b, B*a + D*b, A*c + C*d, B*c + D*d, A*e + C*f + E, B*e + D*f + F];
+      } else p.matrix = [a, b, c, d, e, f];
+      composed.add(p.id);
+    }
   }
-  for (const pose of poses) compose(pose);
   return poses.sort((a, b) => a.z - b.z);
 }

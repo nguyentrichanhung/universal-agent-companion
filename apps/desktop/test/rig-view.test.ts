@@ -38,6 +38,20 @@ it('reuses layer nodes and makes no DOM writes for unchanged poses', () => {
   expect(write).toHaveBeenCalledWith(style, 'transform', 'matrix(1, 0, 0, 1, 51.2, -102.4)', expect.anything());
 });
 
+it('defers transforms at zero width until the rig is measurable', async () => {
+  const style: { transform?: string } = {};
+  const image = { style, decode: async () => {} };
+  const root = { hidden: true, clientWidth: 0, append: vi.fn(), ownerDocument: { createElement: () => image } };
+  const rig = createRigView(root as unknown as HTMLElement);
+  await rig.prepare([layer]);
+  expect(style.transform).toBeUndefined();
+  rig.show([layer]);
+  expect(style.transform).toBeUndefined();
+  root.clientWidth = 256;
+  rig.show([layer]);
+  expect(style.transform).toBe('matrix(1, 0, 0, 1, 25.6, -51.2)');
+});
+
 const legacy = view as PackView;
 const rigPack: PackView = {
   ...legacy,
