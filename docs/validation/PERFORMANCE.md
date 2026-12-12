@@ -259,3 +259,24 @@ load 25,38 → 28,33) cũng exit 0:
 Chưa phải phiên đo độc quyền: **pending owner** chạy lại cùng lệnh,
 không build nền, ghi tải đầu/cuối và phiên bản hai binary. Không dùng
 bảng này để kết luận CPU/PSS hay độ trễ khung hình của desktop.
+
+## Rose rig — so sánh với 0.4.0 (12/12/2026)
+
+**Gate bị chặn: CPU quan sát tăng khoảng +25,17 điểm phần trăm, vượt ngân sách +1 điểm; PSS chưa đủ điều kiện nghiệm thu.** Không điều chỉnh mã hay nới ngưỡng. Máy dùng chung, tải nền cao; cần đo lại trong phiên X11 riêng, xác minh rig thực sự đang vẽ và cô lập WebKit/JSC trước khi chốt nghiệm thu. Có thể xem xét giảm nhịp vẽ hoặc số lớp; đổi renderer cần ADR riêng.
+
+- Ubuntu 22.04.5, Xeon Gold 6230, 125 GiB RAM, X11 `:0` 1920×1080, 96 DPI, không có pin trong `/sys/class/power_supply`. Bản release 0.4.0 `main` (`8695468`) build trong worktree và target riêng; bản rig `fd87de3` build release trên nhánh. Hai bản chạy tuần tự, HOME/XDG/socket riêng tại `/tmp`, không làm lạnh cache OS, một Rose 320×320 cỡ Vừa, giảm chuyển động tắt, không gửi sự kiện. Ảnh chụp sau khởi động cho thấy cả hai vẽ Rose; log giữ `idle`, không ghi thao tác. Không xác minh độc lập rig đã thực sự hiển thị thay vì fallback tĩnh, hoặc focus và hình học ổn định suốt phép đo.
+- Sau ít nhất 30 s ổn định, ba lượt 60 s mỗi bản. CPU: `python3 tools/perf/perf.py tree PID --workload idle --duration 60 --interval 1`; khoảng là sai số bộ đếm, không bao gồm nhiễu tải. PSS: 13 mẫu mỗi lượt, mỗi 5 s, cộng `smaps_rollup` toàn cây bằng script tạm chưa review. Mỗi cây có app, WebKitNetworkProcess và WebKitWebProcess; `child_exited=false` ở sáu lượt CPU. Cây app thật của chủ máy vẫn chạy và có thể chia trang WebKit/JSC; không quét ánh xạ các tiến trình ngoài cây. Do đó PSS chỉ để quan sát, không xác nhận ngân sách +20 MB. Lượt baseline 3 giảm PSS/RSS mạnh ở cuối dù cây không đổi; chưa xác định nguyên nhân.
+- Tải trung bình một phút đầu → cuối: baseline 48,79 → 40,73; rig 43,81 → 39,09. Không cô lập máy. Số dưới là MB thập phân và CPU % một lõi, làm tròn để trình bày.
+
+| Bản | Lượt | PSS MB trung bình (min–max) | CPU % trung bình [khoảng] |
+|---|---:|---:|---:|
+| 0.4.0 | 1 | 176,95 (171,48–183,94) | 1,41 [1,31–1,51] |
+| 0.4.0 | 2 | 172,61 (167,42–175,16) | 0,83 [0,73–0,93] |
+| 0.4.0 | 3 | 165,07 (135,97–173,38) | 1,65 [1,55–1,75] |
+| Rig | 1 | 188,13 (185,54–190,92) | 25,92 [25,82–26,02] |
+| Rig | 2 | 187,64 (185,68–190,39) | 24,91 [24,81–25,01] |
+| Rig | 3 | 190,53 (190,34–190,94) | 28,58 [28,48–28,68] |
+
+Trung bình ba lượt: CPU 1,30 → 26,47% (+25,17 điểm, tính từ số `perf.py` in ra); PSS quan sát 171,54 → 188,77 MB (+17,22 MB), **không phải PASS PSS**. Năm ảnh rig `body`, `head`, `eyes-open`, `eyes-half`, `eyes-closed` đều 512×512 RGBA: 5 × 512 × 512 × 4 = 5.242.880 byte = **5 MiB**, dưới 24 MiB; không có clip ảnh bổ sung trong rig. Đây là kích thước pixel giải mã theo định dạng, không phải đo toàn bộ overhead bộ nhớ của WebKit.
+
+Dữ liệu lượt đo, script lấy mẫu, log, ảnh chụp và tải nền: `/tmp/u2ac-task5/` (ngoài Git, có thể bị xóa). Worktree baseline đã gỡ; app thử đã dừng, app thật vẫn chạy. Lần khởi chạy thăm dò đầu trước phép đo khai báo shell sai khiến XDG trỏ tới `/home/goback-server/{config,data,cache,state,runtime}` thay vì `/tmp`; app thử tạo dữ liệu trong các đường dẫn đó, rồi được dừng. Không dùng lượt này trong bảng; các đường dẫn ngoài `/tmp` được giữ nguyên để tránh xóa nhầm dữ liệu.
