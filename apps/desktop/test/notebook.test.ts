@@ -43,6 +43,30 @@ const fixture: NotebookView = {
   journal: Array.from({ length: 12 }, (_, i) => ({ at_ms: i, text: `Dòng ${i}` })), recovered: false, rewarded_rounds_left: 3, memory_faces: [], reduced_motion: false,
 };
 function descendants(node: ElementStub): ElementStub[] { return [node, ...node.children.flatMap(descendants)]; }
+
+it('selects Games from the launch URL and from a notebook-tab event', async () => {
+  const root = new ElementStub('main');
+  root.ownerDocument = Object.assign(new EventTarget(), {
+    createElement: documentStub.createElement, createElementNS: documentStub.createElementNS,
+    activeElement: null, defaultView: { location: { search: '?tab=games' } },
+  });
+  let openGames: (() => void) | undefined;
+  vi.mocked(listen).mockImplementation(async (event, cb) => {
+    if (event === 'u2ac://notebook-tab') openGames = () => cb({ event, id: 0, payload: 'games' });
+    return () => {};
+  });
+  const api = { ...notebookApi, get: vi.fn().mockResolvedValue(fixture) };
+  const dispose = mountNotebook(root as unknown as HTMLElement, api);
+  try {
+    const tab = (label: string) => descendants(root).find(x => x.attributes.role === 'tab' && x.textContent === label)!;
+    expect(tab('Trò chơi').attributes['aria-selected']).toBe('true');
+    tab('Tổng quan').click();
+    expect(tab('Trò chơi').attributes['aria-selected']).toBe('false');
+    openGames?.();
+    expect(tab('Trò chơi').attributes['aria-selected']).toBe('true');
+  } finally { dispose(); }
+});
+
 it('renders the projection safely and forwards quest claims', async () => {
   vi.mocked(listen).mockResolvedValue(() => {});
   const claimQuest = vi.fn().mockResolvedValue(undefined);

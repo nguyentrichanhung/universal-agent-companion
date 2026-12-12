@@ -13,6 +13,7 @@ fn main() {
             "get_prefs",
             "roam",
             "cancel_roam",
+            "open_games",
             "drag_button",
             "start_drag",
             "report_click",

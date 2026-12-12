@@ -11,6 +11,7 @@
     "allow-get-prefs",
     "allow-roam",
     "allow-cancel-roam",
+    "allow-open-games",
     "allow-drag-button",
     "allow-start-drag",
     "allow-report-click",

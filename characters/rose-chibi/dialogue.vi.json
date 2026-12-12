@@ -2495,6 +2495,26 @@
         }
       }
     ],
+    "invite.game": [
+      {
+        "text": "{Goi} ơi, chơi với em một ván không? Em hứa thua cũng cười."
+      },
+      {
+        "text": "Em chừa sẵn một chỗ cho {goi} nè. Chơi một ván với em nha?"
+      },
+      {
+        "text": "Nghỉ tay một chút không {goi}? Em rủ {goi} chơi một ván thôi."
+      },
+      {
+        "text": "{Goi} thử chơi với em một ván nha. Ván tập thì em cũng hồi hộp đó."
+      },
+      {
+        "text": "Trong sổ có trang trò chơi đó. {Goi} chọn một trò với em không?"
+      },
+      {
+        "text": "Một ván cho vui nha {goi}? Em cổ vũ cả hai bên luôn."
+      }
+    ],
     "work.start": [
       {
         "text": "Vào việc nào {goi}! Em cất bánh qua một bên rồi, thiệt đó.",

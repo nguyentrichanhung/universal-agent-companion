@@ -10,6 +10,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parent.parent
 spec = importlib.util.spec_from_file_location('checker', ROOT / 'tools/check-rose-dialogue.py')
+assert spec is not None and spec.loader is not None
 checker = importlib.util.module_from_spec(spec)
 sys.path.insert(0, str(ROOT / 'tools'))
 try:
@@ -27,7 +28,7 @@ class CheckerTests(unittest.TestCase):
                 'lines': {key: [{'text': f'Câu số {key} {i}'} for i in range(n)] for key, n in self.counts.items()}}
 
     def test_required_counts(self):
-        self.assertEqual((self.counts['greet.noon'], self.counts['idle.chat'], self.counts['menu.feed'], self.counts['festival.festival-spring'], len(self.counts), sum(self.counts.values())), (8, 80, 12, 5, 41, 492))
+        self.assertEqual((self.counts['greet.noon'], self.counts['idle.chat'], self.counts['menu.feed'], self.counts['festival.festival-spring'], self.counts['invite.game'], len(self.counts), sum(self.counts.values())), (8, 80, 12, 5, 6, 42, 498))
         m = copy.deepcopy(self.manifest)
         for name in ('zones', 'menu', 'calendar'):
             m['interactions'][name].append(copy.deepcopy(m['interactions'][name][0]))
@@ -112,6 +113,7 @@ class CheckerTests(unittest.TestCase):
             m = copy.deepcopy(self.manifest)
             m['dialogue'] = {'file': 'nested/dialogue.json', 'lang': 'vi'}
             manifest_path.write_text(json.dumps(m, ensure_ascii=False))
+            checker.stage_motion(m, ROOT / 'characters/rose-chibi', manifest_path.parent)
             result = subprocess.run(command, capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
             for ref in ({'file': '../escape.json', 'lang': ''},

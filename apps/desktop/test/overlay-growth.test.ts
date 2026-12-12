@@ -374,7 +374,7 @@ it('mounts the real notebook game callback with system motion and disposes it on
     addEventListener(name: string, fn: () => void) { this.handlers[name] = fn; }
   }
   const close = vi.fn();
-  const doc = { getElementById: () => root, createElement: () => new Element(), addEventListener() {}, removeEventListener() {}, defaultView: { addEventListener: close } };
+  const doc = { getElementById: () => root, createElement: () => new Element(), addEventListener() {}, removeEventListener() {}, defaultView: { addEventListener: close, location: { search: '' } } };
   const root = new Element();
   const memoryFaces = [{ id: 'one', url: 'asset://localhost/one.png' }];
   const view: NotebookView = {

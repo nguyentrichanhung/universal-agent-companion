@@ -1,13 +1,20 @@
-use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder};
+use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 
 pub const LABEL: &str = "notebook";
 pub const MENU_ID: &str = "open-notebook";
 
-pub fn open_notebook(app: &AppHandle) -> tauri::Result<()> {
+pub fn open_notebook_at(app: &AppHandle, tab: Option<&str>) -> tauri::Result<()> {
     let window = if let Some(existing) = app.get_webview_window(LABEL) {
+        if let Some(tab) = tab {
+            app.emit_to(LABEL, "u2ac://notebook-tab", tab)?;
+        }
         existing
     } else {
-        WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("notebook.html".into()))
+        let path = tab.map_or_else(
+            || "notebook.html".to_owned(),
+            |tab| format!("notebook.html?tab={tab}"),
+        );
+        WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App(path.into()))
             .title("Sổ tay Rose")
             .inner_size(760.0, 560.0)
             .decorations(true)
@@ -18,5 +25,7 @@ pub fn open_notebook(app: &AppHandle) -> tauri::Result<()> {
             .build()?
     };
     window.show()?;
-    window.set_focus()
+    window.set_focus()?;
+    crate::extended_desktop::set_notebook_open(app, true);
+    Ok(())
 }

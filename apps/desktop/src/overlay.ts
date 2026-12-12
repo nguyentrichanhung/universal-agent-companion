@@ -207,7 +207,12 @@ function tickProactive() {
   const level = appPrefs?.proactive_level;
   if (!snapshot || !level || level === 'off' || pendingRoam || !roamListener?.unlisten) return;
   const intent = observeProactive(snapshot, level);
-  if (!intent || intent.kind === 'invite' || !walkAllowed()) return;
+  if (!intent) return;
+  if (intent.kind === 'invite') {
+    speech.update({ type: 'invite.game' });
+    return;
+  }
+  if (!walkAllowed()) return;
   const request = { ended: new Set<number>(), present: true };
   pendingRoam = request;
   // Rust replaces the old generation only if it accepts the new approach.
@@ -716,6 +721,10 @@ document.addEventListener('keydown', (event) => {
 });
 
 function pat(x: number, y: number) {
+  if (speech.takeInvite()) {
+    void invoke('open_games').catch(() => {});
+    return;
+  }
   void invoke('report_click').catch(() => {});
   const reaction = director.click(x, y, Date.now());
   showReaction(reaction, x, y);
@@ -1046,6 +1055,7 @@ function createSpeechWiring() {
   let growthDisplay: GrowthSpeechKey | undefined;
   const readyBursts: SpeechEvent[] = [];
   let queued: SpeechEvent | undefined;
+  let inviteUntil = -Infinity;
   let probing = false;
   let nextProbeAt = 0;
   let motionReady = false;
@@ -1074,6 +1084,7 @@ function createSpeechWiring() {
     stopVoice();
     ++revision;
     queued = undefined;
+    inviteUntil = -Infinity;
     readyBursts.length = 0;
     selector.clearGrowthRequest();
     selector.pause();
@@ -1142,7 +1153,9 @@ function createSpeechWiring() {
     inFlightKey = undefined;
     const voiceCurrent = voiceId !== undefined && pendingVoiceId === voiceId;
     pendingVoiceId = undefined;
-    if (requested === revision && growthIsSafe() && selector.settle(offer.offerId, ack?.displayed === true ? performance.now() : null)) {
+    const displayedAt = ack?.displayed === true ? performance.now() : null;
+    if (requested === revision && growthIsSafe() && selector.settle(offer.offerId, displayedAt)) {
+      if (offer.key === 'invite.game' && displayedAt !== null) inviteUntil = displayedAt + 20_000;
       stopVoice(); // A replacement needs to stop the previous line even if the new one has no clip.
       if (ack?.voiceAuthorized === true && voiceCurrent && offer.audioUrl && voiceAllowed()) {
         voicePlayer ??= createVoicePlayer(new Audio(), () => console.error('Không phát được giọng đọc Rose'));
@@ -1217,8 +1230,10 @@ function createSpeechWiring() {
     if (pack?.dialogue) active = true;
     const nowMs = performance.now();
     if (active && idleSampleMs === undefined) probe(nowMs);
-    if (event) queued = event;
     const blocked = showInFlight || !motionReady;
+    // An invite is one attempt, not a line to replay when the overlay becomes free.
+    if (event?.type === 'invite.game' && (blocked || queued || readyBursts.length)) return;
+    if (event) queued = event;
     const input: SpeechInput = {
       snapshot: snap, prefs, nowMs, localTime: new Date(), idleSampleMs,
       event: blocked ? undefined : readyBursts.shift() ?? queued,
@@ -1239,6 +1254,11 @@ function createSpeechWiring() {
 
   return {
     update,
+    takeInvite() {
+      const open = performance.now() < inviteUntil && growthIsSafe();
+      inviteUntil = -Infinity;
+      return open;
+    },
     watchMotion,
     tick() {
       syncMotion();

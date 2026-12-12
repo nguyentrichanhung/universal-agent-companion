@@ -25,14 +25,14 @@ afterEach(() => {
   vi.resetModules();
 });
 
-async function setup(pack = base, firstRoamListen?: Promise<void>) {
+async function setup(pack = base, firstRoamListen?: Promise<void>, speechMode = 'silent') {
   const listeners = new Map<string, (event: { payload: unknown }) => void>();
   const emit = (event: string, payload: unknown) => listeners.get(`u2ac://${event}`)?.({ payload });
   const snapshot: UiSnapshot = {
     schema_version: '1.0', state: 'idle', seq: 1, active_sessions: 0, pending_approvals: 0,
     connection: 'listening', source: 'live', transient_until_ms: null,
   };
-  const prefs = { proactive_level: 'strong', speech_mode: 'silent', reduced_motion: false };
+  const prefs = { proactive_level: 'strong', speech_mode: speechMode, reduced_motion: false };
   const element = () => ({
     src: '', hidden: true, dataset: {}, className: '',
     classList: { toggle: vi.fn(), add: vi.fn(), remove: vi.fn() },
@@ -72,22 +72,66 @@ async function setup(pack = base, firstRoamListen?: Promise<void>) {
     };
   });
   const roam = vi.fn<() => Promise<{ generation: number; facing: 'left'; duration_ms: number }>>();
+  const showBubble = vi.fn<() => Promise<{ displayed: boolean }>>();
   vi.mocked(invoke).mockImplementation(async (name) => {
     if (name === 'roam') return roam();
+    if (name === 'show_bubble') return showBubble();
     if (name === 'get_pack_view') return pack;
     if (name === 'get_prefs') return prefs;
     if (name === 'get_snapshot') return snapshot;
     if (name === 'get_avatar_visible') return true;
+    if (name === 'get_user_idle_ms') return 'unknown';
   });
   const { ProactiveDirector } = await import('@u2ac/character-engine');
   const director = vi.spyOn(ProactiveDirector.prototype, 'tick');
   await import('../src/overlay');
   hidePage = () => pageEvents.get('pagehide')?.({ persisted: false });
   if (!firstRoamListen) await vi.waitFor(() => expect(!rig.hidden || layers.some(layer => !layer.hidden)).toBe(true));
-  return { emit, roam, root, rig, badge, snapshot, prefs, director, domListeners, pageEvents, listenRoam, unlistenRoam };
+  return { emit, roam, showBubble, root, rig, badge, snapshot, prefs, director, domListeners, pageEvents, listenRoam, unlistenRoam };
 }
 
 const started = (generation: number) => ({ generation, facing: 'left' as const, duration_ms: 1000 });
+
+it.each([
+  { displayed: true, delay: 19_999, opens: true },
+  { displayed: true, delay: 20_000, opens: false },
+  { displayed: false, delay: 1, opens: false },
+])('opens Games only on a timely click after a displayed invite ($displayed, $delay ms)', async ({ displayed, delay, opens }) => {
+  vi.spyOn(Date.prototype, 'getHours').mockReturnValue(12);
+  const pack: PackView = { ...base, dialogue: {
+    schema_version: '1.0', address: { default: 'anh', choices: ['anh', 'chị'] },
+    lines: { 'invite.game': [{ text: 'Chơi với em một ván không?' }] },
+  } };
+  const { director, showBubble, domListeners, root } = await setup(pack, undefined, 'quiet');
+  const time = vi.spyOn(performance, 'now').mockReturnValue(1000);
+  let ack!: (value: { displayed: boolean }) => void;
+  showBubble.mockImplementationOnce(() => new Promise(resolve => { ack = resolve; }));
+  director.mockReturnValueOnce({ kind: 'invite' });
+  vi.mocked(invoke).mockClear();
+  tick();
+  expect(showBubble).toHaveBeenCalledOnce();
+  const click = () => domListeners.get('click')!({ target: root, isTrusted: true });
+  vi.stubGlobal('innerWidth', 512);
+  vi.stubGlobal('innerHeight', 512);
+  click();
+  expect(invoke).toHaveBeenCalledWith('report_click');
+  expect(invoke).not.toHaveBeenCalledWith('open_games');
+
+  time.mockReturnValue(2000);
+  ack({ displayed });
+  await new Promise(resolve => setTimeout(resolve, 0));
+  expect(invoke).not.toHaveBeenCalledWith('open_games');
+  time.mockReturnValue(2000 + delay);
+  vi.mocked(invoke).mockClear();
+  click();
+  expect(invoke).toHaveBeenCalledWith(opens ? 'open_games' : 'report_click');
+  expect(invoke).not.toHaveBeenCalledWith(opens ? 'report_click' : 'open_games');
+  if (opens) {
+    click();
+    expect(vi.mocked(invoke).mock.calls.filter(([name]) => name === 'open_games')).toHaveLength(1);
+    expect(invoke).toHaveBeenCalledWith('report_click');
+  }
+});
 
 it('cancels a roam when the pointer enters Rose, not a descendant', async () => {
   const { domListeners, root, rig } = await setup();

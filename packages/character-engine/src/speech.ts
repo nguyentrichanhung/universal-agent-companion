@@ -6,6 +6,7 @@ export type SpeechEvent =
   | { type: 'click'; zone?: string; reaction?: Reaction; burst?: boolean }
   | { type: 'growth.egg' }
   | { type: 'click.burst' }
+  | { type: 'invite.game' }
   | { type: 'menu'; id: string }
   | { type: 'drag.start' | 'drag.drop' | 'dock.enter' };
 export interface SpeechLine { key: string; text: string; pose?: string; durationMs: number; audioUrl?: string }
@@ -169,6 +170,7 @@ export class SpeechDirector {
         busyClick ? { key: 'click.busy' } : undefined, event.zone ? { key: `click.${event.zone}` } : undefined);
     }
     if (prefs.mode === 'silent' || nowMs - this.lastSpoken < speechGapMs) return null;
+    if (event?.type === 'invite.game') return night || busy.has(snapshot.state) ? null : choose({ key: event.type });
     if (night) return this.endEdge?.night === night ? choose(lateNight) : null;
 
     const key = this.growthRequest;

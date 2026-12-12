@@ -52,6 +52,7 @@ fn app_commands_are_granted_only_to_their_actual_windows() {
                 "get_prefs",
                 "roam",
                 "cancel_roam",
+                "open_games",
                 "drag_button",
                 "start_drag",
                 "report_click",

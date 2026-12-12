@@ -857,6 +857,13 @@ fn cancel_roam(window: WebviewWindow) -> Result<(), &'static str> {
     Ok(())
 }
 
+#[tauri::command]
+async fn open_games(window: WebviewWindow) -> Result<(), &'static str> {
+    require_window(&window, "main")?;
+    notebook::open_notebook_at(window.app_handle(), Some("games"))
+        .map_err(|_| "Không mở được Sổ tay")
+}
+
 fn roam_policy(window: &WebviewWindow, shell: &Shell) -> Result<ProactiveLevel, &'static str> {
     let visible =
         shell.avatar_visible.load(Ordering::Relaxed) && window.is_visible().unwrap_or(false);
@@ -2403,6 +2410,7 @@ fn main() -> tauri::Result<()> {
             set_reduced_motion,
             roam,
             cancel_roam,
+            open_games,
             drag_button,
             start_drag,
             dock_on_drop,
@@ -2438,10 +2446,8 @@ fn main() -> tauri::Result<()> {
             dispatch_menu_event(
                 event.id().as_ref(),
                 || {
-                    if notebook::open_notebook(app).is_err() {
+                    if notebook::open_notebook_at(app, None).is_err() {
                         eprintln!("Không mở được Sổ tay");
-                    } else {
-                        extended_desktop::set_notebook_open(app, true);
                     }
                 },
                 |id| {

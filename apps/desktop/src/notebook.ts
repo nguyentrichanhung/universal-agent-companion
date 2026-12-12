@@ -107,10 +107,15 @@ export function mountNotebook(root: HTMLElement, api: typeof notebookApi, mountG
     }
   }
   async function refresh() { const request = ++revision; try { const next = await api.get(); if (!disposed && request === revision) { view = next; packPending = false; if (selected !== 5 || !panel.contains(doc.activeElement)) render(); } } catch { if (!disposed && request === revision) status.textContent = 'Không tải được sổ tay.'; } }
-  select(0);
+  select(new URLSearchParams(doc.defaultView?.location.search).get('tab') === 'games' ? 4 : 0);
   const unlisteners = [listenGrowth(() => { if (!disposed) void refresh(); }, doc)];
   void (async () => {
     try {
+      const unlistenTab = await listen<string>('u2ac://notebook-tab', ({ payload }) => {
+        if (!disposed && payload === 'games') select(4);
+      });
+      if (disposed) { unlistenTab(); return; }
+      unlisteners.push(unlistenTab);
       for (const event of ['u2ac://pack', 'u2ac://prefs']) {
         const unlisten = await listen<Prefs>(event, ({ payload }) => {
           if (disposed) return;
