@@ -1,7 +1,7 @@
 import { followTheme } from './theme';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import { evaluateRig, MotionClock, nextBlinkEdge, ExtendedCues, weatherEffect, LruCache, MAX_PARTICLES, particleBurst, inSpeechQuietHours, PoseDirector, SnapshotGate, SpeechDirector, speechBlocked, tiltFor, zoneAt } from '@u2ac/character-engine';
+import { clipFrameAt, evaluateRig, MotionClock, nextBlinkEdge, ExtendedCues, weatherEffect, LruCache, MAX_PARTICLES, particleBurst, inSpeechQuietHours, PoseDirector, ProactiveDirector, SnapshotGate, SpeechDirector, speechBlocked, tiltFor, zoneAt } from '@u2ac/character-engine';
 import type { ExtendedSpeechKey, GrowthSpeechKey, PackView, Reaction, RigLayerView, Shape, SpeechEvent, SpeechOffer, SpeechPrefs, UiSnapshot } from '@u2ac/character-engine';
 import { watchPack, watchPrefs, watchValue, watchWeather, type BubbleAck, type Feature, type Prefs, type WeatherView } from './ipc';
 import { growthEvent, watchGrowth } from './growth-ipc';
@@ -57,6 +57,7 @@ let scale = 1;
 let avatarVisible = false;
 let clickThrough = false;
 const director = new PoseDirector();
+const proactive = new ProactiveDirector(Math.random);
 const extendedCues = new ExtendedCues(id => director.hasKeywordPose(id));
 let appPrefs: Prefs | undefined;
 let weather: WeatherView | undefined;
@@ -116,6 +117,110 @@ function preload(asset: string): Promise<HTMLImageElement> {
   // A failed preload must not poison later foreground decode attempts.
   void ready.catch(() => { if (currentCache.get(asset) === ready) currentCache.set(asset, undefined); });
   return ready;
+}
+
+type WalkPresentation = 'clip' | 'rig-bob' | 'static-bob';
+
+type RoamStarted = { generation: number; facing: 'left' | 'right'; duration_ms: number };
+type RoamEnded = { generation: number; reason: 'arrived' | 'cancelled' };
+let roaming: RoamStarted | undefined;
+let pendingRoam: { ended: Set<number>; present: boolean } | undefined;
+let walkFrame: number | undefined;
+
+export function walkPresentation(pack: PackView | undefined, reduced: boolean): WalkPresentation {
+  const motion = pack?.motion;
+  if (reduced) return 'static-bob';
+  if (motion?.walk) return 'clip';
+  return motion?.rig ? 'rig-bob' : 'static-bob';
+}
+
+function walkAllowed() {
+  return !!(pack && snapshot && visibleWindow() && !reducedMotion && !appPrefs?.docked && !clickThrough &&
+    appPrefs?.proactive_level && appPrefs.proactive_level !== 'off' && !showBusyGlow(snapshot.source, snapshot.state) &&
+    (!speechBlocked(snapshot) || snapshot.state === 'waiting'));
+}
+
+function suppressWalkPresentation() {
+  if (pendingRoam) pendingRoam.present = false;
+  stopWalkPresentation();
+}
+
+function stopWalkPresentation() {
+  if (walkFrame !== undefined) cancelAnimationFrame(walkFrame);
+  walkFrame = undefined;
+  const root = document.documentElement;
+  if (!root.dataset.walk) return;
+  delete root.dataset.walk;
+  root.classList.remove('anim-walk-bob');
+  root.style.removeProperty('--walk-facing');
+  rigRoot.style.removeProperty('background-image');
+  rigRoot.style.removeProperty('background-size');
+  rigRoot.style.removeProperty('background-position');
+}
+
+function showWalk(started: RoamStarted) {
+  const root = document.documentElement;
+  // An approach must not replace the waiting art; its badge stays independent of the walk.
+  const presentation = snapshot?.state === 'waiting' ? 'static-bob' : walkPresentation(pack, reducedMotion);
+  root.dataset.walk = presentation === 'clip' ? 'static-bob' : presentation;
+  root.classList.add('anim-walk-bob');
+  root.style.setProperty('--walk-facing', started.facing === 'left' ? '-1' : '1');
+  const motion = pack?.motion;
+  const clip = presentation === 'clip' && motion?.walk ? motion.clips[motion.walk] : undefined;
+  if (!clip) {
+    if (presentation === 'rig-bob') render();
+    return;
+  }
+  const began = performance.now();
+  void preload(clip.sheet).then(() => {
+    if (roaming !== started || root.dataset.walk !== 'static-bob') return;
+    root.dataset.walk = 'clip';
+    root.classList.remove('anim-walk-bob');
+    rigRoot.style.setProperty('background-image', `url(${JSON.stringify(clip.sheet)})`);
+    rigRoot.style.setProperty('background-size', `${clip.columns * 100}% ${clip.columns * 100}%`);
+    const step = 100 / Math.max(1, clip.columns - 1);
+    let lastFrame: number | undefined;
+    const draw = (nowMs: number) => {
+      const { index, done } = clipFrameAt(clip, nowMs - began);
+      if (lastFrame !== index) {
+        lastFrame = index;
+        rigRoot.style.setProperty('background-position', `${index % clip.columns * step}% ${Math.floor(index / clip.columns) * step}%`);
+      }
+      walkFrame = done ? undefined : requestAnimationFrame(draw);
+    };
+    draw(performance.now());
+  }).catch(() => {}); // The decoded sheet is optional; keep the bob if it fails.
+}
+
+function tickProactive() {
+  if (!snapshot) return;
+  const intent = proactive.tick({
+    snapshot, nowMs: performance.now(), level: appPrefs?.proactive_level ?? 'off', reduced: reducedMotion,
+    docked: !!appPrefs?.docked || clickThrough || dragging || buttonId !== undefined || !pack,
+    walking: !!(roaming || pendingRoam), speechSilent: appPrefs?.speech_mode === 'silent',
+  });
+  if (!intent || intent.kind === 'invite' || pendingRoam || !walkAllowed()) return;
+  const request = { ended: new Set<number>(), present: true };
+  pendingRoam = request;
+  // Rust replaces the old generation only if it accepts the new approach.
+  void invoke<RoamStarted>('roam', { kind: intent.kind }).then(started => {
+    pendingRoam = undefined;
+    if (request.ended.has(started.generation)) return;
+    stopWalkPresentation();
+    roaming = started;
+    if (request.present && walkAllowed()) showWalk(started);
+  }, () => { pendingRoam = undefined; }); // Rejection (e.g. native drag) creates no generation.
+}
+
+function onRoamEnded({ generation }: RoamEnded) {
+  if (roaming?.generation !== generation) {
+    // A very short native walk can end before its invoke response reaches the webview.
+    pendingRoam?.ended.add(generation);
+    return;
+  }
+  roaming = undefined;
+  stopWalkPresentation();
+  render();
 }
 
 function visibleArt(): HTMLElement {
@@ -260,7 +365,8 @@ function render() {
     } else delete root.dataset.dock;
   };
   const rigLayers = pack?.motion?.rig?.layers;
-  if (rigLayers && !retiringRig && !rigUnavailable && usesRig(pack, pose, reducedMotion)) {
+  const walkingWithRig = document.documentElement.dataset.walk === 'rig-bob' && !growthSwap;
+  if (rigLayers?.length && !retiringRig && !rigUnavailable && (walkingWithRig || usesRig(pack, pose, reducedMotion))) {
     renderRig(rigLayers, current, place, pose.badge, request);
     return;
   }
@@ -340,6 +446,7 @@ function update(next: UiSnapshot) {
     live.textContent = stateLabels[next.state];
   }
   snapshot = next;
+  if (!walkAllowed() || (next.state === 'waiting' && previous?.state !== 'waiting')) suppressWalkPresentation();
   director.setSnapshot(speechSnapshot(next), Date.now());
   const keyword = extendedCues.keyword(next.context?.keyword_cue,
     enabled('prompt_topics') && !!pack && weather?.visible !== false && growthIsSafe(), performance.now());
@@ -356,6 +463,7 @@ async function init() {
   await listen<UiSnapshot>('u2ac://snapshot', ({ payload }) => update(payload));
   await listen('u2ac://keyboard-focus', focusAvatar);
   await listen<number>('u2ac://bubble-hidden', ({ payload }) => speech.stopVoice(payload));
+  await listen<RoamEnded>('u2ac://roam-ended', ({ payload }) => onRoamEnded(payload));
   await watchPrefs((prefs) => {
     appPrefs = prefs;
     if (!enabled('prompt_topics')) director.clearKeyword();
@@ -381,6 +489,7 @@ async function init() {
     updateMotion();
   });
   await watchPack((result) => {
+    suppressWalkPresentation();
     discardGrowth();
     stopRig();
     rigClock.reset();
@@ -438,9 +547,10 @@ function syncVisibility() {
   const visible = visibleWindow();
   document.documentElement.classList.toggle('hidden-window', !visible);
   clearInterval(ticker);
-  ticker = visible ? setInterval(() => { speech.tick(); render(); }, 1000) : undefined;
+  ticker = visible ? setInterval(() => { speech.tick(); tickProactive(); render(); }, 1000) : undefined;
   speech.update();
   if (!visible) {
+    suppressWalkPresentation();
     stopRig();
     rigClock.reset();
     lookX = null;
@@ -478,6 +588,7 @@ let dragged = false;
 let menuOrigin: [number, number] = [0.5, 0.5];
 document.addEventListener('pointerdown', (event) => {
   if (event.button !== 0 || event.isPrimary === false || event.isTrusted === false || clickThrough || !visibleWindow()) return;
+  proactive.touched(performance.now());
   // Invalidate queued native work immediately, not after crossing the drag threshold.
   if (dragging) cancelNativeDrag();
   buttonId = dragId = (dragId + 1) >>> 0;
@@ -485,6 +596,10 @@ document.addEventListener('pointerdown', (event) => {
   press = [event.screenX, event.screenY];
   dragged = false;
 });
+document.addEventListener('pointerenter', (event) => {
+  if (event.target !== document.documentElement || event.isTrusted === false || clickThrough || !visibleWindow()) return;
+  proactive.touched(performance.now());
+}, true);
 document.addEventListener('pointerleave', (event) => {
   if (event.target === document.documentElement) lookX = null;
 }, true);
@@ -538,6 +653,7 @@ function focusAvatar() {
 globalThis.addEventListener?.('focus', focusAvatar);
 document.addEventListener('keydown', (event) => {
   if (event.isTrusted === false || !keyboardMode) return;
+  proactive.touched(performance.now());
   const action = keyAction(event);
   // A GTK popup may leave focus on the webview, but no longer on its body.
   if (!action || (action.type !== 'release' && !document.body.matches(':focus'))) return;
@@ -791,6 +907,7 @@ function updateMotion() {
   if (reduced !== reducedMotion) stopRig();
   reducedMotion = reduced;
   document.documentElement.classList.toggle('reduced-motion', reducedMotion);
+  if (!walkAllowed()) suppressWalkPresentation();
   if (reducedMotion) clearEffects();
   render();
 }

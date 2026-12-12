@@ -99,6 +99,11 @@
 .overlay :is(img, #rig).body-effect { animation: var(--body-motion) var(--body-effect-delay), var(--pose-transition, none); }
 .overlay :is(img, #rig).body-effect.anim-hop-soft { --body-motion: hop-soft 240ms ease-out; }
 .overlay :is(img, #rig).body-effect.anim-spin-soft { --body-motion: spin-soft 600ms ease-in-out; transform-origin: center; }
+.overlay[data-walk] :is(body > img, #rig) { transform: scaleX(var(--walk-facing)); }
+.overlay.anim-walk-bob :is(body > img, #rig) { animation: walk-bob 400ms ease-in-out infinite; }
+@keyframes walk-bob { 50% { translate: 0 -2px; } }
+.overlay[data-walk='clip'] #rig { display: block !important; animation: none; background-repeat: no-repeat; }
+.overlay[data-walk='clip'] :is(body > img, #rig > img) { visibility: hidden; }
 :is(.hidden-window, .reduced-motion) :is(img, #rig) { animation: none !important; transition: none; rotate: none; }
 #fx { position: absolute; inset: 0; overflow: hidden; pointer-events: none; z-index: 1; }
 .opaque-backdrop #fx { border-radius: inherit; }

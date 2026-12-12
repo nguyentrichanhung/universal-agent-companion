@@ -1,0 +1,161 @@
+import { afterEach, expect, it, vi } from 'vitest';
+import { invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
+import type { MotionView, PackView, UiSnapshot } from '@u2ac/character-engine';
+import view from '../../../fixtures/golden/pack-view.test-pack.json';
+
+vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
+vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn() }));
+
+const base = view as PackView;
+const motion: MotionView = { rig: null, clips: {}, idle_rig: false, walk: null, state_clips: {} };
+const walkPack: PackView = { ...base, motion: {
+  ...motion, walk: 'walk', clips: { walk: {
+    sheet: 'walk.png', columns: 2, frames: 2, durations_ms: [100, 100], loop_mode: 'loop', anchor: [0, 0], locks: [],
+  } },
+} };
+
+let tick: () => void;
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+  vi.resetModules();
+});
+
+async function setup(pack = base) {
+  const listeners = new Map<string, (event: { payload: unknown }) => void>();
+  const emit = (event: string, payload: unknown) => listeners.get(`u2ac://${event}`)?.({ payload });
+  const snapshot: UiSnapshot = {
+    schema_version: '1.0', state: 'idle', seq: 1, active_sessions: 0, pending_approvals: 0,
+    connection: 'listening', source: 'live', transient_until_ms: null,
+  };
+  const prefs = { proactive_level: 'strong', speech_mode: 'silent', reduced_motion: false };
+  const element = () => ({
+    src: '', hidden: true, dataset: {}, className: '',
+    classList: { toggle: vi.fn(), add: vi.fn(), remove: vi.fn() },
+    style: { setProperty: vi.fn(), removeProperty: vi.fn() },
+    getAttribute() { return this.src; }, decode: async () => {}, setAttribute() {}, replaceChildren() {},
+  });
+  const root = element();
+  const rig = element();
+  const badge = element();
+  const layers = [element(), element()];
+  const nodes = new Map([['#rig', rig], ['#badge', badge]]);
+  vi.stubGlobal('Image', class { src = ''; async decode() {} });
+  vi.stubGlobal('document', {
+    documentElement: root, addEventListener() {}, querySelectorAll: () => layers,
+    querySelector: (id: string) => {
+      if (!nodes.has(id)) nodes.set(id, element());
+      return nodes.get(id);
+    },
+  });
+  vi.stubGlobal('setInterval', (fn: () => void) => { tick = fn; });
+  vi.stubGlobal('requestAnimationFrame', vi.fn(() => 42));
+  vi.stubGlobal('cancelAnimationFrame', vi.fn());
+  vi.mocked(listen).mockImplementation(async (name, callback) => {
+    listeners.set(name, callback as (event: { payload: unknown }) => void);
+    return () => {};
+  });
+  const roam = vi.fn<() => Promise<{ generation: number; facing: 'left'; duration_ms: number }>>();
+  vi.mocked(invoke).mockImplementation(async (name) => {
+    if (name === 'roam') return roam();
+    if (name === 'get_pack_view') return pack;
+    if (name === 'get_prefs') return prefs;
+    if (name === 'get_snapshot') return snapshot;
+    if (name === 'get_avatar_visible') return true;
+  });
+  const { ProactiveDirector } = await import('@u2ac/character-engine');
+  const director = vi.spyOn(ProactiveDirector.prototype, 'tick');
+  await import('../src/overlay');
+  await vi.waitFor(() => expect(layers.some(layer => !layer.hidden)).toBe(true));
+  return { emit, roam, root, rig, badge, snapshot, prefs, director };
+}
+
+const started = (generation: number) => ({ generation, facing: 'left' as const, duration_ms: 1000 });
+
+it('selects clip, rig bob or static bob and always falls back for reduced motion', async () => {
+  await setup();
+  const { walkPresentation } = await import('../src/overlay');
+  const rigPack: PackView = { ...base, motion: { ...motion, rig: { layers: [] } } };
+  expect(walkPresentation(walkPack, false)).toBe('clip');
+  expect(walkPresentation(rigPack, false)).toBe('rig-bob');
+  expect(walkPresentation(base, false)).toBe('static-bob');
+  expect(walkPresentation(undefined, false)).toBe('static-bob');
+  for (const pack of [walkPack, rigPack, base]) expect(walkPresentation(pack, true)).toBe('static-bob');
+});
+
+it('lets approach replace the current roam without letting a stale end clear the new walk', async () => {
+  const { emit, roam, root, badge, snapshot, director } = await setup();
+  tick(); // Establish the initial state before testing a real director edge.
+  director.mockReturnValueOnce({ kind: 'wander' });
+  roam.mockResolvedValueOnce(started(1)).mockResolvedValueOnce(started(2));
+  tick();
+  await vi.waitFor(() => expect(root.dataset).toMatchObject({ walk: 'static-bob' }));
+  expect(root.style.setProperty).toHaveBeenCalledWith('--walk-facing', '-1');
+  emit('snapshot', { ...snapshot, seq: 2, state: 'waiting', pending_approvals: 1 });
+  tick();
+  expect(vi.mocked(invoke)).toHaveBeenCalledWith('roam', { kind: 'approach' });
+  emit('roam-ended', { generation: 1, reason: 'cancelled' });
+  await vi.waitFor(() => expect(root.dataset).toMatchObject({ walk: 'static-bob' }));
+  emit('roam-ended', { generation: 1, reason: 'cancelled' });
+  expect(root.dataset).toMatchObject({ walk: 'static-bob' });
+  emit('roam-ended', { generation: 2, reason: 'arrived' });
+  expect(root.dataset).not.toHaveProperty('walk');
+  expect(badge).toMatchObject({ hidden: false, dataset: { kind: 'waiting' } });
+});
+
+it('stops clip frames on pack changes and ignores an end that arrives before the IPC reply', async () => {
+  const { emit, roam, root, rig, director } = await setup(walkPack);
+  vi.spyOn(performance, 'now').mockReturnValue(1000);
+  director.mockReturnValueOnce({ kind: 'follow' });
+  roam.mockResolvedValueOnce(started(1));
+  tick();
+  await vi.waitFor(() => expect(root.dataset).toMatchObject({ walk: 'clip' }));
+  expect(rig.style.setProperty).toHaveBeenCalledWith('background-size', '200% 200%');
+  expect(rig.style.setProperty).toHaveBeenCalledWith('background-position', '0% 0%');
+  const draw = vi.mocked(requestAnimationFrame).mock.lastCall![0];
+  draw(1120);
+  expect(rig.style.setProperty).toHaveBeenCalledWith('background-position', '100% 0%');
+  emit('pack', base);
+  expect(root.dataset).not.toHaveProperty('walk');
+  expect(cancelAnimationFrame).toHaveBeenCalledWith(42);
+  tick();
+  expect(director).toHaveBeenLastCalledWith(expect.objectContaining({ walking: true }));
+  emit('roam-ended', { generation: 1, reason: 'cancelled' });
+
+  director.mockReturnValueOnce({ kind: 'wander' });
+  roam.mockResolvedValueOnce(started(2));
+  tick();
+  emit('roam-ended', { generation: 2, reason: 'cancelled' });
+  await vi.waitFor(() => {
+    tick();
+    expect(director).toHaveBeenLastCalledWith(expect.objectContaining({ walking: false }));
+  });
+  expect(root.dataset).not.toHaveProperty('walk');
+});
+
+it('blocks visual and native walks for reduced motion or a busy agent and recovers from drag rejection', async () => {
+  const { emit, roam, root, director, prefs, snapshot } = await setup();
+  emit('prefs', { ...prefs, reduced_motion: true });
+  director.mockReturnValueOnce({ kind: 'wander' });
+  tick();
+  expect(roam).not.toHaveBeenCalled();
+  emit('prefs', prefs);
+  emit('snapshot', { ...snapshot, seq: 2, state: 'working' });
+  director.mockReturnValueOnce({ kind: 'wander' });
+  tick();
+  expect(roam).not.toHaveBeenCalled();
+  emit('snapshot', { ...snapshot, seq: 3 });
+  roam.mockRejectedValueOnce('dragging').mockResolvedValueOnce(started(1));
+  director.mockReturnValueOnce({ kind: 'wander' });
+  tick();
+  await vi.waitFor(() => {
+    tick();
+    expect(director).toHaveBeenLastCalledWith(expect.objectContaining({ walking: false }));
+  });
+  expect(root.dataset).not.toHaveProperty('walk');
+  director.mockReturnValueOnce({ kind: 'wander' });
+  tick();
+  await vi.waitFor(() => expect(root.dataset).toMatchObject({ walk: 'static-bob' }));
+  expect(roam).toHaveBeenCalledTimes(2);
+});
