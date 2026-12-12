@@ -1,13 +1,14 @@
 import { followTheme } from './theme';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import { ExtendedCues, weatherEffect, LruCache, MAX_PARTICLES, particleBurst, inSpeechQuietHours, PoseDirector, SnapshotGate, SpeechDirector, speechBlocked, tiltFor, zoneAt } from '@u2ac/character-engine';
-import type { ExtendedSpeechKey, GrowthSpeechKey, PackView, Reaction, Shape, SpeechEvent, SpeechOffer, SpeechPrefs, UiSnapshot } from '@u2ac/character-engine';
+import { evaluateRig, MotionClock, ExtendedCues, weatherEffect, LruCache, MAX_PARTICLES, particleBurst, inSpeechQuietHours, PoseDirector, SnapshotGate, SpeechDirector, speechBlocked, tiltFor, zoneAt } from '@u2ac/character-engine';
+import type { ExtendedSpeechKey, GrowthSpeechKey, PackView, Reaction, RigLayerView, Shape, SpeechEvent, SpeechOffer, SpeechPrefs, UiSnapshot } from '@u2ac/character-engine';
 import { watchPack, watchPrefs, watchValue, watchWeather, type BubbleAck, type Feature, type Prefs, type WeatherView } from './ipc';
 import { growthEvent, watchGrowth } from './growth-ipc';
 import type { GrowthCue, GrowthKind, GrowthSummary } from './growth-ipc';
 import { modeLabel, showBusyGlow, stateLabels } from './label';
 import { keyAction } from './keys';
+import { createRigView, usesRig } from './rig-view';
 import { createSwapper } from './swap';
 import { canPlayVoice, createVoicePlayer } from './voice';
 import { renderWeather } from './weather-effects';
@@ -16,7 +17,15 @@ import './style.css';
 
 void followTheme();
 
-const layers = [...document.querySelectorAll('img')];
+const layers = [...document.querySelectorAll<HTMLImageElement>('body > img')];
+const rigRoot = document.querySelector<HTMLElement>('#rig')!;
+let rig = createRigView(rigRoot);
+const rigClock = new MotionClock(() => performance.now());
+let rigFrame: number | undefined;
+let rigReady: Promise<boolean> | undefined;
+let rigUnavailable = false;
+let lookX: number | null = null;
+let happyUntil = 0;
 const badge = document.querySelector<HTMLElement>('#badge')!;
 const weatherLayer = document.querySelector<HTMLElement>('#weather-effects')!;
 const fx = document.querySelector<HTMLElement>('#fx')!;
@@ -107,6 +116,77 @@ function preload(asset: string): Promise<HTMLImageElement> {
   return ready;
 }
 
+function visibleArt(): HTMLElement {
+  return rig.visible() ? rigRoot : layers[active];
+}
+
+function stopRig() {
+  if (rigFrame === undefined) return;
+  cancelAnimationFrame(rigFrame);
+  rigFrame = undefined;
+}
+
+function startRig(rigLayers: RigLayerView[]) {
+  if (rigFrame !== undefined) return;
+  let lastDraw = -Infinity;
+  const draw = (time: number) => {
+    if (time - lastDraw >= 33) {
+      lastDraw = time;
+      rig.show(evaluateRig(rigLayers, rigClock.elapsed(), {
+        mood: time < happyUntil ? 'happy' : 'calm', lookX, reduced: reducedMotion,
+      }, Math.random));
+    }
+    rigFrame = requestAnimationFrame(draw);
+  };
+  draw(performance.now());
+}
+
+function requestArtSwap(from: HTMLElement, to: HTMLElement, animation: string, land: () => void, request: number) {
+  swapper.request(land, () => {
+    from.className = 'anim-squash';
+    syncBodyEffect(from);
+  }, () => {
+    if (generation !== request) return;
+    to.className = 'anim-pop';
+    syncBodyEffect(to);
+    popTimer = setTimeout(() => { to.className = animation; syncBodyEffect(to); }, 180);
+  });
+}
+
+function renderRig(rigLayers: RigLayerView[], current: HTMLElement, place: () => void, badgeKind: Parameters<typeof showBadge>[0], request: number) {
+  if (rig.visible()) {
+    startRig(rigLayers);
+    place();
+    showBadge(badgeKind);
+    return;
+  }
+  // Keep the static art visible until the rig images (including blink variants) decode.
+  rigReady ??= Promise.all(rigLayers.flatMap(layer => layer.role === 'eyes'
+    ? [layer.variants.open, layer.variants.closed] : [layer.asset]).map(preload)).then(() => true, () => false);
+  void rigReady.then(ready => {
+    if (generation !== request) return;
+    if (!ready) {
+      rigUnavailable = true;
+      console.warn('Không tải được lớp ảnh chuyển động; dùng ảnh tĩnh');
+      render();
+      return;
+    }
+    const land = () => {
+      if (generation !== request) return;
+      place();
+      rigRoot.className = '';
+      rigRoot.style.setProperty('--tilt', `${tilt}deg`);
+      startRig(rigLayers);
+      current.hidden = true;
+      status.hidden = true;
+      showBadge(badgeKind);
+      syncBodyEffect(rigRoot);
+    };
+    if (current.hidden) land();
+    else requestArtSwap(current, rigRoot, '', land, request);
+  });
+}
+
 function render() {
   const kind = enabled('weather') && weather?.visible && snapshot?.source === 'live' ? weather.kind : null;
   director.setWeather(kind !== null, kind);
@@ -128,9 +208,9 @@ function render() {
   const request = ++generation;
   swapper.cancel();
   clearTimeout(popTimer);
-  const current = layers[active];
+  const current = visibleArt();
   if (/^anim-(squash|pop)\b/.test(current.className)) {
-    current.className = currentAnimation;
+    current.className = current === rigRoot ? '' : currentAnimation;
     syncBodyEffect(current);
   }
   if (!visibleWindow() || !snapshot) return;
@@ -154,11 +234,18 @@ function render() {
       root.style.setProperty('--inset', String(pose.inset));
     } else delete root.dataset.dock;
   };
+  const rigLayers = pack?.motion?.rig?.layers;
+  if (rigLayers && !rigUnavailable && usesRig(pack, pose, reducedMotion)) {
+    renderRig(rigLayers, current, place, pose.badge, request);
+    return;
+  }
+  // Freeze the last rig frame until the decoded static pose lands, avoiding an empty frame.
+  stopRig();
   const attention = pose.state === 'waiting' || pose.state === 'error' || pose.state === 'disconnected' ? pose.state : null;
   const settle = pose.settle && pose.animation !== 'none' ? ' anim-settle' : '';
   const animation = `anim-${pose.animation}${settle}`;
   const visible = layers[active];
-  if (visible.getAttribute('src') === pose.asset && !visible.hidden) {
+  if (current === visible && visible.getAttribute('src') === pose.asset && !visible.hidden) {
     swapper.cancel();
     place();
     showBadge(pose.badge);
@@ -180,7 +267,8 @@ function render() {
     const land = () => {
       if (generation !== request) return;
       place();
-      visible.hidden = true;
+      if (current === rigRoot) rig.hide();
+      else visible.hidden = true;
       next.className = animation;
       currentAnimation = animation;
       next.hidden = false;
@@ -191,19 +279,12 @@ function render() {
       finishGrowthSwap(true);
     };
     if (attention) { land(); return; }
-    swapper.request(land, () => {
-      visible.className = 'anim-squash';
-      syncBodyEffect(visible);
-    }, () => {
-      if (generation !== request) return;
-      next.className = 'anim-pop';
-      syncBodyEffect(next);
-      popTimer = setTimeout(() => { next.className = animation; syncBodyEffect(next); }, 180);
-    });
+    requestArtSwap(current, next, animation, land, request);
   }).catch(() => {
     if (generation !== request) return;
     swapper.cancel();
-    visible.hidden = true;
+    if (current === rigRoot) rig.hide();
+    else visible.hidden = true;
     showBadge(attention ?? 'error');
     const message = 'Không hiển thị được ảnh nhân vật';
     showStatus(message);
@@ -229,6 +310,7 @@ function showStatus(message: string) {
 function update(next: UiSnapshot) {
   if (!gate.accept(next)) return;
   const previous = snapshot;
+  if (next.state === 'completed' && previous?.state !== 'completed') happyUntil = performance.now() + 10_000;
   if (next.source === 'live' && liveState !== next.state) {
     liveState = next.state;
     live.textContent = stateLabels[next.state];
@@ -275,6 +357,16 @@ async function init() {
   });
   await watchPack((result) => {
     discardGrowth();
+    stopRig();
+    rigClock.reset();
+    if (pack?.motion?.rig) {
+      rig.hide();
+      rigRoot.replaceChildren();
+      rig = createRigView(rigRoot);
+    }
+    rigReady = undefined;
+    rigUnavailable = false;
+    lookX = null;
     cache = new LruCache<Promise<HTMLImageElement> | undefined>(2);
     pack = 'states' in result ? result : undefined;
     director.setView(pack);
@@ -305,6 +397,7 @@ async function init() {
   await listen<string>('u2ac://pose-menu', ({ payload }) => {
     const [x, y] = menuOrigin;
     menuOrigin = [0.5, 0.5];
+    if (payload === 'praise') happyUntil = performance.now() + 10_000;
     showReaction(director.menu(payload, Date.now()), x, y);
     const action = pack?.interactions.menu.find(({ id }) => id === payload)?.growth;
     if (action && acceptsGrowthInput()) reportGrowth(`menu.${action}`);
@@ -325,6 +418,10 @@ function syncVisibility() {
   ticker = visible ? setInterval(() => { speech.tick(); render(); }, 1000) : undefined;
   speech.update();
   if (!visible) {
+    stopRig();
+    rigClock.reset();
+    if (rig.visible()) rig.hide();
+    lookX = null;
     cancelNativeDrag();
     director.clearKeyword();
     clearEffects();
@@ -356,8 +453,12 @@ document.addEventListener('pointerdown', (event) => {
   press = [event.screenX, event.screenY];
   dragged = false;
 });
+document.addEventListener('pointerleave', (event) => {
+  if (event.target === document.documentElement) lookX = null;
+}, true);
 document.addEventListener('pointermove', (event) => {
   if (event.isPrimary === false || event.isTrusted === false) return;
+  if (pack?.motion?.rig) lookX = Math.max(-1, Math.min(1, 2 * event.clientX / innerWidth - 1));
   if (!(event.buttons & 1)) {
     releasePress();
     return;
@@ -531,7 +632,7 @@ function advanceDrop() {
     return;
   }
   if (press || buttonEdge) return; // Native must see button-up before docking.
-  if (drag.drop === 'ready-to-hop' && !reducedMotion && !layers[active].hidden) {
+  if (drag.drop === 'ready-to-hop' && !reducedMotion && !visibleArt().hidden) {
     playBodyEffect('hop-soft');
     drag.drop = 'hopping';
     dragTimer = setTimeout(() => finishHop(drag), HOP_FALLBACK_MS);
@@ -570,6 +671,7 @@ function setTilt(degrees: number) {
   if (tilt === degrees) return;
   tilt = degrees;
   for (const layer of layers) layer.style.setProperty('--tilt', `${tilt}deg`);
+  if (pack?.motion?.rig) rigRoot.style.setProperty('--tilt', `${tilt}deg`);
 }
 
 const svgNs = 'http://www.w3.org/2000/svg';
@@ -606,7 +708,7 @@ function showReaction(reaction: Reaction | undefined, x: number, y: number) {
 }
 
 type BodyAnimation = 'spin-soft' | 'hop-soft';
-let bodyEffect: { name: BodyAnimation; time: number; layer?: HTMLImageElement } | undefined;
+let bodyEffect: { name: BodyAnimation; time: number; layer?: HTMLElement } | undefined;
 
 function clearBodyEffect() {
   bodyEffect?.layer?.classList.remove('body-effect', `anim-${bodyEffect.name}`);
@@ -615,7 +717,7 @@ function clearBodyEffect() {
 
 function playBodyEffect(name: BodyAnimation) {
   if (reducedMotion || !visibleWindow()) return;
-  const layer = layers[active];
+  const layer = visibleArt();
   const restart = layer.classList.contains(`anim-${name}`);
   clearBodyEffect();
   if (restart) {
@@ -626,7 +728,7 @@ function playBodyEffect(name: BodyAnimation) {
   syncBodyEffect(layer);
 }
 
-function syncBodyEffect(layer: HTMLImageElement) {
+function syncBodyEffect(layer: HTMLElement) {
   if (!bodyEffect || layer.hidden) return;
   if (bodyEffect.layer !== layer) {
     bodyEffect.layer?.classList.remove('body-effect', `anim-${bodyEffect.name}`);
