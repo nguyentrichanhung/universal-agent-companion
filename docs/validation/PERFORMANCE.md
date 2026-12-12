@@ -280,3 +280,22 @@ bảng này để kết luận CPU/PSS hay độ trễ khung hình của desktop
 Trung bình ba lượt: CPU 1,30 → 26,47% (+25,17 điểm, tính từ số `perf.py` in ra); PSS quan sát 171,54 → 188,77 MB (+17,22 MB), **không phải PASS PSS**. Năm ảnh rig `body`, `head`, `eyes-open`, `eyes-half`, `eyes-closed` đều 512×512 RGBA: 5 × 512 × 512 × 4 = 5.242.880 byte = **5 MiB**, dưới 24 MiB; không có clip ảnh bổ sung trong rig. Đây là kích thước pixel giải mã theo định dạng, không phải đo toàn bộ overhead bộ nhớ của WebKit.
 
 Dữ liệu lượt đo, script lấy mẫu, log, ảnh chụp và tải nền: `/tmp/u2ac-task5/` (ngoài Git, có thể bị xóa). Worktree baseline đã gỡ; app thử đã dừng, app thật vẫn chạy. Lần khởi chạy thăm dò đầu trước phép đo khai báo shell sai khiến XDG trỏ tới `/home/goback-server/{config,data,cache,state,runtime}` thay vì `/tmp`; app thử tạo dữ liệu trong các đường dẫn đó, rồi được dừng. Không dùng lượt này trong bảng; các đường dẫn ngoài `/tmp` được giữ nguyên để tránh xóa nhầm dữ liệu.
+
+### Đo lại sau khi giảm nhịp vẽ rig xuống 10 fps (12/12/2026)
+
+**Gate vẫn bị chặn:** CPU idle trung bình **1,62 → 10,83% một lõi, +9,21 điểm phần trăm**, vượt ngân sách **+1 điểm**. Mức tăng quan sát thấp hơn lần đầu (+25,17 điểm), nhưng cả ba cặp đo lại đều vượt ngân sách. Không tinh chỉnh thêm hoặc nới ngưỡng.
+
+- Cùng máy X11 `:0` và bản release đối chứng 0.4.0 build từ worktree riêng của lần đo đầu; ứng viên được build release lại. Mỗi lượt khởi động một Rose cỡ Vừa 320×320, giảm chuyển động tắt, không gửi sự kiện. Chuỗi chạy **0.4.0 → rig** lặp ba lần, mỗi lượt ổn định ít nhất 30 s (quan sát 30,005–30,893 s) rồi lấy mẫu CPU 60 s bằng `perf.py tree` như trên. Mỗi lượt có 56–57 mẫu, đủ 60 s, `child_exited=false`; cây có cả hai tiến trình WebKit và log giữ `idle`. Kích thước, vị trí và trạng thái hiển thị tại hai mốc kiểm tra không đổi; không giám sát focus liên tục.
+- Trước khi chạy từng lượt, in và kiểm tra `HOME`, toàn bộ biến đường dẫn XDG, `TMPDIR` và `U2AC_SOCKET` đều ở thư mục lượt đo riêng dưới `/tmp/u2ac-task5b/`; bus phiên cũng tách riêng. Thử khởi động ban đầu thiếu cơ sở dữ liệu MIME nên GTK dừng, loại khỏi bảng; các lượt chính cùng đọc dữ liệu MIME, icon và giao diện hệ thống qua liên kết trong thư mục đo. Chỉ dừng các tiến trình thử; không sửa các thư mục của người dùng hoặc dừng app thật.
+- Xác nhận rig đang vẽ: hai ảnh chụp trực tiếp cửa sổ ở lượt rig 1 (`frame-01.png`, `frame-11.png`, cách nhau khoảng 2,51 s trước khi lấy mẫu) cho thấy kính và mặt đổi góc trong khi khung cửa sổ giữ nguyên. Không bật ghi log gỡ lỗi. Ảnh không dùng để xác nhận thời lượng chớp; việc đó được kiểm tra bằng đồng hồ ảo trong test.
+
+| Bản | Cặp | PSS MB trung bình (min–max) | CPU % trung bình [khoảng] | Tải 1 phút (khởi động / trước đo / sau đo) |
+|---|---:|---:|---:|---:|
+| 0.4.0 | 1 | 180,47 (175,96–183,55) | 1,75 [1,65–1,85] | 38,47 / 35,56 / 33,96 |
+| Rig 10 fps | 1 | 195,41 (184,98–199,27) | 10,45 [10,35–10,55] | 33,96 / 38,37 / 36,34 |
+| 0.4.0 | 2 | 180,91 (178,37–184,14) | 1,48 [1,38–1,58] | 36,34 / 40,27 / 42,11 |
+| Rig 10 fps | 2 | 178,83 (177,05–179,51) | 11,54 [11,44–11,64] | 42,11 / 44,80 / 45,85 |
+| 0.4.0 | 3 | 178,55 (176,82–180,31) | 1,63 [1,53–1,73] | 45,85 / 49,02 / 50,58 |
+| Rig 10 fps | 3 | 195,38 (194,14–197,42) | 10,49 [10,39–10,59] | 50,58 / 56,62 / 58,22 |
+
+CPU tăng lần lượt +8,70 / +10,06 / +8,86 điểm cho từng cặp. Khoảng CPU chỉ phản ánh sai số bộ đếm; máy vẫn dùng chung và tải tăng về cuối. PSS là tổng toàn cây (`smaps_rollup`, 13 mẫu mỗi 5 s), trung bình khoảng 179,98 → 189,87 MB (+9,90 MB tính trước khi làm tròn), **không phải PASS PSS** vì chưa cô lập ánh xạ WebKit/JSC bên ngoài cây. Kiểm tra lại ảnh trong thư mục release: năm ảnh RGBA 512×512, không có clip bổ sung, tổng **5 MiB** pixel giải mã (ngân sách 24 MiB; không gồm overhead WebKit). Dữ liệu thô, `env` đã kiểm tra, `uptime`, script và ảnh so sánh nằm ở `/tmp/u2ac-task5b/` (có thể bị xóa).
