@@ -53,7 +53,7 @@ pub fn roam_target(
     Some(match (level, kind) {
         (_, Home) => place(f64::from(home.0), f64::from(home.1), None),
         (Light, Wander | Approach) => {
-            let (hx, hy) = place(f64::from(home.0), f64::from(home.1), None);
+            let (hx, _) = place(f64::from(home.0), top, None);
             let band = f64::from(work.w / 6);
             let min_x = (f64::from(hx) - band).max(left);
             let max_x = (f64::from(hx) + band).min(left + span_x);
@@ -62,7 +62,7 @@ pub fn roam_target(
             } else {
                 cursor_target()?.0.clamp(min_x, max_x)
             };
-            place(x, f64::from(hy), None)
+            place(x, top, Some(DockSide::Bottom))
         }
         (Medium, Wander) => {
             let edge_roll = roll * 3.0;
@@ -104,13 +104,27 @@ pub fn roam_target(
         }
         (Medium | Strong, Follow) => {
             let (x, y) = cursor_target()?;
-            let (dx, dy) = (f64::from(win.x) - x, f64::from(win.y) - y);
-            let distance = dx.hypot(dy);
+            let (wx, wy) = (f64::from(win.x), f64::from(win.y));
             let stop = f64::from(FOLLOW_STOP);
-            if distance <= stop {
+            if (wx - x).hypot(wy - y) <= stop {
                 return None;
             }
-            place(x + dx * (stop / distance), y + dy * (stop / distance), None)
+            let max = f64::from(i32::MAX);
+            let nx = x.clamp(left, (left + span_x).min(max));
+            let ny = y.clamp(top, (top + span_y).min(max));
+            let (ox, oy) = (nx - x, ny - y);
+            let remaining = stop * stop - (ox * ox + oy * oy);
+            let (sx, sy) = place(wx, wy, None);
+            let (dx, dy) = (f64::from(sx) - nx, f64::from(sy) - ny);
+            let length = dx.hypot(dy);
+            if remaining <= 0.0 || length == 0.0 {
+                return Some(place(nx, ny, None));
+            }
+            // Intersect the legal segment with the stop circle, measured from its nearest end.
+            let (ux, uy) = (dx / length, dy / length);
+            let projection = ox * ux + oy * uy;
+            let along = ((projection * projection + remaining).sqrt() - projection).min(length);
+            place(nx + ux * along, ny + uy * along, None)
         }
         (Light, Follow) | (Off, _) => return None,
     })
@@ -128,7 +142,9 @@ pub fn walk_path(
     let (x, y) = (f64::from(start.0), f64::from(start.1));
     let (dx, dy) = (f64::from(end.0) - x, f64::from(end.1) - y);
     let frames = (dx.hypot(dy) / speed_px_s * 1000.0 / frame_ms as f64).ceil();
-    if frames >= usize::MAX as f64 {
+    // Reject paths over 512 KiB rather than silently changing the walking speed.
+    const MAX_FRAMES: usize = 65_536;
+    if frames > MAX_FRAMES as f64 {
         return Vec::new();
     }
     let frames = (frames as usize).max(1);
@@ -227,6 +243,31 @@ mod tests {
     }
 
     #[test]
+    fn light_wanders_and_approaches_along_bottom_even_when_home_is_mid_screen() {
+        let home = (800, 400);
+        assert_eq!(
+            roam_target(Light, RoamKind::Wander, WIN, WORK, home, None, 1.0),
+            Some((1120, 784))
+        );
+        assert_eq!(
+            roam_target(
+                Light,
+                RoamKind::Approach,
+                WIN,
+                WORK,
+                home,
+                Some((100, 100)),
+                0.5
+            ),
+            Some((480, 784))
+        );
+        assert_eq!(
+            roam_target(Light, RoamKind::Home, WIN, WORK, home, None, 0.5),
+            Some(home)
+        );
+    }
+
+    #[test]
     fn medium_wander_on_edges() {
         for roll in rolls() {
             let (x, y) =
@@ -285,6 +326,36 @@ mod tests {
         assert_eq!(
             roam_target(Light, RoamKind::Follow, WIN, WORK, HOME, Some(cursor), 0.5),
             None
+        );
+    }
+
+    #[test]
+    fn follow_reaches_stop_radius_near_edges() {
+        let cases = [
+            ((0, 572), (28, 200), (0, 138)),
+            ((1664, 572), (1892, 200), (1664, 138)),
+            ((200, 572), (28, 200), (14, 108)),
+        ];
+        for level in [Medium, Strong] {
+            for ((x, y), cursor, expected) in cases {
+                let win = Rect { x, y, ..WIN };
+                let target =
+                    roam_target(level, RoamKind::Follow, win, WORK, HOME, Some(cursor), 0.5)
+                        .unwrap();
+                assert_eq!(target, expected);
+                assert_inside(WORK, target);
+                let distance = f64::from(target.0 + 128 - cursor.0)
+                    .hypot(f64::from(target.1 + 128 - cursor.1));
+                assert!((distance - f64::from(FOLLOW_STOP)).abs() <= 1.0);
+            }
+        }
+    }
+
+    #[test]
+    fn follow_uses_nearest_position_when_stop_radius_is_unreachable() {
+        assert_eq!(
+            roam_target(Strong, RoamKind::Follow, WIN, WORK, HOME, Some((0, 0)), 0.5),
+            Some((0, 0))
         );
     }
 
@@ -369,6 +440,11 @@ mod tests {
             assert!(walk_path((0, 0), (90, 0), speed, WALK_FRAME_MS).is_empty());
         }
         assert!(walk_path((0, 0), (90, 0), WALK_SPEED, 0).is_empty());
+    }
+
+    #[test]
+    fn walk_path_rejects_excessive_frame_count() {
+        assert!(walk_path((0, 0), (90, 0), 1e-15, WALK_FRAME_MS).is_empty());
     }
 
     #[test]
