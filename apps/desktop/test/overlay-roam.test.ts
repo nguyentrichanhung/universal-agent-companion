@@ -25,7 +25,7 @@ afterEach(() => {
   vi.resetModules();
 });
 
-async function setup(pack = base, firstRoamListen?: Promise<void>, speechMode = 'silent') {
+async function setup(pack = base, firstRoamListen?: Promise<void>, speechMode = 'silent', decode?: (src: string) => Promise<void>) {
   const listeners = new Map<string, (event: { payload: unknown }) => void>();
   const emit = (event: string, payload: unknown) => listeners.get(`u2ac://${event}`)?.({ payload });
   const snapshot: UiSnapshot = {
@@ -44,7 +44,12 @@ async function setup(pack = base, firstRoamListen?: Promise<void>, speechMode = 
   const badge = element();
   const layers = [element(), element()];
   const nodes = new Map([['#rig', rig], ['#badge', badge]]);
-  vi.stubGlobal('Image', class { src = ''; async decode() {} });
+  const images: { src: string; decode: () => Promise<void> }[] = [];
+  vi.stubGlobal('Image', class {
+    src = '';
+    decode = vi.fn(async () => { await decode?.(this.src); });
+    constructor() { images.push(this); }
+  });
   type InputEvent = { target: unknown; isTrusted: boolean } & Partial<PointerEvent>;
   const domListeners = new Map<string, (event: InputEvent) => void>();
   vi.stubGlobal('document', {
@@ -88,7 +93,7 @@ async function setup(pack = base, firstRoamListen?: Promise<void>, speechMode = 
   await import('../src/overlay');
   hidePage = () => pageEvents.get('pagehide')?.({ persisted: false });
   if (!firstRoamListen) await vi.waitFor(() => expect(!rig.hidden || layers.some(layer => !layer.hidden)).toBe(true));
-  return { emit, roam, showBubble, root, rig, layers, badge, snapshot, prefs, director, domListeners, pageEvents, listenRoam, unlistenRoam };
+  return { emit, roam, showBubble, root, rig, layers, badge, snapshot, prefs, director, domListeners, pageEvents, listenRoam, unlistenRoam, images };
 }
 
 it('plays two fidget loops and interrupts on interaction and ineligibility', async () => {
@@ -103,7 +108,7 @@ it('plays two fidget loops and interrupts on interaction and ineligibility', asy
   const fidgetPack: PackView = { ...base, motion: { ...motion, fidget: 'fidget', clips: {
     fidget: { sheet: 'fidget.png', columns: 2, frames: 2, durations_ms: [100, 100], loop_mode: 'loop', anchor: [0, 0], locks: [] },
   } } };
-  const { root, domListeners, emit, snapshot } = await setup(fidgetPack);
+  const { root, domListeners, emit, snapshot, images } = await setup(fidgetPack);
   expect(trigger).toBeDefined();
   time.mockReturnValue(41000);
   trigger!();
@@ -114,6 +119,7 @@ it('plays two fidget loops and interrupts on interaction and ineligibility', asy
   time.mockReturnValue(81000);
   trigger!();
   await vi.waitFor(() => expect(root.dataset).toHaveProperty('fidget', 'clip'));
+  expect(images.filter(image => image.src === 'fidget.png')).toHaveLength(1);
   domListeners.get('pointerenter')!({ target: root, isTrusted: true });
   expect(root.dataset).not.toHaveProperty('fidget');
   domListeners.get('pointerleave')!({ target: root, isTrusted: true });
@@ -480,31 +486,81 @@ it('plays a menu clip once and interrupts it on click', async () => {
   const menuPack: PackView = { ...walkPack, interactions: { ...base.interactions,
     menu: [{ id: 'dance', label: 'Múa', poses: [], clip: 'walk' }] } };
   const time = vi.spyOn(performance, 'now').mockReturnValue(1000);
-  const { root, emit, domListeners } = await setup(menuPack);
+  const { root, emit, domListeners, images } = await setup(menuPack);
   emit('pose-menu', 'dance');
   await vi.waitFor(() => expect(root.dataset).toHaveProperty('menuClip', 'clip'));
+  const first = images.find(image => image.src === 'walk.png')!;
   const draw = vi.mocked(requestAnimationFrame).mock.calls.at(-1)![0];
   time.mockReturnValue(1200);
   draw(1200);
   expect(root.dataset).not.toHaveProperty('menuClip');
+  expect(first.src).toBe('');
   emit('pose-menu', 'dance');
   await vi.waitFor(() => expect(root.dataset).toHaveProperty('menuClip', 'clip'));
+  const second = images.find(image => image.src === 'walk.png')!;
+  expect(second).not.toBe(first);
   domListeners.get('pointerdown')!({ target: root, isTrusted: true, button: 0, isPrimary: true });
   expect(root.dataset).not.toHaveProperty('menuClip');
+  expect(second.src).toBe('');
 });
 
 it('allows busy menu clips, blocks proactive ticks, and cleans up on pagehide', async () => {
   const menuPack: PackView = { ...walkPack, interactions: { ...base.interactions,
     menu: [{ id: 'dance', label: 'Múa', poses: [], clip: 'walk' }] } };
-  const { root, emit, snapshot, director, pageEvents } = await setup(menuPack);
+  const { root, emit, snapshot, director, pageEvents, images } = await setup(menuPack);
   emit('snapshot', { ...snapshot, seq: 2, state: 'working' });
   emit('pose-menu', 'dance');
   await vi.waitFor(() => expect(root.dataset).toHaveProperty('menuClip', 'clip'));
   director.mockClear();
   tick();
   expect(director).not.toHaveBeenCalled();
+  const image = images.find(item => item.src === 'walk.png')!;
   pageEvents.get('pagehide')!({ persisted: false });
   expect(root.dataset).not.toHaveProperty('menuClip');
+  expect(image.src).toBe('');
+});
+
+it('releases a menu image stopped while decoding without disrupting replay', async () => {
+  const menuPack: PackView = { ...walkPack, interactions: { ...base.interactions,
+    menu: [{ id: 'dance', label: 'Múa', poses: [], clip: 'walk' }] } };
+  let finish!: () => void;
+  let pending = true;
+  const { root, emit, images, domListeners } = await setup(menuPack, undefined, 'silent', src => {
+    if (src === 'walk.png' && pending) { pending = false; return new Promise<void>(resolve => { finish = resolve; }); }
+    return Promise.resolve();
+  });
+  emit('pose-menu', 'dance');
+  const first = images.find(image => image.src === 'walk.png')!;
+  expect(root.dataset).not.toHaveProperty('menuClip');
+  domListeners.get('keydown')!({ target: root, isTrusted: true });
+  expect(first.src).toBe('');
+  emit('pose-menu', 'dance');
+  await vi.waitFor(() => expect(root.dataset).toHaveProperty('menuClip', 'clip'));
+  finish();
+  await Promise.resolve();
+  expect(root.dataset).toHaveProperty('menuClip', 'clip');
+});
+
+it('keeps the walk sheet cached across menu playback using the same sheet', async () => {
+  const menuPack: PackView = { ...walkPack, interactions: { ...base.interactions,
+    menu: [{ id: 'dance', label: 'Múa', poses: [], clip: 'walk' }] } };
+  const { root, emit, images, director, roam, domListeners } = await setup(menuPack);
+  director.mockReturnValueOnce({ kind: 'follow' });
+  roam.mockResolvedValueOnce(started(1));
+  tick();
+  await vi.waitFor(() => expect(root.dataset).toHaveProperty('walk', 'clip'));
+  const walkImage = images.find(image => image.src === 'walk.png')!;
+  emit('roam-ended', { generation: 1, reason: 'arrived' });
+  emit('pose-menu', 'dance');
+  await vi.waitFor(() => expect(root.dataset).toHaveProperty('menuClip', 'clip'));
+  domListeners.get('keydown')!({ target: root, isTrusted: true });
+  expect(walkImage.src).toBe('walk.png');
+  director.mockReturnValueOnce({ kind: 'follow' });
+  roam.mockResolvedValueOnce(started(2));
+  tick();
+  await vi.waitFor(() => expect(root.dataset).toHaveProperty('walk', 'clip'));
+  expect(walkImage.decode).toHaveBeenCalledTimes(1);
+  expect(images.filter(image => image.src === 'walk.png')).toEqual([walkImage]);
 });
 
 it('skips menu clips under reduced motion', async () => {

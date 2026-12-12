@@ -67,6 +67,7 @@ let fidgetLoading = false;
 let menuClipToken = 0;
 let menuClipActive = false;
 let menuClipFrame: number | undefined;
+let menuClipImage: HTMLImageElement | undefined;
 let pointerInside = false;
 const extendedCues = new ExtendedCues(id => director.hasKeywordPose(id));
 let appPrefs: Prefs | undefined;
@@ -236,6 +237,8 @@ function stopMenuClip(redraw = true) {
   rigRoot.style.removeProperty('background-image');
   rigRoot.style.removeProperty('background-size');
   rigRoot.style.removeProperty('background-position');
+  if (menuClipImage) menuClipImage.src = '';
+  menuClipImage = undefined;
   if (redraw) render();
 }
 
@@ -260,7 +263,10 @@ function playMenuClip(id: string) {
   if (!clip || reducedMotion || !visibleWindow()) { void cancelled.catch(() => {}); return; }
   menuClipActive = true;
   const token = ++menuClipToken;
-  void Promise.all([preload(clip.sheet), cancelled]).then(([, clipFacing]) => {
+  // Keep one-shot images separate from the shared walk and fidget cache.
+  const image = menuClipImage = new Image();
+  image.src = clip.sheet;
+  void Promise.all([image.decode(), cancelled]).then(([, clipFacing]) => {
     if (token !== menuClipToken) return;
     if (clipFacing) document.documentElement.style.setProperty('--menu-facing', clipFacing === 'left' ? '-1' : '1');
     stopRig();
