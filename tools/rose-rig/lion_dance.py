@@ -183,6 +183,33 @@ REVEAL = (
 )
 
 
+def reveal_grip(pose, shoulder, hand, angle):
+    # Bend the elbow below the lion so the sleeve, wrist and hand stay connected.
+    hx, hy = (round(v) for v in hand)
+    sx, sy = (round(v) for v in shoulder)
+    elbow = (round(.41 * sx + .59 * hx), max(sy + 27, hy + 24))
+    wrist = (hx + 8, hy + 13)
+    arm = Image.new("RGBA", SIZE)
+    d = ImageDraw.Draw(arm)
+    path = [(sx, sy + 4), elbow, wrist, (hx, hy + 3)]
+    d.line(path, fill=INK, width=22, joint="curve")
+    d.line(path, fill="#e7a68a", width=17, joint="curve")
+    d.line([(x - 2, y - 2) for x, y in path], fill="#fbd5be", width=11, joint="curve")
+    pose = over(pose, premultiplied(np.asarray(arm)))
+
+    # Draw a short handle in front of the cheek, then the closed fist above the wood.
+    detail = Image.new("RGBA", SIZE)
+    d = ImageDraw.Draw(detail)
+    d.rounded_rectangle((hx - 36, hy - 6, hx + 35, hy + 7), 6, fill="#6d3b2a", outline="#42251e", width=3)
+    d.line([(hx - 31, hy - 2), (hx + 30, hy - 2)], fill="#ba8050", width=2)
+    d.rounded_rectangle((hx - 13, hy - 11, hx + 13, hy + 13), 9, fill="#f1b99e", outline=INK, width=2)
+    d.rounded_rectangle((hx - 10, hy - 10, hx + 9, hy + 6), 6, fill="#fbd5be")
+    d.line([(hx - 6, hy - 8), (hx - 7, hy - 3)], fill="#9f5748", width=2)
+    d.line([(hx, hy - 9), (hx - 1, hy - 4)], fill="#9f5748", width=2)
+    d.rounded_rectangle((hx + 2, hy - 5, hx + 11, hy + 11), 4, fill="#ffd8be", outline=INK, width=2)
+    return over(pose, warp(premultiplied(np.asarray(detail)), local_pose(hx, hy, angle, origin=(hx, hy))))
+
+
 def transition(index, head, jaw, body, arms, skirt_legs, cape, rail, red, gold):
     rise, right, prop = REVEAL[index]
     # Lower the hips without moving the planted sandals. The head drops only slightly.
@@ -210,18 +237,17 @@ def transition(index, head, jaw, body, arms, skirt_legs, cape, rail, red, gold):
         layers.append(warp(lion_head(.65, red, gold), handle))
         # Shift the transition rail under the cheek; the fist crosses its end in front.
         handle[:, 2] += handle[:, :2] @ [0, 40]
-        # The unused end stays tucked under the head until the second hand lifts.
-        beam = rail.copy()
-        if index < 5:
-            beam[:, :298] = 0
-        layers.append(warp(beam, handle))
-        right = tuple(handle @ [378, 154, 1])
+        if index == 5:
+            layers.append(warp(rail, handle))
+        right = tuple(handle @ [372, 144, 1])
         if index == 5:
             left = tuple(handle @ [128, 175, 1])
     # The forearms pass behind the head; only the hands close over the rail.
     grips = []
     for side, (goal, source, shoulder) in enumerate(zip((left, right), ((192, 397), (319, 397)),
                                                         ((209, 315), (302, 315)), strict=True)):
+        if prop is not None and side == 1:
+            continue
         root = chest[:2] @ [*shoulder, 1]
         direction = np.asarray(goal) - root
         original = np.asarray(source) - shoulder
@@ -229,12 +255,17 @@ def transition(index, head, jaw, body, arms, skirt_legs, cape, rail, red, gold):
         arm_matrix = np.array([[a, -b, 0], [b, a, 0]])
         arm_matrix[:, 2] = root - arm_matrix[:, :2] @ shoulder
         pose = over(pose, warp(arms[side], arm_matrix))
-        if prop is not None and (side == 1 or index == 5):
+        if prop is not None and index == 5:
             grip = arms[side].copy()
             grip[:380] = 0
             grips.append(warp(grip, arm_matrix))
     for layer in (*layers, *grips):
         pose = over(pose, layer)
+    if prop is not None:
+        sleeve = arms[1].copy()
+        sleeve[333:] = 0
+        pose = reveal_grip(pose, chest[:2] @ [302, 315, 1], right, prop[3])
+        pose = over(pose, warp(sleeve, chest))
     return pose
 
 
@@ -315,6 +346,12 @@ def save(output):
         crop = frames[i].crop((32, 0, 224, 135)).resize((576, 405), Image.Resampling.NEAREST)
         zoom.alpha_composite(crop, (576 * j, 0))
     zoom.save(output / "task-15b-zoom-3x.png")
+
+    grips = Image.new("RGBA", (360 * 4, 270), "#f5e6dd")
+    for j, (index, top) in enumerate(zip(range(3, 7), (115, 105, 90, 70), strict=True)):
+        crop = frames[index].crop((105, top, 225, top + 90)).resize((360, 270), Image.Resampling.NEAREST)
+        grips.alpha_composite(crop, (360 * j, 0))
+    grips.save(output / "task-15c-grip-3x.png")
 
 
 if __name__ == "__main__":
