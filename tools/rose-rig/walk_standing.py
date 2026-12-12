@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Cut and redraw a standing walk from Rose's idle rig and stretch pose."""
+"""Build the standing walk from Rose's idle rig and standing state artwork."""
 import json
 import sys
 from pathlib import Path
@@ -11,6 +11,8 @@ from check import CAPTURES, local, premultiplied, warp
 from PIL import Image, ImageOps
 
 STRETCH = SOURCE.with_name("dsh-whale-state-daily-stretch.webp")
+MEETING = SOURCE.with_name("dsh-whale-state-work-meeting.webp")
+WIN = SOURCE.with_name("dsh-whale-state-game-win.webp")
 TORSO = [(136, 264), (358, 264), (358, 355), (337, 371), (327, 379),
          (320, 388), (309, 391), (299, 389), (286, 381), (275, 382),
          (262, 386), (248, 383), (233, 382), (224, 386), (212, 391),
@@ -26,14 +28,18 @@ SKIRT = [(218, 315), (311, 315), (310, 322), (315, 329), (322, 337),
          (152, 388), (146, 381), (148, 376), (166, 369), (160, 363),
          (162, 356), (179, 350), (184, 349), (180, 342), (182, 336),
          (193, 331), (211, 326)]
+# Include the dark outline below the cloth, not the pale ruffle above it.
 LEGS = (
-    [(195, 411), (246, 411), (243, 429), (239, 443), (238, 457), (242, 469),
-     (247, 478), (252, 492), (252, 504), (198, 504), (198, 475), (193, 471),
-     (193, 462), (196, 459), (192, 443), (193, 430)],
-    [(262, 409), (302, 409), (306, 423), (310, 440), (310, 457), (314, 462),
-     (315, 469), (313, 473), (313, 504), (256, 504), (256, 491), (260, 480),
-     (266, 465), (269, 456), (267, 433)],
+    [(195, 411), (236, 411), (237, 425), (216, 460), (217, 473), (224, 485),
+     (224, 504), (172, 504), (172, 480), (179, 470), (181, 456), (185, 429)],
+    [(258, 411), (298, 405), (298, 449), (298, 459), (306, 470), (313, 481),
+     (313, 504), (259, 504), (259, 478), (265, 465), (261, 445), (257, 428)],
 )
+BENT = [(236, 366), (248, 373), (256, 383), (259, 387), (252, 403), (241, 415),
+        (225, 421), (211, 421), (199, 415), (187, 408), (181, 401), (177, 412),
+        (169, 419), (157, 420), (148, 414), (145, 404), (146, 397), (150, 385),
+        (155, 379), (158, 374), (164, 369), (171, 367), (181, 366), (194, 371), (203, 377),
+        (213, 379), (220, 376), (228, 370)]
 Y, X = np.indices(SIZE, dtype=np.float32)
 
 
@@ -56,21 +62,40 @@ def load(path):
         return np.array(image.convert("RGBA"))
 
 
-def draw_leg(image, center, offset, width, step, lift, knee):
-    # Keep the thigh rooted under the skirt; bend the shin, then carry the sandal as one piece.
-    ankle = 465 - lift
-    y = np.where(ankle > Y, 412 + (Y - 412) * (53 / (ankle - 412)), Y + lift)
-    dx = np.interp(y, [412, 443, 465, 501], [0, knee, step, step + 7])
-    across = (X - center - offset - dx) / width
-    toe = np.clip((y - 465) / 24, 0, 1)
-    across /= 1 + np.where(across > 0, .16, -.15) * toe
-    leg = cv2.remap(image, (center + across).astype(np.float32), y, cv2.INTER_LINEAR)
-    alpha = leg[..., 3]
-    # Ink inside the silhouette to keep the sandal sole and planted baseline unchanged.
-    edge = np.clip(alpha - cv2.erode(alpha, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))), 0, 1)
-    ink = edge * np.clip((Y - 408) / 12, 0, 1) * np.clip((472 - Y) / 10, 0, 1)
-    leg[..., :3] = leg[..., :3] * (1 - ink[..., None]) + [0.37, 0.21, 0.18] * (ink * alpha)[..., None]
-    return leg
+def leg_rows(image):
+    opaque = image[..., 3] >= .5
+    rows = np.flatnonzero(opaque.any(axis=1))
+    left = opaque[rows].argmax(axis=1)
+    right = SIZE[0] - 1 - opaque[rows, ::-1].argmax(axis=1)
+    return np.vstack([np.interp(np.arange(SIZE[1]), rows, edge) for edge in (left, right)])
+
+
+def draw_leg(standing, passing, lift):
+    straight, straight_edges = standing
+    bent, bent_edges = passing
+    if not lift:
+        return straight
+
+    # Register hip, knee, ankle and sandal before blending; the two silhouettes do not ghost.
+    weight = lift / 18
+    rows = [403, 429 - lift * .35, 460 - lift, 481 - lift, 501 - lift]
+    stand_y = np.interp(Y[:, 0], rows, [403, 429, 460, 481, 501])
+    bent_y = np.interp(Y[:, 0], rows, [403, 424, 452, 474, 495])
+    # Extend past the first and last mesh rows without repeating the last sample.
+    for src_y in (stand_y, bent_y):
+        src_y += np.minimum(Y[:, 0] - rows[0], 0) + np.maximum(Y[:, 0] - rows[-1], 0)
+    stand_l, stand_r = [np.interp(stand_y, Y[:, 0], edge)[:, None] for edge in straight_edges]
+    bent_l, bent_r = [np.interp(bent_y, Y[:, 0], edge)[:, None] for edge in bent_edges]
+    left = stand_l * (1 - weight) + bent_l * weight
+    right = stand_r * (1 - weight) + bent_r * weight
+    across = (X - left) / np.maximum(right - left, 1)
+
+    def sample(image, y, lo, hi):
+        xx = (lo + across * np.maximum(hi - lo, 1)).astype(np.float32)
+        yy = np.broadcast_to(y.astype(np.float32)[:, None], SIZE).copy()
+        return cv2.remap(image, xx, yy, cv2.INTER_LINEAR)
+
+    return sample(straight, stand_y, stand_l, stand_r) * (1 - weight) + sample(bent, bent_y, bent_l, bent_r) * weight
 
 
 def draw_frames():
@@ -82,30 +107,41 @@ def draw_frames():
     skirt = cut(stretch, SKIRT)
     # Feather away traces of the donor's brown hair, keeping the warm lace ink.
     skirt *= np.clip((stretch[..., 0].astype(np.float32) - 113) / 50, 0, 1)[..., None]
-    near, far = [cut(stretch, outline) for outline in LEGS]
-    far[..., :3] *= [.92, .87, .85]
+    meeting, win = load(MEETING), load(WIN)
+    standing = []
+    for side, outline in enumerate(LEGS):
+        # Extend the skin and outline under our separate hem; discard the donor's lace.
+        foot = cut(meeting, outline)
+        foot[395:430] = foot[430]
+        foot[:395] = 0
+        align = np.array([[1, 0, (15, -7)[side]], [0, 1.1, (-52, -50)[side]], [0, 0, 1]])
+        foot = warp(foot, align)
+        standing.append((foot, leg_rows(foot)))
+    turn = cv2.getRotationMatrix2D((229, 385), 72, 1)
+    turn[:, 2] += [-3, 26]
+    near = warp(cut(win, BENT), turn)
+    near[385:413] = near[413]
+    near[:385] = 0
+    far = np.ascontiguousarray(near[:, ::-1])
+    passing = [(foot, leg_rows(foot)) for foot in (near, far)]
     upper = np.array([[.89, .024, 27], [0, .89, -4], [0, 0, 1]])
     frames = []
-    # Retouch five downsampled lace pixels where the pale hem meets dark shin ink.
-    hem_ink = {4: (123, 211, (219, 191, 185)), 5: (123, 211, (211, 184, 177)),
-               7: (151, 210, (225, 194, 189)), 13: (153, 210, (221, 189, 183)),
-               15: (157, 208, (218, 192, 188))}
-    # Shift onto a straight supporting leg while the other bends, advances, and lowers.
-    swing = [0, 4, 9, 13, 14, 11, 6, 2]
-    stride = [0, -1, -1, 2, 5, 7, 5, 2]
-    legs = ((near, 220, -1, .94), (far, 289, 0, .86))
+    # Paint the antialiased transition where pale donor lace meets darker leg ink.
+    hem_ink = {0: (152, 203), 1: (145, 204), 4: (155, 205), 7: (155, 203),
+               12: (124, 206), 15: (124, 204)}
+    # Contact, down, passing, up; leave the opposite sandal at the idle baseline.
+    swing = [0, 2, 7, 13, 18, 14, 8, 3]
     for i in range(16):
-        lift, step = swing[i % 8], stride[i % 8]
-        feet = [draw_leg(*leg, step, lift, step * .45 + lift * .45) if i // 8 == side
-                else draw_leg(*leg, 0, 0, 0) for side, leg in enumerate(legs)]
+        lift = swing[i % 8]
+        feet = [draw_leg(standing[side], passing[side], lift if i // 8 == side else 0) for side in range(2)]
         bob = lift * .22
         phase = i * np.pi / 8
         sway = float(np.sin(phase))
         swing_skirt = float(np.sin(phase - np.pi / 8))
         dress = local([.51, .65], 1.8 * swing_skirt)
         dress[0, 2] += 2.5
-        dress[1, 2] += bob + 4
-        dress = dress @ np.array([[.92, .045, 6], [0, .97, 9.5], [0, 0, 1]])
+        dress[1, 2] += bob + 2
+        dress = dress @ np.array([[.97, .035, -6], [0, .92, 20], [0, 0, 1]])
         chest = local([.5, .64], 1.6 * sway) @ upper
         chest[1, 2] += bob
         hair = chest @ local(layers["head"]["pivot"], -1.1 * swing_skirt)
@@ -116,10 +152,9 @@ def draw_frames():
         pose = over(pose, warp(body, chest))
         frame = rgba(pose).resize((256, 256), Image.Resampling.LANCZOS)
         if i in hem_ink:
-            x, y, ink = hem_ink[i]
-            pixel = frame.getpixel((x, y))
+            pixel = frame.getpixel(hem_ink[i])
             assert isinstance(pixel, tuple)
-            frame.putpixel((x, y), (*ink, pixel[3]))
+            frame.putpixel(hem_ink[i], (221, 190, 182, pixel[3]))
         frames.append(frame)
     return frames
 
@@ -129,26 +164,26 @@ def previews(sheet, frames, output):
     light, dark = "#f4e7e4", "#39323b"
     plate = Image.new("RGBA", sheet.size, light)
     plate.alpha_composite(sheet)
-    plate.save(output / "task-12b-frames.png")
-    for name, background in (("walk", light), ("walk-dark", dark)):
+    plate.save(output / "task-12d-frames.png")
+    for name, background in (("light", light), ("dark", dark)):
         pairs = []
         for frame in frames:
             pair = Image.new("RGBA", (512, 256), background)
             pair.alpha_composite(frame)
             pair.alpha_composite(ImageOps.mirror(frame), (256, 0))
             pairs.append(pair.convert("RGB"))
-        pairs[0].save(output / f"task-12b-{name}.gif", save_all=True, append_images=pairs[1:], duration=60, loop=0)
+        pairs[0].save(output / f"task-12d-walk-{name}.gif", save_all=True, append_images=pairs[1:], duration=60, loop=0)
     zoom = Image.new("RGBA", (330 * 4, 243), dark)
     for i, index in enumerate((0, 4, 8, 12)):
         crop = frames[index].crop((72, 173, 182, 254)).resize((330, 243), Image.Resampling.NEAREST)
         zoom.alpha_composite(crop, (i * 330, 0))
-    zoom.save(output / "task-12b-zoom-3x.png")
-    scale = Image.new("RGBA", (768, 256), light)
-    with Image.open(SOURCE) as idle:
-        scale.alpha_composite(idle.convert("RGBA").resize((256, 256), Image.Resampling.LANCZOS))
-    scale.alpha_composite(frames[0], (256, 0))
-    scale.alpha_composite(frames[4], (512, 0))
-    scale.save(output / "task-12b-vs-idle.png")
+    zoom.save(output / "task-12d-zoom-3x.png")
+    scale = Image.new("RGBA", (1024, 256), light)
+    for i, (reference, frame) in enumerate(((MEETING, frames[0]), (WIN, frames[4]))):
+        with Image.open(reference) as donor:
+            scale.alpha_composite(donor.convert("RGBA").resize((256, 256), Image.Resampling.LANCZOS), (512 * i, 0))
+        scale.alpha_composite(frame, (512 * i + 256, 0))
+    scale.save(output / "task-12d-vs-standing.png")
 
 
 def main(output):

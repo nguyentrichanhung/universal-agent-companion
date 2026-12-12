@@ -12,16 +12,17 @@ from PIL import Image
 class ClipDefectsTest(unittest.TestCase):
     def test_rejects_planted_defects(self):
         clips = json.loads((check.PACK / "manifest.json").read_text())["motion"]["clips"]
-        for name, sandal_x, rim_x in (("walk", 147, 144), ("fidget", 143, 139)):
+        for name, sandal_x in (("walk", 147), ("fidget", 143)):
             clip = clips[name]
             # Frame 8: the leg edge and hand/cheek seam have both pale and dark neighbours.
-            leg_x, leg_y = (123, 237) if name == "walk" else (100, 239)
+            rim = (145, 250) if name == "walk" else (139, 251)
+            leg = (101, 220) if name == "walk" else (100, 239)
             halo = (255, 255, 255, 190)
             defects = ((sandal_x, 247, "legs/sandals: transparent hole", (0, 0, 0, 0)),
                        (111, 221, "legs/sandals: transparent hole", (0, 0, 0, 0)),
                        (116, 140, "hands/cheeks: transparent hole", (0, 0, 0, 0)),
-                       (rim_x, 251, "legs/sandals: light halo", halo),
-                       (leg_x, leg_y, "legs/sandals: light halo", halo),
+                       (*rim, "legs/sandals: light halo", halo),
+                       (*leg, "legs/sandals: light halo", halo),
                        (116, 140, "hands/cheeks: light halo", halo))
             with Image.open(check.PACK / clip["sheet"]) as original:
                 for x, y, error, pixel in defects:
@@ -32,6 +33,21 @@ class ClipDefectsTest(unittest.TestCase):
                         expected = f"{name} frame 8 {error}"
                         with patch.object(check, "PACK", Path(tmp)), self.assertRaisesRegex(AssertionError, expected):
                             check.check_clip(name, {**clip, "sheet": "defect.webp"}, 253)
+
+    def test_standing_walk_alternates_passing_feet(self):
+        with Image.open(check.PACK / "assets/clips/walk.webp") as sheet:
+            for index in range(16):
+                x, y = index % 4 * 256, index // 4 * 256
+                alpha = sheet.crop((x, y, x + 256, y + 256)).getchannel("A")
+                for side in (0, 1):
+                    foot = alpha.crop((side * 128, 215, (side + 1) * 128, 256)).getbbox()
+                    assert foot is not None
+                    baseline = foot[3] + 214
+                    with self.subTest(frame=index, side=side):
+                        if side != index // 8 or index % 8 == 0:
+                            self.assertEqual(baseline, 253)
+                        elif index % 8 == 4:
+                            self.assertLessEqual(baseline, 246)
 
 
 if __name__ == "__main__":
