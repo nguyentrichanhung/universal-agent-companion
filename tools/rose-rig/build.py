@@ -46,6 +46,15 @@ LOCK = [
     (243, 364), (245, 354),
 ]
 
+# The wisps over the left ruffle carry a few isolated lace-coloured pixels.
+# Trace only the lower hair ribbon, leaving the connected lace below it intact.
+LEFT_SHOULDER_WISPS = [
+    [(178, 293), (183, 293), (188, 298), (193, 303), (199, 307),
+     (206, 311), (214, 314), (220, 318), (221, 323), (220, 324),
+     (214, 322), (207, 318), (199, 314), (191, 310), (185, 305), (181, 299)],
+    [(189, 293), (192, 292), (196, 295), (196, 298), (193, 298), (190, 296)],
+]
+
 # The underpainting ends in rounded locks, not along the dress's scalloped edge.
 LEFT_HEM = [(83, 361), (190, 366), (185, 443), (170, 442), (157, 436),
             (151, 436), (148, 433), (145, 431), (141, 432), (138, 436),
@@ -89,7 +98,7 @@ def source_regions(source):
     knuckles = near & (y < 289) & (x >= 201) & (x <= 242)
     lace_openings = mask([(188, 291), (195, 293), (217, 311), (221, 321),
                           (215, 324), (201, 315), (188, 304)]) & (source[..., 0] > 162)
-    body = (dress | rim | knuckles | lace_openings) & ~mask(LOCK) & (source[..., 3] > 0)
+    body = (dress | rim | knuckles | lace_openings) & ~mask(LOCK, *LEFT_SHOULDER_WISPS) & (source[..., 3] > 0)
     return body, (source[..., 3] > 0) & ~body
 
 
@@ -221,6 +230,15 @@ def build():
         head_art[edge, :3] = cv2.inpaint(colors, edge.astype(np.uint8), 3, cv2.INPAINT_TELEA)[edge]
         fade = np.clip((3.4 - outside[fringe]) / 2.4, 0, 1)[:, None]
         head_art[fringe, :3] = np.rint(head_art[fringe, :3] * (1 - fade) + colors[fringe] * fade).astype(np.uint8)
+
+    wisp = head & mask(*LEFT_SHOULDER_WISPS)
+    # Remove lace contamination using nearby strand colours, not lace donors.
+    light = source[..., 0] > 124
+    bright = wisp & light
+    core = head & ~light & (x >= 176) & (x < 222) & (y >= 290) & (y < 325)
+    near = np.asarray(distance_transform_edt(~core, return_distances=False, return_indices=True))
+    strand_color = cv2.GaussianBlur(source[tuple(near)][..., :3], (0, 0), 0.85)
+    head_art[bright, :3] = strand_color[bright]
 
     # Carry the warm hair ink around the exposed inner curl at the left hem.
     strands = Image.new("RGBA", (SIZE[0] * 4, SIZE[1] * 4))
