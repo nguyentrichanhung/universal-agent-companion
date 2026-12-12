@@ -50,6 +50,12 @@ def over(back, front):
     return front + back * (1 - front[..., 3:])
 
 
+def place_arm(pose, arm, core):
+    # Check the solid arm before compositing; an opaque background would hide bad alpha.
+    assert core.any() and np.all(arm[..., 3][core] >= .95), "walk: translucent arm interior"
+    return over(pose, arm)
+
+
 def cut(image, outline):
     return premultiplied(image) * mask(outline)[..., None]
 
@@ -101,6 +107,7 @@ def draw_frames():
     head = over(head, premultiplied(load(PACK / layers["eyes"]["variants"]["open"])))
     stretch = load(STRETCH)
     body, arms = upper_body(stretch)
+    arm_cores = [(arm[..., 3] >= .99).astype(np.float32) for arm in arms]
     skirt = cut(stretch, SKIRT)
     # Feather away traces of the donor's brown hair, keeping the warm lace ink.
     skirt *= np.clip((stretch[..., 0].astype(np.float32) - 113) / 50, 0, 1)[..., None]
@@ -145,17 +152,16 @@ def draw_frames():
         pose = warp(head, hair)
         pose = over(pose, feet[1])
         pose = over(pose, feet[0])
-        # Ease the skirt occlusion rather than popping an arm behind it at contact.
         back = int(sway < 0)
         front = 1 - back
-        back_arm = warp(arms[back], chest @ swing_arm(back, sway))
-        back_arm[..., :3] *= 1 - .10 * abs(sway)
-        ruffles = warp(skirt, dress)
-        swing_depth = sway**2
-        pose = over(pose, ruffles)
-        pose = over(pose, back_arm * (1 - ruffles[..., 3:] * swing_depth))
+        arm_matrices = [chest @ swing_arm(side, sway) for side in (0, 1)]
+        arm_layers = [warp(arms[side], matrix) for side, matrix in enumerate(arm_matrices)]
+        # Exclude the antialiased edge from the solid-interior check.
+        solid = [warp(arm_cores[side], matrix) >= .999 for side, matrix in enumerate(arm_matrices)]
+        pose = place_arm(pose, arm_layers[back], solid[back])
+        pose = over(pose, warp(skirt, dress))
         pose = over(pose, warp(body, chest))
-        pose = over(pose, warp(arms[front], chest @ swing_arm(front, sway)))
+        pose = place_arm(pose, arm_layers[front], solid[front])
         pose = over(pose, warp(jaw, hair))
         frame = rgba(pose).resize((256, 256), Image.Resampling.LANCZOS)
         if i in hem_ink:

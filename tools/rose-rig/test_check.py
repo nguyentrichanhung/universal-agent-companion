@@ -8,7 +8,7 @@ from unittest.mock import patch
 import check
 from PIL import Image
 from walk_arms import upper_body
-from walk_standing import STRETCH, load
+from walk_standing import STRETCH, load, place_arm
 
 
 class ClipDefectsTest(unittest.TestCase):
@@ -53,6 +53,18 @@ class ClipDefectsTest(unittest.TestCase):
             width = int(fist.sum(axis=1).max())
             self.assertGreaterEqual(width, 34)
             self.assertLessEqual(width, 40)
+
+    def test_place_arm_rejects_visible_translucent_skin(self):
+        _, (arm, _) = upper_body(load(STRETCH))
+        core = arm[..., 3] >= .99
+        faded = arm.copy()
+        faded[core] *= .94
+        # An opaque backdrop would hide the bad alpha in the flattened sprite.
+        backdrop = arm.copy()
+        backdrop[..., 3] = 1
+        place_arm(backdrop, arm, core)
+        with self.assertRaisesRegex(AssertionError, "translucent arm"):
+            place_arm(backdrop, faded, core)
 
     def test_standing_walk_alternates_passing_feet(self):
         with Image.open(check.PACK / "assets/clips/walk.webp") as sheet:
