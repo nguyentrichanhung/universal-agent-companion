@@ -155,8 +155,8 @@ function startRig(rigLayers: RigLayerView[]) {
       const wait = Math.max(0, Math.ceil(delay - (performance.now() - frameStart)));
       rigTimer = setTimeout(() => {
         rigTimer = undefined;
-        // A planned blink-only wait can be long; still cap unexpected stalls.
-        draw(Math.max(250, Math.ceil(delay)));
+        // Cap only the delay beyond the scheduled wait, not the wait itself.
+        draw(delay + 250);
       }, wait);
     }
   };
@@ -432,7 +432,8 @@ async function init() {
 
 // The existing visible pose tick also advances speech and polls for user presence.
 let ticker: ReturnType<typeof setInterval> | undefined;
-function visibleWindow() { return avatarVisible && !document.hidden; }
+let pageSuspended = false;
+function visibleWindow() { return avatarVisible && !document.hidden && !pageSuspended; }
 function syncVisibility() {
   const visible = visibleWindow();
   document.documentElement.classList.toggle('hidden-window', !visible);
@@ -451,7 +452,17 @@ function syncVisibility() {
 }
 
 document.addEventListener('visibilitychange', syncVisibility);
-globalThis.addEventListener?.('pagehide', () => speech.stopVoice());
+globalThis.addEventListener?.('pagehide', () => {
+  pageSuspended = true;
+  syncVisibility();
+  speech.stopVoice();
+});
+globalThis.addEventListener?.('pageshow', (event) => {
+  if (!event.persisted) return;
+  rigClock.reset();
+  pageSuspended = false;
+  syncVisibility();
+});
 document.documentElement.classList.toggle('hidden-window', !visibleWindow());
 systemMotion?.addEventListener('change', updateMotion);
 // WebKitGTK keeps stale pixels in transparent areas (docs/upstream/webkitgtk-transparent-ghost.md);

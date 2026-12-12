@@ -47,8 +47,10 @@ it('reuses layer nodes and makes no DOM writes for unchanged poses', () => {
   expect(root.ownerDocument.createElement).toHaveBeenCalledExactlyOnceWith('img');
   expect(root.append).toHaveBeenCalledExactlyOnceWith(image);
   expect(write).not.toHaveBeenCalled();
-  rig.show([{ ...layer, matrix: [1, 0, 0, 1.001, 0.1, -0.2] }]);
+  rig.show([{ ...layer, matrix: [1, 0, 0, 1.0015, 0.1, -0.2] }]);
   expect(write).not.toHaveBeenCalled();
+  rig.show([{ ...layer, matrix: [1, 0, 0, 1.003, 0.1, -0.2] }]);
+  expect(write).toHaveBeenCalledWith(style, 'transform', 'matrix(1, 0, 0, 1.003, 25.6, -51.2)', expect.anything());
   rig.show([{ ...layer, matrix: [1, 0, 0, 1, 0.2, -0.2] }]);
   expect(write).toHaveBeenCalledWith(style, 'transform', 'matrix(1, 0, 0, 1, 51.2, -51.2)', expect.anything());
   write.mockClear();

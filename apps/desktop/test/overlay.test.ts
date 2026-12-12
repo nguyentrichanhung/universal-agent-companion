@@ -608,6 +608,8 @@ async function setupSpeech(options: {
   const handlers: Record<string, (event: Record<string, unknown>) => void> = {};
   const events: Record<string, (event: { payload: unknown }) => void> = {};
   const media = { matches: true, addEventListener: vi.fn() };
+  const page = new EventTarget();
+  vi.stubGlobal('addEventListener', page.addEventListener.bind(page));
   vi.stubGlobal('matchMedia', () => media);
   vi.stubGlobal('Image', ImageStub);
   vi.stubGlobal('innerWidth', 320);
@@ -655,7 +657,7 @@ async function setupSpeech(options: {
   await vi.advanceTimersByTimeAsync(0);
   const emit = (name: string, payload?: unknown) => events[name]?.({ payload });
   return {
-    emit, handlers, pick, react, decodes, rig, layers, visibility, rigTransformsAtStaticHide,
+    emit, handlers, pick, react, decodes, rig, layers, visibility, rigTransformsAtStaticHide, page,
     setSystemMotion(matches: boolean) {
       media.matches = matches;
       for (const [, handler] of media.addEventListener.mock.calls) handler({ matches });
@@ -720,31 +722,63 @@ it('keeps static art until the actual rig image decodes and keeps the frozen rig
   expect(visibility).not.toContain(false);
 });
 
-it('repaints only at blink edges under reduced motion and cancels the pending edge when hidden', async () => {
+async function setupBlinkRig() {
   const overlay = await setupSpeech({ mode: 'silent' });
-  const random = vi.spyOn(Math, 'random').mockReturnValue(0.5);
-  try {
-    const eye = {
-      ...motionPack.motion.rig.layers[0], id: 'eyes', role: 'eyes', asset: 'open.webp',
-      variants: { open: 'open.webp', closed: 'closed.webp' },
-    };
-    overlay.emit('u2ac://pack', { ...motionPack, motion: { ...motionPack.motion, rig: { layers: [eye, ...motionPack.motion.rig.layers] } } });
-    await advance();
-    const image = overlay.rig.children.find(layer => layer.src === 'open.webp')!;
-    expect(image.src).toBe('open.webp');
-    await advance(4499);
-    expect(image.src).toBe('open.webp');
-    await advance(1);
-    expect(image.src).toBe('closed.webp');
-    await advance(119);
-    expect(image.src).toBe('closed.webp');
-    await advance(1);
-    expect(image.src).toBe('open.webp');
-    Object.defineProperty(document, 'hidden', { value: true });
-    overlay.handlers.visibilitychange({});
-    await advance(4500);
-    expect(image.src).toBe('open.webp');
-  } finally { random.mockRestore(); }
+  vi.spyOn(Math, 'random').mockReturnValue(0.5);
+  const eye = {
+    ...motionPack.motion.rig.layers[0], id: 'eyes', role: 'eyes', asset: 'open.webp',
+    variants: { open: 'open.webp', closed: 'closed.webp' },
+  };
+  overlay.emit('u2ac://pack', { ...motionPack, motion: { ...motionPack.motion, rig: { layers: [eye, ...motionPack.motion.rig.layers] } } });
+  await advance();
+  expect(overlay.rig.children[0]?.src).toBe('open.webp');
+  return { ...overlay, eye: overlay.rig.children[0] };
+}
+
+it('repaints only at blink edges under reduced motion and clears the pending timer when hidden', async () => {
+  const overlay = await setupBlinkRig();
+  const paint = vi.spyOn(overlay.rig, 'clientWidth', 'get');
+  await advance(4499);
+  expect(paint).not.toHaveBeenCalled();
+  expect(overlay.eye.src).toBe('open.webp');
+  await advance(1);
+  expect(overlay.eye.src).toBe('closed.webp');
+  await advance(119);
+  expect(overlay.eye.src).toBe('closed.webp');
+  await advance(1);
+  expect(overlay.eye.src).toBe('open.webp');
+  expect(vi.getTimerCount()).toBe(2); // Pose ticker and next blink edge.
+  overlay.hideDocument(true);
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it('keeps eyes open when the blink callback runs after both edges', async () => {
+  const { eye } = await setupBlinkRig();
+  const now = performance.now.bind(performance);
+  // The timer is due at 4500 ms, but the monotonic clock reads 4650 ms when it runs.
+  vi.spyOn(performance, 'now').mockImplementation(() => now() + 150);
+  await advance(4500);
+  expect(eye.src).toBe('open.webp');
+});
+
+it('clears the rig timer and pose ticker on pagehide and resumes on persisted pageshow', async () => {
+  const overlay = await setupBlinkRig();
+  expect(document.hidden).toBe(false);
+  expect(vi.getTimerCount()).toBe(2);
+  overlay.page.dispatchEvent(new Event('pagehide'));
+  expect(vi.getTimerCount()).toBe(0);
+  overlay.hideDocument(false);
+  expect(vi.getTimerCount()).toBe(0);
+  await advance(4500);
+  expect(overlay.eye.src).toBe('open.webp');
+  overlay.page.dispatchEvent(new Event('pageshow'));
+  expect(vi.getTimerCount()).toBe(0);
+  overlay.page.dispatchEvent(Object.assign(new Event('pageshow'), { persisted: true }));
+  expect(vi.getTimerCount()).toBe(2);
+  await advance(4499);
+  expect(overlay.eye.src).toBe('open.webp');
+  await advance(1);
+  expect(overlay.eye.src).toBe('closed.webp');
 });
 
 it('keeps static art if the actual rig image fails to decode', async () => {
