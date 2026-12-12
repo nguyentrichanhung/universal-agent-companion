@@ -9,11 +9,11 @@ pub struct PendingTab(Mutex<Option<String>>);
 
 impl PendingTab {
     fn prepare_open(&self, existing: bool, tab: Option<&str>) {
-        *self.0.lock().unwrap() = if existing {
-            tab.map(str::to_owned)
-        } else {
-            None
-        };
+        match (existing, tab) {
+            (true, Some(tab)) => *self.0.lock().unwrap() = Some(tab.to_owned()),
+            (false, None) => self.clear(),
+            _ => {}
+        }
     }
 
     pub fn clear(&self) {
@@ -76,12 +76,19 @@ mod tests {
     }
 
     #[test]
-    fn ordinary_menu_open_supersedes_unread_games_request() {
-        for existing in [false, true] {
-            let pending = PendingTab::default();
-            pending.prepare_open(true, Some("games"));
-            pending.prepare_open(existing, None);
-            assert_eq!(pending.take(), None);
-        }
+    fn fresh_menu_open_clears_unread_games_request() {
+        let pending = PendingTab::default();
+        pending.prepare_open(true, Some("games"));
+        pending.prepare_open(false, None);
+        assert_eq!(pending.take(), None);
+    }
+
+    #[test]
+    fn focusing_existing_notebook_keeps_games_request_until_webview_reads_it() {
+        let pending = PendingTab::default();
+        pending.prepare_open(true, Some("games"));
+        pending.prepare_open(true, None);
+        assert_eq!(pending.take().as_deref(), Some("games"));
+        assert_eq!(pending.take(), None);
     }
 }
