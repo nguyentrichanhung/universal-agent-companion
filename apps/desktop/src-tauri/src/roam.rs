@@ -1,0 +1,386 @@
+use crate::{
+    body::{resized_position, DockSide, Rect},
+    prefs::ProactiveLevel,
+};
+use serde::{Deserialize, Serialize};
+use std::sync::atomic::{AtomicU32, Ordering};
+
+pub const WALK_SPEED: f64 = 90.0;
+pub const WALK_FRAME_MS: u64 = 33;
+pub const FOLLOW_STOP: i32 = 120;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RoamKind {
+    Wander,
+    Follow,
+    Approach,
+    Home,
+}
+
+pub fn roam_target(
+    level: ProactiveLevel,
+    kind: RoamKind,
+    win: Rect,
+    work: Rect,
+    home: (i32, i32),
+    cursor: Option<(i32, i32)>,
+    roll: f64,
+) -> Option<(i32, i32)> {
+    use ProactiveLevel::{Light, Medium, Off, Strong};
+    use RoamKind::{Approach, Follow, Home, Wander};
+
+    if level == Off || win.w > work.w || win.h > work.h {
+        return None;
+    }
+
+    let place = |x: f64, y: f64, side| {
+        let target = Rect {
+            x: x.round() as i32,
+            y: y.round() as i32,
+            ..win
+        };
+        resized_position(target, win.w, win.h, work, side)
+    };
+    let half_w = f64::from(win.w) / 2.0;
+    let half_h = f64::from(win.h) / 2.0;
+    let cursor_target = || cursor.map(|(x, y)| (f64::from(x) - half_w, f64::from(y) - half_h));
+    let roll = roll.clamp(0.0, 1.0);
+    let span_x = f64::from(work.w - win.w);
+    let span_y = f64::from(work.h - win.h);
+    let (left, top) = (f64::from(work.x), f64::from(work.y));
+
+    Some(match (level, kind) {
+        (_, Home) => place(f64::from(home.0), f64::from(home.1), None),
+        (Light, Wander | Approach) => {
+            let (hx, hy) = place(f64::from(home.0), f64::from(home.1), None);
+            let band = f64::from(work.w / 6);
+            let min_x = (f64::from(hx) - band).max(left);
+            let max_x = (f64::from(hx) + band).min(left + span_x);
+            let x = if kind == Wander {
+                min_x + (max_x - min_x) * roll
+            } else {
+                cursor_target()?.0.clamp(min_x, max_x)
+            };
+            place(x, f64::from(hy), None)
+        }
+        (Medium, Wander) => {
+            let edge_roll = roll * 3.0;
+            if edge_roll < 1.0 {
+                place(left + span_x * edge_roll, top, Some(DockSide::Bottom))
+            } else if edge_roll < 2.0 {
+                place(left, top + span_y * (edge_roll - 1.0), Some(DockSide::Left))
+            } else {
+                place(
+                    left,
+                    top + span_y * (edge_roll - 2.0),
+                    Some(DockSide::Right),
+                )
+            }
+        }
+        (Medium, Approach) => {
+            let (x, y) = cursor_target()?;
+            [DockSide::Bottom, DockSide::Left, DockSide::Right]
+                .map(|side| place(x, y, Some(side)))
+                .into_iter()
+                .min_by(|&(ax, ay), &(bx, by)| {
+                    (f64::from(ax) - x)
+                        .hypot(f64::from(ay) - y)
+                        .total_cmp(&(f64::from(bx) - x).hypot(f64::from(by) - y))
+                })?
+        }
+        (Strong, Wander) => {
+            // Split the roll's fractional bits so the two axes do not trace a diagonal.
+            const AXIS_STEPS: u64 = 1 << 26;
+            let sample =
+                ((roll * (AXIS_STEPS * AXIS_STEPS) as f64) as u64).min(AXIS_STEPS * AXIS_STEPS - 1);
+            let x_roll = (sample / AXIS_STEPS) as f64 / (AXIS_STEPS - 1) as f64;
+            let y_roll = (sample % AXIS_STEPS) as f64 / (AXIS_STEPS - 1) as f64;
+            place(left + span_x * x_roll, top + span_y * y_roll, None)
+        }
+        (Strong, Approach) => {
+            let (x, y) = cursor_target()?;
+            place(x, y, None)
+        }
+        (Medium | Strong, Follow) => {
+            let (x, y) = cursor_target()?;
+            let (dx, dy) = (f64::from(win.x) - x, f64::from(win.y) - y);
+            let distance = dx.hypot(dy);
+            let stop = f64::from(FOLLOW_STOP);
+            if distance <= stop {
+                return None;
+            }
+            place(x + dx * (stop / distance), y + dy * (stop / distance), None)
+        }
+        (Light, Follow) | (Off, _) => return None,
+    })
+}
+
+pub fn walk_path(
+    start: (i32, i32),
+    end: (i32, i32),
+    speed_px_s: f64,
+    frame_ms: u64,
+) -> Vec<(i32, i32)> {
+    if start == end || !speed_px_s.is_finite() || speed_px_s <= 0.0 || frame_ms == 0 {
+        return Vec::new();
+    }
+    let (x, y) = (f64::from(start.0), f64::from(start.1));
+    let (dx, dy) = (f64::from(end.0) - x, f64::from(end.1) - y);
+    let frames = (dx.hypot(dy) / speed_px_s * 1000.0 / frame_ms as f64).ceil();
+    if frames >= usize::MAX as f64 {
+        return Vec::new();
+    }
+    let frames = (frames as usize).max(1);
+    (1..=frames)
+        .map(|frame| {
+            let t = frame as f64 / frames as f64;
+            ((x + dx * t).round() as i32, (y + dy * t).round() as i32)
+        })
+        .collect()
+}
+
+#[derive(Default)]
+pub struct RoamGen(AtomicU32);
+
+impl RoamGen {
+    pub fn start(&self) -> u32 {
+        self.0.fetch_add(1, Ordering::Relaxed).wrapping_add(1)
+    }
+
+    pub fn cancel(&self) {
+        self.start();
+    }
+
+    pub fn is_current(&self, g: u32) -> bool {
+        self.0.load(Ordering::Relaxed) == g
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{body::Rect, prefs::ProactiveLevel::*};
+
+    const WORK: Rect = Rect {
+        x: 0,
+        y: 0,
+        w: 1920,
+        h: 1040,
+    };
+    const HOME: (i32, i32) = (800, 784);
+    const WIN: Rect = Rect {
+        x: HOME.0,
+        y: HOME.1,
+        w: 256,
+        h: 256,
+    };
+    const KINDS: [RoamKind; 4] = [
+        RoamKind::Wander,
+        RoamKind::Follow,
+        RoamKind::Approach,
+        RoamKind::Home,
+    ];
+
+    fn rolls() -> impl Iterator<Item = f64> {
+        (0..100).map(|i| f64::from(i) / 99.0)
+    }
+
+    fn assert_inside(work: Rect, (x, y): (i32, i32)) {
+        assert!(work.contains(Rect { x, y, ..WIN }));
+    }
+
+    #[test]
+    fn off_never_moves() {
+        for kind in KINDS {
+            assert_eq!(
+                roam_target(Off, kind, WIN, WORK, HOME, Some((100, 100)), 0.5),
+                None
+            );
+        }
+    }
+
+    #[test]
+    fn light_wander_stays_in_band() {
+        for roll in rolls() {
+            let (x, y) = roam_target(Light, RoamKind::Wander, WIN, WORK, HOME, None, roll).unwrap();
+            assert_eq!(y, HOME.1);
+            assert!((x - HOME.0).abs() <= 320);
+            assert_inside(WORK, (x, y));
+        }
+    }
+
+    #[test]
+    fn light_approach_stays_in_band() {
+        assert_eq!(
+            roam_target(
+                Light,
+                RoamKind::Approach,
+                WIN,
+                WORK,
+                HOME,
+                Some((100, 100)),
+                0.5
+            ),
+            Some((480, 784))
+        );
+    }
+
+    #[test]
+    fn medium_wander_on_edges() {
+        for roll in rolls() {
+            let (x, y) =
+                roam_target(Medium, RoamKind::Wander, WIN, WORK, HOME, None, roll).unwrap();
+            assert!(x == 0 || x == 1664 || y == 784);
+            assert_inside(WORK, (x, y));
+        }
+    }
+
+    #[test]
+    fn strong_wander_anywhere_inside() {
+        let mut reaches_interior = false;
+        for roll in rolls() {
+            let (x, y) =
+                roam_target(Strong, RoamKind::Wander, WIN, WORK, HOME, None, roll).unwrap();
+            reaches_interior |= x > 0 && x < 1664 && y > 0 && y < 784;
+            assert_inside(WORK, (x, y));
+        }
+        assert!(reaches_interior);
+    }
+
+    #[test]
+    fn approach_uses_nearest_allowed_position() {
+        let cursor = Some((1600, 600));
+        assert_eq!(
+            roam_target(Medium, RoamKind::Approach, WIN, WORK, HOME, cursor, 0.5),
+            Some((1664, 472))
+        );
+        assert_eq!(
+            roam_target(Strong, RoamKind::Approach, WIN, WORK, HOME, cursor, 0.5),
+            Some((1472, 472))
+        );
+    }
+
+    #[test]
+    fn follow_stops_short() {
+        let cursor = (1325, 448);
+        for level in [Medium, Strong] {
+            let (x, y) =
+                roam_target(level, RoamKind::Follow, WIN, WORK, HOME, Some(cursor), 0.5).unwrap();
+            let distance = f64::from(x + 128 - cursor.0).hypot(f64::from(y + 128 - cursor.1));
+            assert!((distance - f64::from(FOLLOW_STOP)).abs() <= 1.0);
+            assert_eq!(
+                roam_target(
+                    level,
+                    RoamKind::Follow,
+                    WIN,
+                    WORK,
+                    HOME,
+                    Some((900, 900)),
+                    0.5
+                ),
+                None
+            );
+        }
+        assert_eq!(
+            roam_target(Light, RoamKind::Follow, WIN, WORK, HOME, Some(cursor), 0.5),
+            None
+        );
+    }
+
+    #[test]
+    fn cursor_kinds_require_cursor() {
+        for kind in [RoamKind::Follow, RoamKind::Approach] {
+            assert_eq!(roam_target(Strong, kind, WIN, WORK, HOME, None, 0.5), None);
+        }
+    }
+
+    #[test]
+    fn negative_monitor() {
+        let work = Rect {
+            x: -1920,
+            y: -200,
+            w: 1920,
+            h: 1080,
+        };
+        let win = Rect {
+            x: -1120,
+            y: 624,
+            ..WIN
+        };
+        for level in [Light, Medium, Strong] {
+            for kind in KINDS {
+                if let Some(target) = roam_target(
+                    level,
+                    kind,
+                    win,
+                    work,
+                    (win.x, win.y),
+                    Some((-1600, 100)),
+                    0.45,
+                ) {
+                    assert_inside(work, target);
+                } else {
+                    assert_eq!((level, kind), (Light, RoamKind::Follow));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn home_clamps_to_work_area() {
+        assert_eq!(
+            roam_target(Medium, RoamKind::Home, WIN, WORK, (-1, 1000), None, 0.5),
+            Some((0, 784))
+        );
+    }
+
+    #[test]
+    fn window_larger_than_work() {
+        let win = Rect {
+            w: WORK.w + 1,
+            ..WIN
+        };
+        for kind in KINDS {
+            assert_eq!(
+                roam_target(Strong, kind, win, WORK, HOME, Some((100, 100)), 0.5),
+                None
+            );
+        }
+    }
+
+    #[test]
+    fn walk_path_has_even_steps_and_includes_end() {
+        let path = walk_path((0, 0), (90, 0), WALK_SPEED, WALK_FRAME_MS);
+        assert!((31..=32).contains(&path.len()));
+        assert_eq!(path.last(), Some(&(90, 0)));
+        let mut last = 0;
+        for (x, y) in path {
+            assert!((2..=3).contains(&(x - last)));
+            assert_eq!(y, 0);
+            last = x;
+        }
+        assert!(walk_path(HOME, HOME, WALK_SPEED, WALK_FRAME_MS).is_empty());
+    }
+
+    #[test]
+    fn walk_path_rejects_invalid_timing() {
+        for speed in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            assert!(walk_path((0, 0), (90, 0), speed, WALK_FRAME_MS).is_empty());
+        }
+        assert!(walk_path((0, 0), (90, 0), WALK_SPEED, 0).is_empty());
+    }
+
+    #[test]
+    fn roam_gen_invalidates_previous_walks() {
+        let gen = RoamGen::default();
+        let first = gen.start();
+        assert!(gen.is_current(first));
+        gen.cancel();
+        assert!(!gen.is_current(first));
+        let second = gen.start();
+        let third = gen.start();
+        assert!(!gen.is_current(second));
+        assert!(gen.is_current(third));
+    }
+}

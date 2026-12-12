@@ -5,6 +5,7 @@ pub mod ingress;
 pub mod notice;
 pub mod packs;
 pub mod prefs;
+pub mod roam;
 pub mod runtime;
 
 #[cfg(test)]
