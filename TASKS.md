@@ -34,6 +34,15 @@
 | Chủ đề hệ điều hành | A3 | G4 | Giao diện theo sáng/tối; Linux theo `org.freedesktop.appearance` → `color-scheme` của XDG desktop portal. Dark style Ubuntu 22.04 và tối GNOME/Adwaita đổi cài đặt này; chọn theme GTK tối thủ công mà không đổi `color-scheme` hoặc desktop không có cài đặt portal này không được theo. | `done` | Test chủ đề; chuyển chủ đề trên máy thật chưa kiểm. Xem docs/validation/ROSE_THEME_INERTIA.md |
 | Quán tính khi thả | A1 | G4 | Thả nhanh thì trượt trong vùng làm việc; giảm chuyển động không trượt. | `done` | Test tính quán tính; thao tác và CPU trên máy thật chưa kiểm. Xem docs/validation/ROSE_THEME_INERTIA.md |
 
+## Rose sống động và chủ động
+
+| Việc | Trạng thái | Bằng chứng và giới hạn |
+|---|---|---|
+| Hình lớp, chuyển động nghỉ và đi dạo chủ động | Đã thực hiện; chưa nghiệm thu toàn bộ | Có các mức chủ động, đi dạo bằng nhún và đến gần; kiểm máy thật còn thiếu. Hình lớp chờ chủ dự án duyệt. [Kết quả kiểm](docs/validation/ROSE_LIVING_MOTION.md). |
+| Chuỗi đi bộ | Chưa có | Chờ tạo và chủ dự án duyệt trên máy thật; hiện dùng tư thế có sẵn và nhún. |
+| Chuỗi gõ phím | Chưa có | Chỉ thực hiện sau khi chuỗi đi bộ đạt cổng chất lượng. |
+| Hiệu năng khi nghỉ | Đã đo, chấp nhận ngoại lệ CPU | PSS quan sát tăng trong mức cho phép nhưng chưa xác nhận đạt ngân sách; CPU tăng lên khoảng 11–12% một nhân trên Linux X11, chủ dự án đã chấp nhận. [Đo hiệu năng](docs/validation/PERFORMANCE.md). |
+
 ## Sổ rủi ro
 
 | Rủi ro | Bằng chứng/trạng thái hiện tại | Xử lý đề xuất | Chủ nhiệm |
