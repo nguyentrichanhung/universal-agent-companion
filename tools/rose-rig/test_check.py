@@ -20,10 +20,18 @@ class ClipDefectsTest(unittest.TestCase):
             halo = (255, 255, 255, 190)
             defects = ((sandal_x, 247, "legs/sandals: transparent hole", (0, 0, 0, 0)),
                        (111, 221, "legs/sandals: transparent hole", (0, 0, 0, 0)),
-                       (116, 140, "hands/cheeks: transparent hole", (0, 0, 0, 0)),
                        (*rim, "legs/sandals: light halo", halo),
-                       (*leg, "legs/sandals: light halo", halo),
-                       (116, 140, "hands/cheeks: light halo", halo))
+                       (*leg, "legs/sandals: light halo", halo))
+            if name == "walk":
+                defects += ((118, 129, "cheeks/jaw: transparent hole", (0, 0, 0, 0)),
+                            (116, 129, "cheeks/jaw: light halo", halo),
+                            (110, 145, "left shoulder/arm: transparent hole", (0, 0, 0, 0)),
+                            (104, 143, "left shoulder/arm: light halo", halo),
+                            (156, 157, "right shoulder/arm: transparent hole", (0, 0, 0, 0)),
+                            (162, 155, "right shoulder/arm: light halo", halo))
+            else:
+                defects += ((116, 140, "hands/cheeks: transparent hole", (0, 0, 0, 0)),
+                            (116, 140, "hands/cheeks: light halo", halo))
             with Image.open(check.PACK / clip["sheet"]) as original:
                 for x, y, error, pixel in defects:
                     with self.subTest(clip=name, x=x, y=y), tempfile.TemporaryDirectory() as tmp:

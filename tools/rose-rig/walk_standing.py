@@ -9,14 +9,11 @@ import numpy as np
 from build import PACK, SIZE, SOURCE, mask  # pyright: ignore[reportAttributeAccessIssue]
 from check import CAPTURES, local, premultiplied, warp
 from PIL import Image, ImageOps
+from walk_arms import clean_cheeks, swing_arm, upper_body
 
 STRETCH = SOURCE.with_name("dsh-whale-state-daily-stretch.webp")
 MEETING = SOURCE.with_name("dsh-whale-state-work-meeting.webp")
 WIN = SOURCE.with_name("dsh-whale-state-game-win.webp")
-TORSO = [(136, 264), (358, 264), (358, 355), (337, 371), (327, 379),
-         (320, 388), (309, 391), (299, 389), (286, 381), (275, 382),
-         (262, 386), (248, 383), (233, 382), (224, 386), (212, 391),
-         (201, 391), (190, 385), (178, 371), (157, 366), (136, 353)]
 SKIRT = [(218, 315), (311, 315), (310, 322), (315, 329), (322, 337),
          (334, 342), (339, 348), (335, 355), (344, 363), (351, 369),
          (350, 376), (361, 383), (365, 390), (358, 397), (355, 399),
@@ -100,10 +97,10 @@ def draw_leg(standing, passing, lift):
 
 def draw_frames():
     layers = {layer["id"]: layer for layer in json.loads((PACK / "manifest.json").read_text())["motion"]["rig"]["layers"]}
-    head = over(premultiplied(load(PACK / layers["head"]["asset"])),
-                premultiplied(load(PACK / layers["eyes"]["variants"]["open"])))
-    body = cut(load(PACK / layers["body"]["asset"]), TORSO)
+    head, jaw = clean_cheeks(load(PACK / layers["head"]["asset"]))
+    head = over(head, premultiplied(load(PACK / layers["eyes"]["variants"]["open"])))
     stretch = load(STRETCH)
+    body, arms = upper_body(stretch)
     skirt = cut(stretch, SKIRT)
     # Feather away traces of the donor's brown hair, keeping the warm lace ink.
     skirt *= np.clip((stretch[..., 0].astype(np.float32) - 113) / 50, 0, 1)[..., None]
@@ -150,6 +147,10 @@ def draw_frames():
         pose = over(pose, feet[0])
         pose = over(pose, warp(skirt, dress))
         pose = over(pose, warp(body, chest))
+        # The mirrored arms tip together on screen: one comes inward as the other swings out.
+        pose = over(pose, warp(arms[1], chest @ swing_arm(1, sway)))
+        pose = over(pose, warp(arms[0], chest @ swing_arm(0, sway)))
+        pose = over(pose, warp(jaw, hair))
         frame = rgba(pose).resize((256, 256), Image.Resampling.LANCZOS)
         if i in hem_ink:
             pixel = frame.getpixel(hem_ink[i])
@@ -164,7 +165,7 @@ def previews(sheet, frames, output):
     light, dark = "#f4e7e4", "#39323b"
     plate = Image.new("RGBA", sheet.size, light)
     plate.alpha_composite(sheet)
-    plate.save(output / "task-12d-frames.png")
+    plate.save(output / "task-12e-frames.png")
     for name, background in (("light", light), ("dark", dark)):
         pairs = []
         for frame in frames:
@@ -172,18 +173,18 @@ def previews(sheet, frames, output):
             pair.alpha_composite(frame)
             pair.alpha_composite(ImageOps.mirror(frame), (256, 0))
             pairs.append(pair.convert("RGB"))
-        pairs[0].save(output / f"task-12d-walk-{name}.gif", save_all=True, append_images=pairs[1:], duration=60, loop=0)
-    zoom = Image.new("RGBA", (330 * 4, 243), dark)
+        pairs[0].save(output / f"task-12e-walk-{name}.gif", save_all=True, append_images=pairs[1:], duration=60, loop=0)
+    zoom = Image.new("RGBA", (330 * 4, 288), dark)
     for i, index in enumerate((0, 4, 8, 12)):
-        crop = frames[index].crop((72, 173, 182, 254)).resize((330, 243), Image.Resampling.NEAREST)
+        crop = frames[index].crop((73, 103, 183, 199)).resize((330, 288), Image.Resampling.NEAREST)
         zoom.alpha_composite(crop, (i * 330, 0))
-    zoom.save(output / "task-12d-zoom-3x.png")
+    zoom.save(output / "task-12e-zoom-3x.png")
     scale = Image.new("RGBA", (1024, 256), light)
     for i, (reference, frame) in enumerate(((MEETING, frames[0]), (WIN, frames[4]))):
         with Image.open(reference) as donor:
             scale.alpha_composite(donor.convert("RGBA").resize((256, 256), Image.Resampling.LANCZOS), (512 * i, 0))
         scale.alpha_composite(frame, (512 * i + 256, 0))
-    scale.save(output / "task-12d-vs-standing.png")
+    scale.save(output / "task-12e-vs-standing.png")
 
 
 def main(output):

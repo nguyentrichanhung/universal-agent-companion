@@ -82,10 +82,18 @@ def check_clip(name, clip, idle_baseline):
     baselines = []
     # Keep the intentional gaps between curls and between the legs outside the checked joins.
     joins = {
-        "hands/cheeks": (slice(122, 173), slice(94, 168)),
         "dress": (slice(149, 208), slice(96, 163)),
         "legs/sandals": (slice(205 if name == "walk" else 200, 256), slice(92, 164)),
     }
+    if name == "walk":
+        joins = {
+            "cheeks/jaw": (slice(122, 145), slice(113, 153)),
+            "left shoulder/arm": (slice(133, 183), slice(79, 116)),
+            "right shoulder/arm": (slice(133, 183), slice(137, 175)),
+            **joins,
+        }
+    else:
+        joins["hands/cheeks"] = (slice(122, 173), slice(94, 168))
     for index in range(frames):
         x, y = index % columns * size, index // columns * size
         frame = rgba[y:y + size, x:x + size]
