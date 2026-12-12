@@ -57,30 +57,48 @@ def save(image, label, output):
     Image.fromarray(image).save(output / f"task-4-{label}.png")
 
 
+def check_join(frame, label):
+    alpha = frame[..., 3]
+    opaque = alpha >= 200
+    holes = np.asarray(binary_fill_holes(opaque)) & ~opaque
+    assert not holes.any(), f"{label}: transparent hole"
+
+    # A light fringe at a pale lace edge is legitimate; one next to dark ink is not.
+    rgb = frame[..., :3].astype(int)
+    floor = rgb.min(axis=2)
+    nearby_ink = cv2.dilate(np.where(opaque, floor, 0).astype(np.uint8), np.ones((3, 3), np.uint8))
+    light = (floor >= 215) & (rgb.max(axis=2) - floor <= 15)
+    halo = (alpha >= 64) & ~opaque & light & (floor - nearby_ink > 55)
+    assert not halo.any(), f"{label}: light halo"
+
+
 def check_clip(name, clip, idle_baseline):
     columns, frames = clip["columns"], clip["frames"]
     assert (columns, frames) == (4, 16), f"{name}: expected a full 4 × 4 grid"
     size = 256
     with Image.open(PACK / clip["sheet"]) as sheet:
         assert sheet.mode == "RGBA" and sheet.size == (columns * size,) * 2, f"{name}: wrong sheet format"
-        alpha = np.asarray(sheet.getchannel("A"))
+        rgba = np.asarray(sheet)
     baselines = []
+    # Keep the intentional gaps between curls and between the legs outside the checked joins.
+    joins = {
+        "hands/cheeks": (slice(122, 173), slice(94, 168)),
+        "dress": (slice(149, 208), slice(96, 163)),
+        "legs/sandals": (slice(205 if name == "walk" else 200, 256), slice(92, 164)),
+    }
     for index in range(frames):
         x, y = index % columns * size, index // columns * size
-        frame = alpha[y:y + size, x:x + size]
-        rows = np.flatnonzero(frame.any(axis=1))
+        frame = rgba[y:y + size, x:x + size]
+        rows = np.flatnonzero(frame[..., 3].any(axis=1))
         assert rows.size, f"{name}: empty frame {index}"
         baselines.append(int(rows[-1]))
-        if name == "walk":
-            # Test the dress join, not the intentionally open curls and gap between the legs.
-            opaque = frame[143:208, 96:163] >= 224
-            holes = np.asarray(binary_fill_holes(opaque)) & ~opaque
-            assert not holes.any(), f"walk: transparent seam at the dress join in frame {index}"
+        for label, region in joins.items():
+            check_join(frame[region], f"{name} frame {index} {label}")
     low, high = min(baselines), max(baselines)
     assert high - low <= 2, f"{name}: planted foot varies by {high - low} px"
     assert max(abs(low - idle_baseline), abs(high - idle_baseline)) <= 2, f"{name}: foot jumps from idle"
     print(f"{name.title()} baseline: rows {low}–{high} (idle: {idle_baseline})")
-    return alpha.size * 4
+    return rgba.nbytes
 
 
 def main(output):

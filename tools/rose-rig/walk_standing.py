@@ -64,7 +64,13 @@ def draw_leg(image, center, offset, width, step, lift, knee):
     across = (X - center - offset - dx) / width
     toe = np.clip((y - 465) / 24, 0, 1)
     across /= 1 + np.where(across > 0, .16, -.15) * toe
-    return cv2.remap(image, (center + across).astype(np.float32), y, cv2.INTER_LINEAR)
+    leg = cv2.remap(image, (center + across).astype(np.float32), y, cv2.INTER_LINEAR)
+    alpha = leg[..., 3]
+    # Ink inside the silhouette to keep the sandal sole and planted baseline unchanged.
+    edge = np.clip(alpha - cv2.erode(alpha, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))), 0, 1)
+    ink = edge * np.clip((Y - 408) / 12, 0, 1) * np.clip((472 - Y) / 10, 0, 1)
+    leg[..., :3] = leg[..., :3] * (1 - ink[..., None]) + [0.37, 0.21, 0.18] * (ink * alpha)[..., None]
+    return leg
 
 
 def draw_frames():
@@ -80,22 +86,15 @@ def draw_frames():
     far[..., :3] *= [.92, .87, .85]
     upper = np.array([[.89, .024, 27], [0, .89, -4], [0, 0, 1]])
     frames = []
-    # Half-cycle keys: contact, down, passing, up. Feet alternate support across the join.
-    stride = [33, 25, 15, 5, -6, -17, -25, -31]
-    swing = [0, 3, 10, 19, 23, 18, 10, 4]
-    bounce = [0, 2, 3, 1, -1, -3, -2, -1]
+    # Shift onto a straight supporting leg while the other bends, advances, and lowers.
+    swing = [0, 4, 9, 13, 14, 11, 6, 2]
+    stride = [0, -1, -1, 2, 5, 7, 5, 2]
+    legs = ((near, 220, -1, .94), (far, 289, 0, .86))
     for i in range(16):
-        j = i % 8
-        a, b = (j, 8 + j) if i < 8 else (8 + j, j)
-
-        def foot(index, leg, center, offset, width):
-            if index < 8:
-                return draw_leg(leg, center, offset, width, stride[index], 0, stride[index] * .40)
-            t = index - 8
-            step = -stride[t]
-            return draw_leg(leg, center, offset, width, step, swing[t], step * .45 + swing[t] * .30)
-
-        bob = bounce[j]
+        lift, step = swing[i % 8], stride[i % 8]
+        feet = [draw_leg(*leg, step, lift, step * .45 + lift * .45) if i // 8 == side
+                else draw_leg(*leg, 0, 0, 0) for side, leg in enumerate(legs)]
+        bob = lift * .22
         phase = i * np.pi / 8
         sway = float(np.sin(phase))
         swing_skirt = float(np.sin(phase - np.pi / 8))
@@ -107,8 +106,8 @@ def draw_frames():
         chest[1, 2] += bob
         hair = chest @ local(layers["head"]["pivot"], -1.1 * swing_skirt)
         pose = warp(head, hair)
-        pose = over(pose, foot(b, far, 289, -17, .86))
-        pose = over(pose, foot(a, near, 220, 14, .98))
+        pose = over(pose, feet[1])
+        pose = over(pose, feet[0])
         pose = over(pose, warp(skirt, dress))
         pose = over(pose, warp(body, chest))
         frames.append(rgba(pose).resize((256, 256), Image.Resampling.LANCZOS))
@@ -121,14 +120,14 @@ def previews(sheet, frames, output):
     plate = Image.new("RGBA", sheet.size, light)
     plate.alpha_composite(sheet)
     plate.save(output / "task-12b-frames.png")
-    pairs = []
-    for frame in frames:
-        pair = Image.new("RGBA", (512, 256), light)
-        pair.paste(dark, (256, 0, 512, 256))
-        pair.alpha_composite(frame)
-        pair.alpha_composite(ImageOps.mirror(frame), (256, 0))
-        pairs.append(pair.convert("RGB"))
-    pairs[0].save(output / "task-12b-walk.gif", save_all=True, append_images=pairs[1:], duration=60, loop=0)
+    for name, background in (("walk", light), ("walk-dark", dark)):
+        pairs = []
+        for frame in frames:
+            pair = Image.new("RGBA", (512, 256), background)
+            pair.alpha_composite(frame)
+            pair.alpha_composite(ImageOps.mirror(frame), (256, 0))
+            pairs.append(pair.convert("RGB"))
+        pairs[0].save(output / f"task-12b-{name}.gif", save_all=True, append_images=pairs[1:], duration=60, loop=0)
     zoom = Image.new("RGBA", (330 * 4, 243), dark)
     for i, index in enumerate((0, 4, 8, 12)):
         crop = frames[index].crop((72, 173, 182, 254)).resize((330, 243), Image.Resampling.NEAREST)
