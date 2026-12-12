@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Draw Rose's seated shuffle using the approved rig art."""
+"""Draw Rose's seated fidget using the approved rig art."""
 import json
 import sys
 from pathlib import Path
@@ -11,7 +11,7 @@ from check import CAPTURES, premultiplied, render
 from PIL import Image, ImageOps
 from scipy.ndimage import distance_transform_edt
 
-SHEET = PACK / "assets/clips/walk.webp"
+SHEET = PACK / "assets/clips/fidget.webp"
 FEET = (
     [(192, 425), (259, 425), (254, 441), (250, 455), (251, 468),
      (255, 480), (257, 491), (257, 510), (200, 510), (200, 479),
@@ -60,7 +60,7 @@ def previews(sheet, frames, output):
     output.mkdir(parents=True, exist_ok=True)
     contact = Image.new("RGBA", sheet.size, "#554d55")
     contact.alpha_composite(sheet)
-    contact.save(output / "task-12-frames.png")
+    contact.save(output / "task-12-fidget-frames.png")
     pairs = []
     for frame in frames:
         # Left and right facing. Opaque background avoids GIF disposal/alpha artifacts.
@@ -68,12 +68,12 @@ def previews(sheet, frames, output):
         pair.alpha_composite(frame)
         pair.alpha_composite(ImageOps.mirror(frame), (256, 0))
         pairs.append(pair.convert("RGB"))
-    pairs[0].save(output / "task-12-walk.gif", save_all=True, append_images=pairs[1:], duration=60, loop=0)
+    pairs[0].save(output / "task-12-fidget.gif", save_all=True, append_images=pairs[1:], duration=60, loop=0)
     crops = Image.new("RGBA", (4 * 270, 3 * 69), "#554d55")
     for i, index in enumerate((0, 4, 8, 12)):
         crop = frames[index].crop((83, 185, 173, 254)).resize((270, 207), Image.Resampling.NEAREST)
         crops.alpha_composite(crop, (270 * i, 0))
-    crops.save(output / "task-12-feet-3x.png")
+    crops.save(output / "task-12-fidget-feet-3x.png")
 
 
 def main(output):

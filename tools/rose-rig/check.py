@@ -10,7 +10,7 @@ import numpy as np
 # Python resolves the sibling build.py; repo-root Pyright may pick the installed build package.
 from build import EYES, PACK, ROOT, SIZE, SOURCE, mask, source_regions  # pyright: ignore[reportAttributeAccessIssue]
 from PIL import Image
-from scipy.ndimage import binary_erosion, distance_transform_edt
+from scipy.ndimage import binary_erosion, binary_fill_holes, distance_transform_edt
 
 CAPTURES = ROOT / ".superpowers/sdd/2026-12-12-rose-living-motion/captures"
 
@@ -57,31 +57,36 @@ def save(image, label, output):
     Image.fromarray(image).save(output / f"task-4-{label}.png")
 
 
-def check_walk(clip, rig_bytes):
+def check_clip(name, clip, idle_baseline):
     columns, frames = clip["columns"], clip["frames"]
-    assert (columns, frames) == (4, 16), "walk: expected a full 4 × 4 grid"
+    assert (columns, frames) == (4, 16), f"{name}: expected a full 4 × 4 grid"
     size = 256
     with Image.open(PACK / clip["sheet"]) as sheet:
-        assert sheet.mode == "RGBA" and sheet.size == (columns * size,) * 2, "walk: wrong sheet format"
+        assert sheet.mode == "RGBA" and sheet.size == (columns * size,) * 2, f"{name}: wrong sheet format"
         alpha = np.asarray(sheet.getchannel("A"))
     baselines = []
     for index in range(frames):
         x, y = index % columns * size, index // columns * size
-        rows = np.flatnonzero(alpha[y:y + size, x:x + size].any(axis=1))
-        assert rows.size, f"walk: empty frame {index}"
+        frame = alpha[y:y + size, x:x + size]
+        rows = np.flatnonzero(frame.any(axis=1))
+        assert rows.size, f"{name}: empty frame {index}"
         baselines.append(int(rows[-1]))
-    # The lowest nontransparent row belongs to the planted foot, not the lifted one.
+        if name == "walk":
+            # Test the dress join, not the intentionally open curls and gap between the legs.
+            opaque = frame[143:208, 96:163] >= 224
+            holes = np.asarray(binary_fill_holes(opaque)) & ~opaque
+            assert not holes.any(), f"walk: transparent seam at the dress join in frame {index}"
     low, high = min(baselines), max(baselines)
-    assert high - low <= 2, f"walk: planted foot varies by {high - low} px"
-    decoded = rig_bytes + alpha.size * 4
-    assert decoded <= 24 * 1024**2, f"walk: rig and sheet decode to {decoded} bytes"
-    print(f"Walk baseline: rows {low}–{high}; rig + walk: {decoded / 1024**2:g} MiB decoded")
+    assert high - low <= 2, f"{name}: planted foot varies by {high - low} px"
+    assert max(abs(low - idle_baseline), abs(high - idle_baseline)) <= 2, f"{name}: foot jumps from idle"
+    print(f"{name.title()} baseline: rows {low}–{high} (idle: {idle_baseline})")
+    return alpha.size * 4
 
 
 def main(output):
     source = np.array(Image.open(SOURCE).convert("RGBA"))
     motion = json.loads((PACK / "manifest.json").read_text())["motion"]
-    assert "walk" in motion["clips"], "Rose must ship a walk clip"
+    assert {"walk", "fidget"} <= motion["clips"].keys(), "Rose must ship walk and fidget clips"
     layers = motion["rig"]["layers"]
     paths = {layer["id"]: layer["asset"] for layer in layers if layer["id"] != "eyes"}
     eye_layer = next(layer for layer in layers if layer["id"] == "eyes")
@@ -91,9 +96,15 @@ def main(output):
         with Image.open(PACK / path) as image:
             assert image.mode == "RGBA" and image.size == SIZE, f"{name}: not full-canvas RGBA"
             images[name] = np.asarray(image)
-    check_walk(motion["clips"]["walk"], sum(image.nbytes for image in images.values()))
     output.mkdir(parents=True, exist_ok=True)
     neutral, _ = render(layers, images)
+    idle_alpha = Image.fromarray(neutral).resize((256, 256), Image.Resampling.LANCZOS).getchannel("A")
+    idle_baseline = int(np.flatnonzero(np.asarray(idle_alpha).any(axis=1))[-1])
+    decoded = sum(image.nbytes for image in images.values())
+    for name in ("walk", "fidget"):
+        decoded += check_clip(name, motion["clips"][name], idle_baseline)
+    assert decoded <= 24 * 1024**2, f"rig + walk + fidget: {decoded} bytes decoded"
+    print(f"Rig + walk + fidget: {decoded / 1024**2:g} MiB decoded")
     opaque = source[..., 3] == 255
     different = np.max(np.abs(neutral.astype(int) - source), axis=2) > 8
     mismatch = np.count_nonzero(different & opaque) / np.count_nonzero(opaque)

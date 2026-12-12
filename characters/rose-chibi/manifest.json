@@ -107,6 +107,14 @@
         "durations_ms": [60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60],
         "loop_mode": "loop",
         "anchor": [0.5, 0.98]
+      },
+      "fidget": {
+        "sheet": "assets/clips/fidget.webp",
+        "columns": 4,
+        "frames": 16,
+        "durations_ms": [60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60],
+        "loop_mode": "loop",
+        "anchor": [0.5, 0.98]
       }
     },
     "idle_rig": true,

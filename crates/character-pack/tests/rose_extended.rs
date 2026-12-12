@@ -83,7 +83,7 @@ fn rose_maps_and_lines_cover_extended_keys() {
 #[test]
 fn rose_motion_valid() {
     use std::path::Path;
-    use u2ac_character_pack::validate::validate_dir;
+    use u2ac_character_pack::{motion::LoopMode, validate::validate_dir};
 
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../characters/rose-chibi");
     // validate_dir enforces the 64 MiB limit on the entire pack directory.
@@ -96,7 +96,16 @@ fn rose_motion_valid() {
         .clips
         .get("walk")
         .expect("Rose must ship a walk clip");
+    assert_eq!(walk.sheet, "assets/clips/walk.webp");
     assert_eq!((walk.columns, walk.frames), (4, 16));
     assert!((800..=1000).contains(&walk.durations_ms.iter().sum::<u32>()));
-    assert_eq!(walk.loop_mode, u2ac_character_pack::motion::LoopMode::Loop);
+    assert_eq!(walk.loop_mode, LoopMode::Loop);
+    let fidget = motion
+        .clips
+        .get("fidget")
+        .expect("Rose must ship the seated fidget");
+    assert_eq!(fidget.sheet, "assets/clips/fidget.webp");
+    assert_eq!((fidget.columns, fidget.frames), (4, 16));
+    assert_eq!(fidget.durations_ms, vec![60; 16]);
+    assert_eq!(fidget.loop_mode, LoopMode::Loop);
 }
