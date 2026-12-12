@@ -31,6 +31,33 @@ export interface ResolvedState {
   duration_ms: number | null;
   from_state: PresentationState;
 }
+export type LayerRole = 'body' | 'head' | 'eyes' | 'tail' | 'arm' | 'other';
+export type LoopMode = 'loop' | 'once';
+export interface RigLayerView {
+  id: string;
+  asset: string;
+  parent: string | null;
+  z: number;
+  pivot: [number, number];
+  role: LayerRole;
+  variants: Record<string, string>;
+}
+export interface ClipView {
+  sheet: string;
+  columns: number;
+  frames: number;
+  durations_ms: number[];
+  loop_mode: LoopMode;
+  anchor: [number, number];
+  locks: string[];
+}
+export interface MotionView {
+  rig: { layers: RigLayerView[] } | null;
+  clips: Record<string, ClipView>;
+  idle_rig: boolean;
+  walk: string | null;
+  state_clips: Partial<Record<PresentationState, string>>;
+}
 export interface PackView {
   schema_version: '1.0';
   id: string;
@@ -44,6 +71,7 @@ export interface PackView {
   interactions: Interactions;
   warnings: string[];
   dialogue?: Dialogue;
+  motion?: MotionView;
 }
 export interface Dialogue {
   schema_version: '1.0';

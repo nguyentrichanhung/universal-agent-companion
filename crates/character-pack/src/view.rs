@@ -1,5 +1,6 @@
 use crate::{
     manifest::{Anchor, Canvas, Interactions},
+    motion::Motion,
     ValidPack,
 };
 use serde::Serialize;
@@ -23,6 +24,9 @@ pub struct ResolvedState {
     pub duration_ms: Option<u32>,
     pub from_state: S,
 }
+/// Same shape as the manifest motion block, with all image paths resolved to URLs.
+pub type MotionView = Motion;
+
 #[derive(Debug, Clone, Serialize)]
 pub struct PackView {
     pub schema_version: String,
@@ -39,6 +43,8 @@ pub struct PackView {
     pub warnings: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dialogue: Option<crate::dialogue::Dialogue>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub motion: Option<MotionView>,
 }
 #[derive(Debug, Clone, Serialize)]
 pub struct ResolvedPose {
@@ -47,6 +53,15 @@ pub struct ResolvedPose {
 }
 pub fn pack_view(p: &ValidPack, url_for: impl Fn(&Path) -> String) -> PackView {
     let m = &p.manifest;
+    let asset_url = |asset: &str| {
+        let asset_path = p.dir.join(asset);
+        let path = p
+            .files
+            .iter()
+            .find(|path| **path == asset_path)
+            .expect("validated asset");
+        url_for(path)
+    };
     let states = S::ALL
         .into_iter()
         .map(|state| {
@@ -60,16 +75,10 @@ pub fn pack_view(p: &ValidPack, url_for: impl Fn(&Path) -> String) -> PackView {
                     .unwrap();
             }
             let entry = &m.states[s.as_str()];
-            let asset_path = p.dir.join(&entry.asset);
-            let path = p
-                .files
-                .iter()
-                .find(|path| **path == asset_path)
-                .expect("validated asset");
             (
                 state,
                 ResolvedState {
-                    asset_url: url_for(path),
+                    asset_url: asset_url(&entry.asset),
                     animation: entry.animation.clone(),
                     duration_ms: entry.duration_ms,
                     from_state: s,
@@ -81,14 +90,8 @@ pub fn pack_view(p: &ValidPack, url_for: impl Fn(&Path) -> String) -> PackView {
         .poses
         .iter()
         .map(|(id, pose)| {
-            let asset_path = p.dir.join(&pose.asset);
-            let path = p
-                .files
-                .iter()
-                .find(|path| **path == asset_path)
-                .expect("validated asset");
             let resolved = ResolvedPose {
-                asset_url: url_for(path),
+                asset_url: asset_url(&pose.asset),
                 animation: pose.animation.clone(),
             };
             (id.clone(), resolved)
@@ -106,6 +109,20 @@ pub fn pack_view(p: &ValidPack, url_for: impl Fn(&Path) -> String) -> PackView {
             audio.chi = url_for(&p.dir.join(&audio.chi));
         }
     }
+    let motion = m.motion.clone().map(|mut motion| {
+        if let Some(rig) = &mut motion.rig {
+            for layer in &mut rig.layers {
+                layer.asset = asset_url(&layer.asset);
+                for asset in layer.variants.values_mut() {
+                    *asset = asset_url(asset);
+                }
+            }
+        }
+        for clip in motion.clips.values_mut() {
+            clip.sheet = asset_url(&clip.sheet);
+        }
+        motion
+    });
     PackView {
         schema_version: "1.0".into(),
         id: m.id.clone(),
@@ -125,5 +142,6 @@ pub fn pack_view(p: &ValidPack, url_for: impl Fn(&Path) -> String) -> PackView {
         interactions: m.interactions.clone(),
         warnings: p.warnings.clone(),
         dialogue,
+        motion,
     }
 }
