@@ -35,22 +35,26 @@ vào `captures/` của Task 4 (hoặc truyền thư mục đích làm đối s�
 
 ## Tái tạo múa lân
 
-Dùng thêm Shapely 2. `mesh_rig.py` lấy mẫu viền và điểm trong ảnh, tam giác hóa
-Delaunay, trộn ma trận xương ở các khớp, rồi nội suy UV để dựng hình ở 512 px.
-`lion_v2.py` dùng rig mắt/tóc đã duyệt, tay `daily-stretch` và áo `work-boss`,
-chân trụ `work-meeting` và dép nhấc từ `game-win`. Hông dẫn nhịp; lò xo kéo trễ
-đuôi tóc, bèo váy, tai, râu và khăn. Đầu lân và thanh nắm được vẽ riêng, không
-dựa trên đầu lân cũ. Khung đầu và cuối trùng hình nghỉ.
+Dùng thêm Shapely 2. `mesh_rig.py` dùng lưới tam giác cho tóc, thân áo, váy
+và tư thế ngồi. Riêng tay chân dùng `limbs.py`: đi nét tròn thay đổi bán kính
+theo đường cong qua các khớp, đổ bóng và viền một lần ở ngoài. Không trộn ma
+trận hai xương ở khuỷu/gối vì cách đó làm thắt khớp khi gập. Trước khi ghép,
+`check_thickness` đòi hỏi mỗi khớp chứa một đĩa đặc bằng ít nhất 85% bề rộng
+tham chiếu trên ảnh 512 px (tay 20 px; chân 40, 36, 30 px).
+
+`lion_dance.py` giữ đầu và mắt của rig, áo và váy `daily-stretch`. `lion_head.py`
+vẽ đầu lân, gương trán, mi mắt, hàm, râu, tai và khăn riêng. Tay phải kéo lân
+từ bên hông; hai tay nâng trên thanh nắm. Đầu lân lớn dần theo quỹ đạo tay,
+không đổi ảnh hay độ trong suốt. Hông dẫn nhịp; lò xo kéo trễ tóc, bèo, tai,
+râu và khăn. Khung đầu và cuối trùng hình nghỉ.
 
 ```sh
-python3 tools/rose-rig/lion_v2.py
+python3 tools/rose-rig/lion_dance.py
 python3 tools/rose-rig/check.py
 python3 -m unittest discover -s tools/rose-rig
 ```
 
-Dùng `--previous /đường/dẫn/sheet-cũ.webp` để ghi thêm bản đối chiếu. Có thể lấy
-sheet cuối của Task 15c từ lịch sử Git. `--output` đổi thư mục ảnh xem trước;
-`--sheet` đổi đường dẫn WebP.
+`--output` đổi thư mục ảnh xem trước; `--sheet` đổi đường dẫn WebP.
 
 Rig đánh giá ở 24 nhịp/giây, xuất 60 khung / 5 giây (~12 fps, `durations_ms` trong
 manifest), ô 256 px trong lưới 8 × 8. `check.py` kiểm hàng chân trụ 253, bước nhảy,

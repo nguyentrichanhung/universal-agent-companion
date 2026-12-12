@@ -116,7 +116,7 @@ def check_clip(name, clip, idle_baseline):
 
 @lru_cache(maxsize=1)
 def lion_review_frames():
-    from lion_v2 import pose_frames
+    from lion_dance import pose_frames
 
     # Only use the posed geometry; generated RGBA cannot define its own expected opacity.
     return [(joints, overlap) for _, joints, overlap in pose_frames()]
@@ -154,7 +154,7 @@ def check_lion_opacity(alpha, cloud, core, label):
 
 
 def check_lion_frame(frame, index, idle, review):
-    from lion_v2 import (
+    from lion_dance import (
         BASELINE,
         FPS,
         FRAMES,
@@ -189,7 +189,7 @@ def check_lion_frame(frame, index, idle, review):
     cloud = np.rint(poof(index)[..., 3] * 255).astype(np.uint8) if index in PUFF_SCALE else np.zeros_like(alpha)
     check_lion_opacity(alpha, cloud, np.zeros_like(alpha, dtype=bool), label)
     for name, (cx, cy) in joints.items():
-        radius = 2 if name.startswith(("shoulder", "elbow", "hip", "knee", "grip")) else 4
+        radius = 2 if name.startswith(("shoulder", "elbow", "wrist", "hip", "knee", "ankle", "grip")) else 4
         x, y = np.rint([cx, cy]).astype(int)
         gy, gx = np.ogrid[y - radius:y + radius + 1, x - radius:x + radius + 1]
         disk = (gx - cx)**2 + (gy - cy)**2 <= radius**2
@@ -203,7 +203,7 @@ def check_lion_frame(frame, index, idle, review):
 
 
 def check_lion(clip, idle):
-    from lion_v2 import COLUMNS, DURATIONS, FRAME, FRAMES
+    from lion_dance import COLUMNS, DURATIONS, FRAME, FRAMES
 
     assert (clip["columns"], clip["frames"]) == (COLUMNS, FRAMES), "lion dance: wrong grid"
     assert clip["durations_ms"] == DURATIONS, "lion dance: wrong playback timing"

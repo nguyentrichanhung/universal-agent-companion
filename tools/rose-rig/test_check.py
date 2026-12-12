@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 import check
 import numpy as np
-from lion_v2 import BASELINE, COLUMNS, FRAMES, idle_frame
+from lion_dance import BASELINE, COLUMNS, FRAMES, idle_frame
 from PIL import Image
 from walk_arms import upper_body
 from walk_standing import STRETCH, load, place_arm
@@ -45,6 +45,16 @@ class ClipDefectsTest(unittest.TestCase):
                         expected = f"{name} frame 8 {error}"
                         with patch.object(check, "PACK", Path(tmp)), self.assertRaisesRegex(AssertionError, expected):
                             check.check_clip(name, {**clip, "sheet": "defect.webp"}, 253)
+
+    def test_continuous_lion_pull_and_return(self):
+        from lion_dance import FPS, stage
+
+        for i in range(4, 57):
+            before, after = [stage(j / FPS) for j in (i - 1, i)]
+            for key in ('right', 'left', 'centre'):
+                delta = np.linalg.norm(getattr(after, key) - getattr(before, key))
+                self.assertLess(delta, 43, (i, key))  # 21.5 px in a 256 px cell
+            self.assertLess(abs(after.size - before.size), .125, i)
 
     def test_lion_rejects_wrong_grid_or_timing(self):
         idle = np.asarray(idle_frame())
@@ -89,7 +99,7 @@ class ClipDefectsTest(unittest.TestCase):
             with self.assertRaisesRegex(AssertionError, "idle handoff mismatch"):
                 check.check_lion_frame(endpoint, 0, idle, reviews[0])
 
-            for label in ("lion face", "grip 1", "shoulder 1", "elbow 1", "hip 0", "knee 1"):
+            for label in ("lion face", "grip 1", "shoulder 1", "elbow 1", "wrist 1", "hip 0", "knee 1", "ankle 1"):
                 with self.subTest(label=label):
                     broken = frame(21)
                     joints, _ = reviews[21]
@@ -122,7 +132,7 @@ class ClipDefectsTest(unittest.TestCase):
                 damaged = np.array(original)
                 x, y = np.rint(joints[core]).astype(int)
                 damaged[y, x + 1, 3] = alpha
-                with patch("lion_v2.pose_frames", return_value=[(Image.fromarray(damaged), joints, None)]):
+                with patch("lion_dance.pose_frames", return_value=[(Image.fromarray(damaged), joints, None)]):
                     check.lion_review_frames.cache_clear()
                     try:
                         with self.assertRaisesRegex(AssertionError, error):
@@ -164,7 +174,7 @@ class ClipDefectsTest(unittest.TestCase):
             check.check_lion_opacity(bad, cloud, core, "test")
 
     def test_poof_peaks_at_each_donor_switch(self):
-        from lion_v2 import PUFF_SCALE, poof
+        from lion_dance import PUFF_SCALE, poof
 
         self.assertEqual(set(PUFF_SCALE), {2, 3, 4, 56, 57, 58})
         for before, peak, after in ((2, 3, 4), (56, 57, 58)):
@@ -174,7 +184,7 @@ class ClipDefectsTest(unittest.TestCase):
                 self.assertTrue(np.all(poof(peak)[224:248, 105:151, 3] >= .98))
 
     def test_lion_rejects_forearm_over_cheek(self):
-        from lion_v2 import arm_face_overlap
+        from lion_dance import arm_face_overlap
 
         face = np.zeros((64, 64), dtype=np.uint8)
         face[16:52, 21:44] = 1

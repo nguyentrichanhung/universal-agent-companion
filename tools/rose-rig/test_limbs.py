@@ -21,6 +21,6 @@ class LimbTest(unittest.TestCase):
             for i, (_, y) in enumerate(path.astype(int)):
                 with self.subTest(widths=widths, joint=i):
                     alpha = limb[..., 3].copy()
-                    alpha[y-2:y+3, 64 + int(widths[i] * .35):] = 0
+                    alpha[y - 2:y + 3, 64 + int(widths[i] * .35):] = 0
                     with self.assertRaisesRegex(AssertionError, 'thin joint'):
                         check.check_thickness(alpha, path, widths)
