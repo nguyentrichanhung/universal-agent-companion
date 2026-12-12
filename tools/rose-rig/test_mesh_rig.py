@@ -39,3 +39,15 @@ class MeshRigTest(unittest.TestCase):
         mesh.draw(moved, [[[1, 0, 1], [.12, 1, 0]], [[1, 0, 10], [0, 1, 0]]])
         np.testing.assert_allclose(moved[18:52, 24:49, 3], 1.)
         self.assertEqual(moved[5, 5, 3], 0.)
+
+    def test_fold_does_not_overwrite_solid_texture_with_transparent_collar(self):
+        texture = np.zeros((48, 56, 4), dtype=np.float32)
+        texture[8:40, 8:38] = [0.8, 0.4, 0.2, 1.]
+        mesh = Mesh(texture, lambda xy: joint_weights(xy[:, 0], [24], 2), pitch=5)
+        bind = [[1, 0, 0], [0, 1, 0]]
+        folded = [[-1, 0, 48], [0, 1, 0]]
+        for triangles in (mesh.triangles, mesh.triangles[::-1]):
+            mesh.triangles = triangles
+            moved = np.zeros_like(texture)
+            mesh.draw(moved, [bind, folded])
+            np.testing.assert_allclose(moved[12:36, 9:20, 3], 1.)

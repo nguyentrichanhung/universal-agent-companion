@@ -236,15 +236,33 @@ def tuft(index):
 GRIPS = np.array([[124., 264.], [388., 264.]])
 
 
-@lru_cache(maxsize=1)
-def handles():
-    d = Drawing((92, 220, 420, 281))
+@lru_cache(maxsize=25)
+def handles(span=0):
+    d = Drawing((52, 217, 460, 282))
     for x, sign in zip(GRIPS[:, 0], (-1, 1), strict=True):
-        d.line([(x - sign * 29, 260), (x - sign * 31, 230)], INK, 13)
-        d.line([(x - sign * 29, 260), (x - sign * 31, 230)], '#ce8f61', 7)
-        d.line([(x - 23, 265), (x + 24, 265)], INK, 13)
-        d.line([(x - 23, 265), (x + 24, 265)], '#c38959', 8)
-        d.line([(x - 22, 263), (x + 23, 263)], '#ffcb88', 2)
+        x += sign * span
+        d.line([(x - sign * (29 + span), 260), (x - sign * (31 + span), 230)], INK, 13)
+        d.line([(x - sign * (29 + span), 260), (x - sign * (31 + span), 230)], '#ce8f61', 7)
+        d.line([(x - 29, 265), (x + 29, 265)], INK, 13)
+        d.line([(x - 29, 265), (x + 29, 265)], '#c38959', 8)
+        d.line([(x - 26, 263), (x + 26, 263)], '#ffcb88', 2)
+    return d.texture()
+
+
+@lru_cache(maxsize=1)
+def reveal_rail():
+    d = Drawing((348, 251, 428, 278))
+    d.line([(356, 265), (416, 265)], INK, 13)
+    d.line([(356, 265), (416, 265)], '#c38959', 8)
+    d.line([(359, 263), (413, 263)], '#ffcb88', 2)
+    return d.texture()
+
+
+@lru_cache(maxsize=1)
+def neck_fill():
+    d = Drawing((-23, -9, 23, 35))
+    d.ellipse((-19, -6, 20, 30), '#f2c5af')
+    d.ellipse((-17, -5, 14, 26), '#fad7c5')
     return d.texture()
 
 
@@ -299,7 +317,7 @@ PELVIS = (255, 345)
 CHEST = (258, 289)
 NECK = (268, 265)
 SHOULDERS = np.array([(219, 281), (296, 281)])
-ELBOWS = np.array([(216, 318), (299, 318)])
+ELBOWS = np.array([(211, 318), (303, 318)])
 WRISTS = np.array([(204, 348), (311, 348)])
 KNUCKLES = np.array([(197, 364), (318, 364)])
 HIPS = np.array([(216, 395), (292, 395)])
@@ -311,12 +329,27 @@ BACK = np.array([[.86, .012, 33], [0, .86, 4]])
 DRESS = np.array([[.91, .016, 13], [0, .93, 20]])
 
 
+def bend_weights(axis, joint, end):
+    weights = joint_weights(axis, [joint, end], 14)
+    cap = .92 * smooth(1 - np.abs(axis - joint) / 17)
+    return np.column_stack((weights * (1 - cap[:, None]), cap))
+
+
 def arm_weights(xy):
-    return joint_weights(xy[:, 1], [318, 349], 14)
+    return bend_weights(xy[:, 1], 318, 349)
 
 
 def foot_weights(xy):
-    return joint_weights(xy[:, 1], [444, 475], 13)
+    return bend_weights(xy[:, 1], 447, 475)
+
+
+def bend_cap(bind, root, joint, tip, bind_axis):
+    """Keep the joint's cross section when the adjacent bones fold toward each other."""
+    incoming, outgoing = joint - root, tip - joint
+    angle = np.arctan2(incoming[1], incoming[0])
+    turn = np.arctan2(incoming[0] * outgoing[1] - incoming[1] * outgoing[0], incoming @ outgoing)
+    align = np.arctan2(bind_axis[1], bind_axis[0])
+    return affine(bind, angle + .5 * turn - align, joint - bind)
 
 
 def solid(vertices):
@@ -396,19 +429,21 @@ class Dancer:
 KEYS = np.array([
     (0,    1.,    0,  .02, 320, 388, .46, .37),
     (.20,  1.,    1,  .04, 321, 386, .46, .40),
-    (.43,  .85,   9, -.08, 322, 364, .48, .33),
-    (.74,  .37,  12, -.10, 363, 326, .56, .22),
-    (.99,  .13,   7, -.07, 352, 285, .62, .16),
+    (.43,  .90,   9, -.08, 267, 350, .50, .21),
+    (.62,  .64,   6, -.08, 323, 343, .50, .18),
+    (.83,  .27,   5, -.07, 384, 326, .51, .14),
+    (.99,  .13,   7, -.07, 370, 289, .59, .12),
     (1.19, .16,   1,  .02, 302, 260, .73, .14),
     (1.38, .28,  -4,  .09, 261, 252, .77, .13),
-    (1.67, .02,  -5,  .04, 251, 191, .82, -.05),
-    (1.83, .06,   0,  .00, 256, 195, .82, .00),
-    (3.83, .06,   0,  .00, 256, 195, .82, .00),
-    (4.00, .08,  -6,  .07, 249, 198, .81, -.13),
-    (4.12, .12,   8, -.06, 267, 215, .81, .13),
+    (1.67, .02,  -5,  .04, 251, 170, .74, -.05),
+    (1.83, .06,   0,  .00, 256, 171, .74, .00),
+    (3.83, .06,   0,  .00, 256, 171, .74, .00),
+    (4.00, .08,  -6,  .07, 249, 175, .75, -.13),
+    (4.12, .12,   8, -.06, 267, 192, .76, .13),
     (4.30, .26,   9, -.03, 312, 265, .72, .19),
-    (4.50, .40,  12, -.09, 359, 325, .57, .22),
-    (4.70, .72,   5, -.03, 324, 377, .49, .34),
+    (4.48, .41,   8, -.09, 385, 324, .51, .14),
+    (4.64, .64,   5, -.06, 327, 346, .50, .18),
+    (4.77, .90,   3, -.03, 265, 367, .49, .23),
     (4.91, 1.,    0,  .02, 320, 388, .46, .37),
 ])
 
@@ -433,47 +468,35 @@ def stage(time):
     envelope = smoothstep(t, 1.83, 2.05) * (1 - smoothstep(t, 3.62, 3.83))
     sway = np.sin(phase) * envelope
     hop = hop_height(t)
-    plant = smoothstep(t, .29, .69) * (1 - smoothstep(t, 4.6, 4.95))
+    opening = 1 - smoothstep(t, .25, .46)
+    closing = smoothstep(t, 4.65, 4.77)
+    resting_hands = opening + closing
+    idle_hold = t < .17 or t >= 4.90
     roll = lean - .19 * sway
     x += 28 * sway
     chest_roll = .05 * sway - lean * .4
     pelvis = affine(PELVIS, roll, (x, crouch * 39 - 10 * hop + 7 * abs(sway)))
     chest = pelvis @ affine(CHEST, chest_roll, (-5 * sway, -5 * abs(sway) + 13 * crouch))
     head = chest @ affine(NECK, -.045 * envelope * np.sin(2 * phase) + .12 * sway - .7 * lean, (7 * crouch, -8 * crouch + 7 * smoothstep(t, 1.46, 1.78) * (1 - smoothstep(t, 4.08, 4.35))))
+    head[:2, :2] *= 1 + .13 * crouch
+    head[:2, 2] -= head[:2, :2] @ (np.asarray(NECK) * (.13 * crouch / (1 + .13 * crouch)))
+    head[1, 2] -= 12 * crouch
     px += 23 * sway + envelope * 7 * np.sin(2 * phase)
-    py += 8 * np.cos(2 * phase) * envelope - 10 * hop + 6 * abs(sway)
+    py += 5 * np.cos(2 * phase) * envelope - 10 * hop - 2 * abs(sway)
     theta = tilt - .20 * sway + .085 * np.sin(2 * phase) * envelope
     prop = affine(ORIGIN, theta, (px - ORIGIN[0], py - ORIGIN[1]))
     prop[:2, 2] += prop[:2, :2] @ ORIGIN * (1 - size)
     prop[:2, :2] *= size
     get_left = smoothstep(t, 1.04, 1.38) * (1 - smoothstep(t, 4.22, 4.40))
-    get_right = smoothstep(t, .33, .55) * (1 - smoothstep(t, 4.68, 4.83))
-    visible = smoothstep(t, .41, .60) * (1 - smoothstep(t, 4.65, 4.84))
-    forward = smoothstep(t, .57, .70) * (1 - smoothstep(t, 4.49, 4.62))
-    seated = (1 - smoothstep(t, .08, .43)) + smoothstep(t, 4.65, 4.91)
+    get_right = smoothstep(t, .32, .58) * (1 - smoothstep(t, 4.67, 4.82))
+    # The shell starts buried behind the hair and changes depth as it rounds the outer curl.
+    visible = .38 <= t <= 4.77
+    forward = .86 <= t < 4.49
+    span = round(24 * smoothstep(t, 1.37, 1.63) * (1 - smoothstep(t, 4.02, 4.30)))
     blink = round((1 - min(1., abs(t - 2.92) / .145)) * 4) / 4
     mouth = round((.31 + .27 * np.sin(phase + .5) * envelope + .32 * hop + .35 * get_left) * 14) / 14
-    return (pelvis, chest, head, prop, get_left, get_right, visible, forward, seated, plant,
-            hop, sway, float(x), float(theta), float(mouth), float(blink))
-
-
-def seated_morph(idle, standing, seated):
-    """Register the seated silhouette to the crouch before blending donors."""
-    a, b = (premultiplied(np.asarray(image)) for image in (idle, standing))
-    flow = cv2.DISOpticalFlow.create(cv2.DISOPTICAL_FLOW_PRESET_MEDIUM)
-    yy, xx = np.indices((FRAME, FRAME), dtype=np.float32)
-    grid = np.stack((xx, yy), axis=-1)
-
-    def grey(arr):
-        colors = arr[..., :3] + .31 * (1 - arr[..., 3:])
-        return np.rint(cv2.cvtColor(colors, cv2.COLOR_RGB2GRAY) * 255).astype(np.uint8)
-
-    ag, bg = grey(a), grey(b)
-    # The sandals are pinned while the head and skirt register across the two donors.
-    free = smooth((BASELINE - yy) / 24)[..., None]
-    aa = cv2.remap(a, grid + (1 - seated) * free * flow.calc(bg, ag, np.empty((0, 0), dtype=np.float32)), None, cv2.INTER_LINEAR)
-    bb = cv2.remap(b, grid + seated * free * flow.calc(ag, bg, np.empty((0, 0), dtype=np.float32)), None, cv2.INTER_LINEAR)
-    return rgba(seated * aa + (1 - seated) * bb)
+    return (pelvis, chest, head, prop, get_left, get_right, visible, forward, idle_hold, resting_hands, span,
+            hop, sway, float(x), float(theta), float(mouth), float(blink), float(crouch))
 
 
 def pose_frames():
@@ -484,55 +507,66 @@ def pose_frames():
     poses = []
     for tick in range(FRAMES * 2 - 1):
         pose = stage(tick / (2 * FPS))
-        pelvis, chest, head, prop, left, right, visible, forward, seated, plant, hop, sway, x, theta, mouth, blink = pose
+        pelvis, chest, head, prop, left, right, visible, forward, idle_hold, resting_hands, span, hop, sway, x, theta, mouth, blink, crouch = pose
         goals = np.array([-x * .013, -x * .022, -x * .013 - .12 * sway,
                           -theta * 1.6 + .22 * hop, -theta * 1.8, -theta * 1.45])
         for i, frequency in enumerate((17, 12, 12, 19, 13, 11)):
             values[i], speeds[i] = spring(values[i], speeds[i], goals[i], frequency, .64, 1 / (2 * FPS))
         if tick % 2:
             continue
-        if seated > .999:
+        if idle_hold:
             poses.append((idle, {}))
             continue
         joints = {}
         canvas = np.zeros((*SIZE, 4), dtype=np.float32)
-        if visible > 0:
+        if visible:
             paint(canvas, cape(), prop @ affine((313, 241), values[5]))
-        backdrop = canvas
-        canvas = np.zeros_like(canvas)
-        animal = np.zeros_like(canvas)
-        if visible > 0:
-            paint(animal, handles(), prop)
-            lion(animal, prop, mouth, blink, values[3], values[4])
-            animal *= visible
+        if visible and not forward:
+            paint(canvas, handles(span), prop)
+            lion(canvas, prop, mouth, blink, values[3], values[4])
         curls = [head @ affine((hx, hy), values[i % 2] * (1. if i < 2 else .84))
                  for i, (hx, hy) in enumerate(((136, 248), (176, 254), (345, 252), (381, 242)))]
         dancer.hair.draw(canvas, [head, *curls])
         for side, sign in enumerate((-1, 1)):
             hip = point(pelvis, HIP_TARGETS[side])
-            ankle = FOOT_TARGETS[side] + [sign * (1 - plant) * -17, -10 * hop - max(0., sway * -sign) * 6]
+            ankle = FOOT_TARGETS[side] + [sign * -11, -10 * hop - max(0., sway * -sign) * 6]
             # A compliant supporting knee; the opposite foot takes the small travelling step.
-            knee = limb(hip, ankle, 46, 36, -sign)
+            knee = limb(hip, ankle, 46, 36, -.73 * sign)
             foot = affine(ANKLES[side], .13 * hop * sign, ankle - ANKLES[side])
             leg = dancer.legs[side]
             texture = leg.texture + dancer.lifted[side] * smooth(max(hop, sway * -sign))
             leg.draw(canvas, [segment(HIPS[side], KNEES[side], hip, knee),
-                              segment(KNEES[side], ANKLES[side], knee, ankle), foot], texture)
+                              segment(KNEES[side], ANKLES[side], knee, ankle), foot,
+                              bend_cap(KNEES[side], hip, knee, ankle, ANKLES[side] - HIPS[side])], texture)
             joints[f'hip {side}'] = hip
             joints[f'knee {side}'] = knee
-        skirt = [pelvis @ affine((x0, 337), values[2] * a + .04 * hop * (i - 1.5))
+        skirt = [pelvis @ affine((x0, 337), values[2] * a + .04 * hop * (i - 1.5),
+                                   ((x0 - 250) * .28 * crouch, 19 * crouch))
                  for i, (x0, a) in enumerate(zip((157, 219, 281, 343), (.33, .29, .25, .38), strict=True))]
         dancer.skirt.draw(canvas, [pelvis, *skirt])
+        chin = point(head, (267, 253))
+        collar = point(chest, (260, 283))
+        paint(canvas, neck_fill(), np.vstack((segment((0, 0), (0, 24), chin, collar), [0, 0, 1])))
         dancer.torso.draw(canvas, [pelvis, chest])
         dancer.face_edge.draw(canvas, [head])
+        joints['cheek'] = point(head, (260, 229))
+        joints['bodice'] = point(chest, (263, 295))
+        joints['skirt'] = point(pelvis, (252, 365))
         arms = []
         for side, (sign, amount) in enumerate(zip((-1, 1), (left, right), strict=True)):
             shoulder = point(chest, SHOULDERS[side])
-            natural = point(chest, KNUCKLES[side] + [sign * (7 + 10 * sway), -52 * (1 - plant)])
-            grip = point(prop, GRIPS[side])
+            natural = point(chest, KNUCKLES[side] + [sign * (7 + 10 * sway), 0])
+            cheek = point(head, (225 if side == 0 else 294, 254))
+            natural = natural * (1 - resting_hands) + cheek * resting_hands
+            grip = point(prop, GRIPS[side] + [span * sign, 0])
             target = natural * (1 - amount) + grip * amount
             # Move the wrist toward the elbow while keeping the grasp fixed on the rail.
-            elbow = limb(shoulder, target, 40, 48, -sign)
+            overhead = smooth((shoulder[1] - target[1] + 10) / 64)
+            elbow = limb(shoulder, target, 40, 48, -sign * (1 - overhead))
+            elbow += [sign * 24 * overhead, 10 * overhead]
+            if resting_hands:
+                tucked = shoulder + [sign * 18, 25]
+                elbow = elbow * (1 - resting_hands) + tucked * resting_hands
             toward = elbow - target
             wrist = target + toward * (14 / np.linalg.norm(toward))
             upper = segment(SHOULDERS[side], ELBOWS[side], shoulder, elbow)
@@ -541,34 +575,40 @@ def pose_frames():
             sleeve_pose = affine(SHOULDERS[side], np.arctan2(-upper[0, 1], upper[1, 1]) * .65,
                                  shoulder - SHOULDERS[side])
             arm = dancer.grasping[side] if amount > .87 else dancer.arms[side]
-            arms.append((arm, dancer.sleeves[side], [upper, fore, hand], sleeve_pose, amount, grip))
+            cap = bend_cap(ELBOWS[side], shoulder, elbow, wrist, WRISTS[side] - SHOULDERS[side])
+            arms.append((arm, dancer.sleeves[side], [upper, fore, hand, cap], sleeve_pose, amount, grip))
             joints[f'shoulder {side}'] = shoulder
             joints[f'elbow {side}'] = elbow
         for arm, sleeve, matrices, sleeve_pose, _, _ in arms:
             arm.draw(canvas, matrices)
             sleeve.draw(canvas, [sleeve_pose])
-        if visible > 0:
-            canvas = over(over(backdrop, animal), canvas) * (1 - forward) + over(over(backdrop, canvas), animal) * forward
+        if visible:
+            if forward:
+                paint(canvas, handles(span), prop)
+                lion(canvas, prop, mouth, blink, values[3], values[4])
+            if right > .87 and not forward:
+                paint(canvas, reveal_rail(), prop)
             for _, _, _, _, amount, grip in arms:
                 if amount > .87:
                     paint(canvas, fist(), affine((0, 0), theta, grip))
             # A head can be off to the side or overhead; follow the actual rig for inspection.
-            joints['lion forehead'] = point(prop, (256, 131))
-            joints['lion face'] = point(prop, (256, 207))
+            if forward:
+                joints['lion forehead'] = point(prop, (256, 131))
+                joints['lion face'] = point(prop, (256, 207))
+                joints['lion eye L'] = point(prop, (172, 177))
+                joints['lion eye R'] = point(prop, (341, 177))
+            elif right > .93 and .60 <= tick / (2 * FPS) <= 4.66:
+                joints['lion cheek R'] = point(prop, (365, 213))
             if right > .93:
-                joints['grip 1'] = point(prop, GRIPS[1])
+                joints['grip 1'] = point(prop, GRIPS[1] + [span, 0])
             if left > .93:
-                joints['grip 0'] = point(prop, GRIPS[0])
-        else:
-            canvas = over(backdrop, canvas)
+                joints['grip 0'] = point(prop, GRIPS[0] - [span, 0])
         frame = rgba(canvas).resize((FRAME, FRAME), Image.Resampling.LANCZOS)
         box = frame.getchannel('A').getbbox()
         assert box is not None
         dy = BASELINE - box[3] + 1 - round(hop * 5)
         planted = Image.new('RGBA', frame.size)
         planted.paste(frame, (0, dy))
-        if seated > 0:
-            planted = seated_morph(idle, planted, seated)
         # Replace fringe RGB picked up from pale donor underpaint with the nearby
         # outline color; keep the resampled coverage (including the antialiased edge).
         pixels = np.array(planted)

@@ -92,23 +92,43 @@ class ClipDefectsTest(unittest.TestCase):
             for label in ("lion face", "grip 1", "shoulder 1", "elbow 1", "hip 0", "knee 1"):
                 with self.subTest(label=label):
                     broken = frame(21)
-                    _, joints = reviews[21]
+                    joints = reviews[21]
                     x, y = np.rint(joints[label]).astype(int)
                     broken[y, x] = (0, 0, 0, 0)
                     with self.assertRaisesRegex(AssertionError, "transparent hole"):
                         check.check_lion_frame(broken, 21, idle, reviews[21])
             faded = frame(21)
-            _, joints = reviews[21]
+            joints = reviews[21]
             x, y = np.rint(joints["lion forehead"]).astype(int)
             faded[y, x] = (255, 255, 255, 190)
             with self.assertRaisesRegex(AssertionError, "light halo"):
                 check.check_lion_frame(faded, 21, idle, reviews[21])
-            elbow = frame(9)
-            _, joints = reviews[9]
-            x, y = np.rint(joints["elbow 0"]).astype(int)
-            elbow[y, x - 2:x + 3] = (103, 61, 56, 255)
+            knee = frame(9)
+            x, y = np.rint(reviews[9]["knee 0"]).astype(int)
+            knee[y, x - 2:x + 3] = (103, 61, 56, 255)
             with self.assertRaisesRegex(AssertionError, "joint seam"):
-                check.check_lion_frame(elbow, 9, idle, reviews[9])
+                check.check_lion_frame(knee, 9, idle, reviews[9])
+
+    def test_lion_rejects_off_anchor_core_damage_even_in_reference(self):
+        idle = np.asarray(idle_frame())
+        joints = check.lion_review_frames()[21]
+        with Image.open(check.PACK / "assets/clips/lion-dance.webp") as sheet:
+            x, y = 21 % COLUMNS * 256, 21 // COLUMNS * 256
+            original = sheet.crop((x, y, x + 256, y + 256))
+        for core, alpha, error in (("elbow 0", 0, "transparent hole"),
+                                   ("bodice", 224, "semi-transparent core"),
+                                   ("lion face", 224, "semi-transparent core")):
+            with self.subTest(core=core):
+                damaged = np.array(original)
+                x, y = np.rint(joints[core]).astype(int)
+                damaged[y, x + 1, 3] = alpha
+                with patch("lion_v2.pose_frames", return_value=[(Image.fromarray(damaged), joints)]):
+                    check.lion_review_frames.cache_clear()
+                    try:
+                        with self.assertRaisesRegex(AssertionError, error):
+                            check.check_lion_frame(damaged, 21, idle, check.lion_review_frames()[0])
+                    finally:
+                        check.lion_review_frames.cache_clear()
 
     def test_lion_memory_is_separate_and_bounded(self):
         mib = 1024 ** 2

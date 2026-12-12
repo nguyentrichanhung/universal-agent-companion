@@ -118,9 +118,8 @@ def check_clip(name, clip, idle_baseline):
 def lion_review_frames():
     from lion_v2 import pose_frames
 
-    # The staged poses provide moving joint positions and disambiguate purposeful
-    # empty spaces (between curls/legs, under handles) in the flattened sheet.
-    return [(np.asarray(frame), joints) for frame, joints in pose_frames()]
+    # Only use the posed geometry; generated RGBA cannot define its own expected opacity.
+    return [joints for _, joints in pose_frames()]
 
 
 def check_joint_seam(patch, label):
@@ -135,7 +134,7 @@ def check_joint_seam(patch, label):
     assert np.count_nonzero(ink[2:5, 2:5] & crossing) < 3, f"{label}: joint seam"
 
 
-def check_lion_frame(frame, index, idle, review):
+def check_lion_frame(frame, index, idle, joints):
     from lion_v2 import BASELINE, FPS, FRAMES, hop_height
 
     label = f"lion dance frame {index}"
@@ -154,15 +153,16 @@ def check_lion_frame(frame, index, idle, review):
     halo = halo_pixels(frame)
     inherited = halo_pixels(idle) & np.all(frame == idle, axis=2)
     assert not np.any(halo & ~inherited), f"{label}: light halo"
-    expected, joints = review
-    opaque = frame[..., 3] >= 200
-    # Hair loops and the opening between the feet are not leaks. The authored
-    # empty spaces can move with the pose; pixels inside the joint core cannot.
-    holes = (binary_fill_holes(opaque) & ~opaque) & (expected[..., 3] >= 200)
-    assert not holes.any(), f"{label}: transparent hole"
-    for name, xy in joints.items():
-        x, y = np.rint(xy).astype(int)
-        assert opaque[y, x], f"{label} {name}: transparent hole"
+    # Narrow disks at bends avoid the silhouette and gaps between limbs. Larger
+    # disks cover solid face/bodice/prop areas, not the cape fringe, curls or rail gaps.
+    for name, (cx, cy) in joints.items():
+        radius = 2 if name.startswith(("shoulder", "elbow", "hip", "knee", "grip")) else 4
+        x, y = np.rint([cx, cy]).astype(int)
+        gy, gx = np.ogrid[y - radius:y + radius + 1, x - radius:x + radius + 1]
+        disk = (gx - cx)**2 + (gy - cy)**2 <= radius**2
+        core = frame[y - radius:y + radius + 1, x - radius:x + radius + 1, 3][disk]
+        assert np.all(core >= 200), f"{label} {name}: transparent hole"
+        assert np.all(core >= 250), f"{label} {name}: semi-transparent core"
         if name.startswith(("shoulder", "elbow", "hip", "knee")):
             check_joint_seam(frame[y - 3:y + 4, x - 3:x + 4], f"{label} {name}")
 
@@ -175,9 +175,9 @@ def check_lion(clip, idle):
     with Image.open(PACK / clip["sheet"]) as sheet:
         assert sheet.mode == "RGBA" and sheet.size == (COLUMNS * FRAME,) * 2, "lion dance: wrong sheet format"
         rgba = np.asarray(sheet)
-    for i, review in enumerate(lion_review_frames()):
+    for i, joints in enumerate(lion_review_frames()):
         x, y = i % COLUMNS * FRAME, i // COLUMNS * FRAME
-        check_lion_frame(rgba[y:y + FRAME, x:x + FRAME], i, idle, review)
+        check_lion_frame(rgba[y:y + FRAME, x:x + FRAME], i, idle, joints)
     print("Lion dance: baseline 253, two hops, exact idle handoff, joins and clearance")
     return rgba.nbytes
 

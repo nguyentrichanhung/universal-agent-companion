@@ -95,6 +95,13 @@ class Mesh:
         x1, y1 = np.minimum([width, height], np.ceil(moved.max(axis=0)) + 1).astype(int)
         if x0 >= x1 or y0 >= y1:
             return
+        texture = self.texture if texture is None else texture
+        alpha = np.pad(texture[..., 3], 1)
+
+        def coverage(uv):
+            x, y = (np.rint(uv).astype(int) + 1).T
+            return alpha[np.clip(y, 0, alpha.shape[0] - 1), np.clip(x, 0, alpha.shape[1] - 1)]
+
         remap = np.full((y1 - y0, x1 - x0, 2), -1, dtype=np.float32)
         for ids in self.triangles:
             src = self.vertices[ids].astype(np.float32)
@@ -113,7 +120,14 @@ class Mesh:
             v = (y * a[0] - x * a[1]) / area
             use = (u >= -1e-5) & (v >= -1e-5) & (u + v <= 1.00001)
             uv = src[0] + u[use, None] * (src[1] - src[0]) + v[use, None] * (src[2] - src[0])
-            remap[lo[1] - y0:hi[1] - y0, lo[0] - x0:hi[0] - x0][use] = uv
-        front = cv2.remap(self.texture if texture is None else texture, remap, None, cv2.INTER_LINEAR)
+            block = remap[lo[1] - y0:hi[1] - y0, lo[0] - x0:hi[0] - x0]
+            previous = block[use]
+            # During a fold, a transparent collar must not overwrite solid skin.
+            both = np.all(previous >= 0, axis=1)
+            if both.any():
+                keep = coverage(previous[both]) > coverage(uv[both])
+                uv[np.flatnonzero(both)[keep]] = previous[both][keep]
+            block[use] = uv
+        front = cv2.remap(texture, remap, None, cv2.INTER_LINEAR)
         region = canvas[y0:y1, x0:x1]
         region[:] = front + region * (1 - front[..., 3:])
