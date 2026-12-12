@@ -10,6 +10,7 @@ mod mac_drag;
 #[cfg(any(test, target_os = "macos"))]
 mod macos_geometry;
 mod notebook;
+mod proactive_tray;
 #[cfg(target_os = "linux")]
 mod x11_drag;
 
@@ -81,6 +82,7 @@ struct Shell {
     avatar_visible: AtomicBool,
     bubble: bubble::Bubble,
     speech_tray: bubble::SpeechTray,
+    proactive_tray: proactive_tray::ProactiveTray,
     extended: extended_desktop::Extended,
     #[cfg(target_os = "linux")]
     resize_position: Mutex<Option<(tauri::PhysicalSize<u32>, PhysicalPosition<i32>)>>,
@@ -1765,6 +1767,7 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
     };
     character_tray.rebuild(app.handle(), &pack_entries, pack.selected_id())?;
     let speech_tray = bubble::SpeechTray::new(app.handle())?;
+    let proactive_tray = proactive_tray::ProactiveTray::new(app.handle(), prefs.proactive_level)?;
     let extended = extended_desktop::Extended::new(app.handle(), prefs)?;
     let menu = Menu::with_items(
         app,
@@ -1779,6 +1782,7 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
             &size_menu,
             &character_tray.menu,
             &speech_tray.menu,
+            &proactive_tray.menu,
             &extended.menu,
             &status,
             &quit,
@@ -1799,6 +1803,7 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
         avatar_visible: AtomicBool::new(false),
         bubble: bubble::Bubble::default(),
         speech_tray,
+        proactive_tray,
         extended,
         #[cfg(target_os = "linux")]
         resize_position: Mutex::new(None),
@@ -1854,6 +1859,9 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
                 app.exit(0);
             }
             id if id == IMPORT_PACK || id.starts_with(PACK_ITEM_PREFIX) => pack_menu_event(app, id),
+            id if id.starts_with("proactive:") => {
+                proactive_tray::ProactiveTray::handle_event(app, id)
+            }
             id if extended_desktop::tray_event(app, id) => (),
             id => bubble::SpeechTray::handle_event(app, id),
         })

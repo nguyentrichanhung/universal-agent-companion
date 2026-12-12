@@ -1,6 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import type { NoticeList, PackView, SpeechMode, WeatherKind } from '@u2ac/character-engine';
+import type { NoticeList, PackView, ProactiveLevel, SpeechMode, WeatherKind } from '@u2ac/character-engine';
 
 export type PackOutput = PackView | { warnings: string[] };
 export type DockSide = 'left' | 'right' | 'bottom';
@@ -17,6 +17,7 @@ export interface Prefs {
   docked: DockSide | null;
   keyboard_mode: boolean;
   speech_mode: SpeechMode;
+  proactive_level: ProactiveLevel;
   speech_address: string | null;
   click_through: boolean;
   features: FeatureFlags;

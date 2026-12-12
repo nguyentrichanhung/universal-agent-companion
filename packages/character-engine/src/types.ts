@@ -12,6 +12,7 @@ export type ToolCategory = 'read' | 'code_edit' | 'search' | 'shell' | 'test' | 
 export interface KeywordCue { event_id: string; ids: Keyword[] }
 export interface LiveContext { topic?: Topic; keyword_cue?: KeywordCue; tool_kind?: ToolKind; tool_run_id?: string; tool_category?: ToolCategory }
 export type SpeechMode = 'chatty' | 'quiet' | 'silent';
+export type ProactiveLevel = 'off' | 'light' | 'medium' | 'strong';
 export interface UiSnapshot {
   schema_version: '1.0';
   state: PresentationState;

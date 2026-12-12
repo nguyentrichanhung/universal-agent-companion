@@ -18,6 +18,16 @@ pub enum SpeechMode {
     Silent,
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProactiveLevel {
+    Off,
+    #[default]
+    Light,
+    Medium,
+    Strong,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Feature {
@@ -65,6 +75,7 @@ pub struct Prefs {
     pub docked: Option<DockSide>,
     pub keyboard_mode: bool,
     pub speech_mode: SpeechMode,
+    pub proactive_level: ProactiveLevel,
     pub speech_address: Option<String>,
     pub features: FeatureFlags,
     pub feature_consents: FeatureFlags,
@@ -86,6 +97,7 @@ impl Default for Prefs {
             docked: None,
             keyboard_mode: false,
             speech_mode: SpeechMode::default(),
+            proactive_level: ProactiveLevel::default(),
             speech_address: None,
             features: FeatureFlags::default(),
             feature_consents: FeatureFlags::default(),
@@ -209,6 +221,24 @@ fn update(path: &Path, change: impl FnOnce(Prefs) -> Prefs) -> io::Result<()> {
 mod tests {
     use super::*;
     use crate::test_dir::TestDir;
+
+    #[test]
+    fn proactive_level_defaults_round_trips_and_backs_up_invalid_prefs() {
+        let dir = TestDir::new();
+        let path = dir.path().join("prefs.json");
+        fs::write(&path, r#"{"scale":1.5}"#).unwrap();
+        let mut prefs = load(&path).unwrap();
+        assert_eq!(prefs.proactive_level, ProactiveLevel::Light);
+        prefs.proactive_level = ProactiveLevel::Strong;
+        save(&path, &prefs).unwrap();
+        assert!(fs::read_to_string(&path)
+            .unwrap()
+            .contains(r#""proactive_level": "strong""#));
+        assert_eq!(load(&path).unwrap().proactive_level, ProactiveLevel::Strong);
+        fs::write(&path, r#"{"proactive_level":"wild"}"#).unwrap();
+        assert_eq!(load(&path).unwrap().proactive_level, ProactiveLevel::Light);
+        assert!(path.with_extension("json.bak").exists());
+    }
 
     #[test]
     fn old_speech_prefs_defaults_and_round_trip() {
