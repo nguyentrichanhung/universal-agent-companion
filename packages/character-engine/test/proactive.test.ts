@@ -27,9 +27,9 @@ function seeded() {
 describe('ProactiveDirector', () => {
   it('emits nothing over two hours at off, including attention edges', () => {
     const { tick } = clock('off');
-    for (let t = 0; t <= 120 * minute; t += 1_000) {
-      expect(tick(t, { snapshot: { state: t % 2_000 ? 'waiting' : 'completed' } })).toBeNull();
-    }
+    for (let t = 0; t <= 120 * minute; t += 1_000) expect(tick(t)).toBeNull();
+    expect(tick(120 * minute + 1, { snapshot: { state: 'waiting', pending_approvals: 1 } })).toBeNull();
+    expect(tick(120 * minute + 2, { snapshot: { state: 'completed' } })).toBeNull();
   });
 
   it.each([['light', 5, 10], ['medium', 2, 4], ['strong', 1, 2]] as const)(
@@ -108,9 +108,10 @@ describe('ProactiveDirector', () => {
     const { director, tick } = clock('strong', () => 0);
     tick(0);
     director.touched(59_000);
-    expect(tick(60_000, { snapshot: { state: 'waiting' } })).toBeNull();
-    expect(tick(178_999, { snapshot: { state: 'completed' } })).toBeNull();
-    expect(tick(179_000, { snapshot: { state: 'completed' } })).toBeNull();
+    expect(tick(60_000)).toBeNull();
+    expect(tick(62_000, { snapshot: { state: 'waiting' } })).toBeNull();
+    expect(tick(178_999)).toBeNull();
+    expect(tick(179_000)).toBeNull();
     expect(tick(180_000, { snapshot: { state: 'waiting' } })).toBe('approach');
   });
 
@@ -124,6 +125,59 @@ describe('ProactiveDirector', () => {
     expect(tick(5, { walking: true, snapshot: { state: 'completed', pending_approvals: 0 } })).toBe('approach');
     expect(tick(6, { walking: true, snapshot: { state: 'completed' } })).toBeNull();
     expect(tick(7, { walking: true, snapshot: { pending_approvals: 1 } })).toBe('approach');
+  });
+
+  it.each(['waiting', 'completed'] as const)('uses initial %s as the attention baseline', state => {
+    const { tick } = clock('medium');
+    expect(tick(0, { snapshot: { state, pending_approvals: 1 } })).toBeNull();
+    expect(tick(1, { snapshot: { state, pending_approvals: 1 } })).toBeNull();
+    expect(tick(2, { snapshot: { state, pending_approvals: 2 } })).toBe('approach');
+  });
+
+  it('does not revive the old wander schedule after changing levels while walking', () => {
+    const { tick } = clock('light', () => 0);
+    expect(tick(0)).toBeNull();
+    expect(tick(240_000, { level: 'medium', walking: true })).toBeNull();
+    expect(tick(300_000)).toBeNull();
+    expect(tick(600_000)).toBe('wander');
+  });
+
+  it('starts a fresh idle schedule when the clock resets', () => {
+    const { tick } = clock('light', () => 0);
+    expect(tick(600_000)).toBeNull();
+    expect(tick(0)).toBeNull();
+    expect(tick(299_999)).toBeNull();
+    expect(tick(300_000)).toBe('wander');
+  });
+
+  it('restarts an active touch cooldown from the reset timestamp', () => {
+    const { director, tick } = clock('light', () => 0);
+    tick(600_000);
+    director.touched(610_000);
+    expect(tick(0)).toBeNull();
+    expect(tick(119_999, { snapshot: { state: 'waiting' } })).toBeNull();
+    expect(tick(120_000, { snapshot: { state: 'completed' } })).toBe('approach');
+  });
+
+  it('restarts the invite cooldown when touched first observes the clock reset', () => {
+    const { director, tick } = clock('strong', () => 0.55);
+    tick(600_000);
+    expect(tick(611_000)).toBe('invite');
+    director.touched(0);
+    expect(tick(120_000)).toBeNull();
+    expect(tick(131_000)).toBeNull();
+    expect(tick(30 * minute - 11_000)).toBe('wander');
+    expect(tick(30 * minute)).toBe('invite');
+  });
+
+  it('restarts a pending return-home deadline when the clock resets', () => {
+    const { tick } = clock('light', () => 0);
+    tick(600_000);
+    expect(tick(900_000)).toBe('wander');
+    expect(tick(901_000)).toBeNull();
+    expect(tick(0)).toBeNull();
+    expect(tick(7_999)).toBeNull();
+    expect(tick(8_000)).toBe('home');
   });
 
   it('discards blocked attention edges instead of replaying them', () => {

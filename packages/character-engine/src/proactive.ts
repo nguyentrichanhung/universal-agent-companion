@@ -27,15 +27,32 @@ export class ProactiveDirector {
   private returnHome?: { delay: number; due?: number };
   private quietUntil = -Infinity;
   private lastInvite = -Infinity;
+  private lastNow = -Infinity;
 
   constructor(private readonly rng: () => number) {}
 
+  /** Pass the same monotonic millisecond clock as tick (e.g. performance.now()). */
   touched(nowMs: number): void {
+    this.observeTime(nowMs);
     this.quietUntil = nowMs + 2 * minute;
     this.cycle = this.returnHome = undefined;
   }
 
+  private observeTime(nowMs: number): void {
+    if (nowMs < this.lastNow) {
+      this.cycle = undefined;
+      if (this.returnHome) this.returnHome.due = undefined;
+      this.quietUntil = this.lastNow < this.quietUntil ? nowMs + 2 * minute : -Infinity;
+      // Keep an invite that would still be on cooldown at Medium, even if the level changed.
+      this.lastInvite = this.lastNow - this.lastInvite < levels.medium.inviteMinutes * minute ? nowMs : -Infinity;
+    }
+    this.lastNow = nowMs;
+  }
+
+  /** Pass the same monotonic millisecond clock as touched; backwards time rebases schedules. */
   tick({ snapshot: { state, pending_approvals }, nowMs, level, reduced, docked, walking, speechSilent }: ProactiveInput): ProactiveIntent | null {
+    this.observeTime(nowMs);
+    if (this.cycle && this.cycle.level !== level) this.cycle = undefined;
     const edge = this.previous !== undefined && (
       (state !== this.previous.state && (state === 'waiting' || state === 'completed')) ||
       pending_approvals > this.previous.pending_approvals
@@ -69,9 +86,7 @@ export class ProactiveDirector {
     }
 
     const { min, max, slots, home, move, inviteMinutes } = levels[level];
-    if (this.cycle?.level !== level) {
-      this.cycle = { level, start: nowMs, duration: (min + (max - min) * this.rng()) * minute, slot: 0 };
-    }
+    this.cycle ??= { level, start: nowMs, duration: (min + (max - min) * this.rng()) * minute, slot: 0 };
 
     const { start, duration } = this.cycle;
     if (nowMs >= start + duration) {
