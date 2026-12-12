@@ -7,10 +7,10 @@ from unittest.mock import patch
 
 import check
 import numpy as np
+from limbs import arm, hand
 from lion_dance import BASELINE, COLUMNS, FRAMES, idle_frame
 from PIL import Image
-from walk_arms import upper_body
-from walk_standing import STRETCH, load, place_arm
+from walk_standing import gait
 
 
 class ClipDefectsTest(unittest.TestCase):
@@ -28,11 +28,11 @@ class ClipDefectsTest(unittest.TestCase):
                        (*leg, "legs/sandals: light halo", halo))
             if name == "walk":
                 defects += ((118, 129, "cheeks/jaw: transparent hole", (0, 0, 0, 0)),
-                            (116, 129, "cheeks/jaw: light halo", halo),
+                            (116, 130, "cheeks/jaw: light halo", halo),
                             (110, 145, "left shoulder/arm: transparent hole", (0, 0, 0, 0)),
                             (104, 143, "left shoulder/arm: light halo", halo),
                             (156, 157, "right shoulder/arm: transparent hole", (0, 0, 0, 0)),
-                            (162, 155, "right shoulder/arm: light halo", halo))
+                            (164, 155, "right shoulder/arm: light halo", halo))
             else:
                 defects += ((116, 140, "hands/cheeks: transparent hole", (0, 0, 0, 0)),
                             (116, 140, "hands/cheeks: light halo", halo))
@@ -202,27 +202,48 @@ class ClipDefectsTest(unittest.TestCase):
             with self.subTest(label=label), self.assertRaisesRegex(AssertionError, label):
                 check.check_decoded_budget(steady, transient)
 
-    def test_walk_fist_matches_donor_scale(self):
-        _, arms = upper_body(load(STRETCH))
-        # 512 px arm coordinates: wrist around row 382, shoulder pivot at row 315.
-        for arm in arms:
-            fist = arm[383:, :, 3] >= .65
-            self.assertTrue(fist[400 - 383].any(), "fist ends at the upper skirt")
-            width = int(fist.sum(axis=1).max())
-            self.assertGreaterEqual(width, 34)
-            self.assertLessEqual(width, 40)
+    def test_walk_keeps_legs_apart_and_swings_opposite_the_steps(self):
+        poses = [gait(i) for i in range(16)]
+        for i, joints in enumerate(poses):
+            for name, width in [('hip', 40), ('knee', 36), ('ankle', 46)]:
+                self.assertGreater(joints[f'{name} 1'][0] - joints[f'{name} 0'][0], width)
+            for name, xy in joints.items():
+                self.assertLess(np.linalg.norm(xy - poses[i-1][name]), 22, (i, name))
+        # Each hand comes in front of the skirt as the other side takes a step.
+        self.assertLess(poses[4]['grip 1'][0], poses[12]['grip 1'][0]-40)
+        self.assertGreater(poses[12]['grip 0'][0], poses[4]['grip 0'][0]+40)
 
-    def test_place_arm_rejects_visible_translucent_skin(self):
-        _, (arm, _) = upper_body(load(STRETCH))
-        core = arm[..., 3] >= .99
-        faded = arm.copy()
-        faded[core] *= .94
+    def test_detects_shaved_edges_even_if_flattened_joint_centre_survives(self):
+        for name, index, joints in [('walk', 0, {key: xy*.5 for key, xy in gait(0).items()}),
+                                    ('lion-dance', 21, check.lion_review_frames()[21][0])]:
+            with self.subTest(name=name), Image.open(check.PACK / f'assets/clips/{name}.webp') as sheet:
+                columns = sheet.width // 256
+                x, y = index % columns * 256, index // columns * 256
+                alpha = np.array(sheet.crop((x, y, x+256, y+256)).getchannel('A'))
+                check.check_shipped_joints(alpha, joints)
+                cx, cy = np.rint(joints['knee 0']).astype(int)
+                alpha[cy-1:cy+2, cx+5:cx+10] = 0
+                with self.assertRaisesRegex(AssertionError, 'thin joint'):
+                    check.check_shipped_joints(alpha, joints)
+
+    def test_walk_fist_matches_donor_scale(self):
+        fist, _ = hand()
+        width = int((fist[..., 3] >= .65).sum(axis=1).max())
+        self.assertGreaterEqual(width, 34)
+        self.assertLessEqual(width, 40)
+        for side in (0, 1):
+            shoulder, elbow, wrist = (gait(0)[f'{name} {side}'] for name in ('shoulder', 'elbow', 'wrist'))
+            length = np.linalg.norm(shoulder-elbow) + np.linalg.norm(wrist-elbow)
+            self.assertTrue(70 <= length <= 80)
+
+    def test_arm_rejects_visible_translucent_skin(self):
+        path = [gait(0)[f'{name} 0'] for name in ('shoulder', 'elbow', 'wrist', 'grip')]
+        faded = arm(*path)
         # An opaque backdrop would hide the bad alpha in the flattened sprite.
-        backdrop = arm.copy()
-        backdrop[..., 3] = 1
-        place_arm(backdrop, arm, core)
-        with self.assertRaisesRegex(AssertionError, "translucent arm"):
-            place_arm(backdrop, faded, core)
+        x, y = np.rint((path[0] + path[1]) * .5).astype(int)
+        faded[y, x] *= .94
+        with patch('limbs.stroke', return_value=faded), self.assertRaisesRegex(AssertionError, 'translucent arm'):
+            arm(*path)
 
     def test_standing_walk_alternates_passing_feet(self):
         with Image.open(check.PACK / "assets/clips/walk.webp") as sheet:

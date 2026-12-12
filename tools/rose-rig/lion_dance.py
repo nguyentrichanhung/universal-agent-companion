@@ -9,15 +9,29 @@ from pathlib import Path
 import cv2
 import numpy as np
 from build import PACK, SIZE  # pyright: ignore[reportAttributeAccessIssue]
-from check import CAPTURES, halo_pixels, premultiplied, render, warp
+from check import CAPTURES, premultiplied, render, warp
 from drawing import Drawing, paint
 from limbs import arm, hand, leg, sandal, sleeve, yoke
 from lion_head import GRIPS, cloth, lion
-from mesh_rig import Mesh, affine, joint_weights, point, segment, smooth, spring
-from PIL import Image, ImageDraw
+from mesh_rig import Mesh, affine, point, segment, smooth, spring
+from PIL import Image
 from scipy.interpolate import PchipInterpolator
-from walk_arms import clean_cheeks, upper_body
-from walk_standing import SKIRT, STRETCH, cut, load, over, rgba
+from standing import (
+    CHEST,
+    HIP_TARGETS,
+    NECK,
+    PELVIS,
+    SHOULDERS,
+    Dancer,
+    clean_cheeks,
+    clean_fringe,
+    joint_preview,
+    load,
+    neck_fill,
+    over,
+    rgba,
+    solid,
+)
 
 FRAME = 256
 FPS = 12
@@ -30,60 +44,10 @@ INK = '#693d38'
 GOLD = '#f7bd6b'
 
 
-@lru_cache(maxsize=1)
-def neck_fill():
-    d = Drawing((-23, -9, 23, 35))
-    d.ellipse((-19, -6, 20, 30), '#f2c5af')
-    d.ellipse((-17, -5, 14, 26), '#fad7c5')
-    return d.texture()
-
-
 def idle_frame():
     layers = json.loads((PACK / 'manifest.json').read_text())['motion']['rig']['layers']
     images = {layer['id'] if layer['id'] != 'eyes' else 'eyes-open': load(PACK / layer['asset']) for layer in layers}
     return Image.fromarray(render(layers, images)[0]).resize((FRAME, FRAME), Image.Resampling.LANCZOS)
-
-
-# Rig coordinates at 2× output resolution. The donor arm is initially hanging.
-PELVIS = (255, 345)
-CHEST = (258, 289)
-NECK = (268, 265)
-SHOULDERS = np.array([(209, 286), (309, 286)])
-HIP_TARGETS = np.array([(225, 395), (280, 395)])
-BACK = np.array([[.86, .012, 33], [0, .86, 4]])
-DRESS = np.array([[.91, .016, 13], [0, .93, 20]])
-
-
-def solid(vertices):
-    return np.ones((len(vertices), 1))
-
-
-def root_and_chains(vertices, centers, cutoff, halfband, spread):
-    """Blend a pinned root into neighboring trailing chains, not cut strips."""
-    x, y = vertices.T
-    chains = np.maximum(0., 1 - np.abs(x[:, None] - centers) / spread)
-    total = chains.sum(axis=1, keepdims=True)
-    chains /= np.maximum(total, 1e-9)
-    amount = smooth((y - cutoff) / halfband)[:, None] * (total > 0)
-    return np.column_stack((1 - amount, chains * amount))
-
-
-class Dancer:
-    def __init__(self):
-        stretch = load(STRETCH)
-        head, face_edge = clean_cheeks(load(PACK / 'assets/rig/head.webp'))
-        head = over(head, premultiplied(load(PACK / 'assets/rig/eyes-open.webp')))
-        # Clear the hidden old hand underpaint between the hair locks.
-        yy, xx = np.indices(SIZE)
-        throat = (yy > 309) & (xx >= 220 + .16 * (yy - 309)) & (xx <= 315 - .08 * (yy - 309))
-        head[throat] = 0
-        self.hair = Mesh(warp(head, BACK), lambda xy: root_and_chains(xy, [111, 178, 345, 408], 242, 92, 73))
-        self.face_edge = warp(face_edge, BACK)
-        torso, _ = upper_body(stretch)
-        self.torso = Mesh(warp(torso, BACK), lambda xy: joint_weights(xy[:, 1], [307], 22)[:, ::-1])
-        skirt = cut(stretch, SKIRT)
-        skirt *= np.clip((stretch[..., 0].astype(np.float32) - 113) / 50, 0, 1)[..., None]
-        self.skirt = Mesh(warp(skirt, DRESS), lambda xy: root_and_chains(xy, [157, 219, 281, 343], 325, 57, 68))
 
 
 # Frame, crouch, prop centre, scale and tilt; hand and elbow arcs in stage space.
@@ -223,17 +187,6 @@ def seated_meshes():
                  for image in (rgba(head), Image.fromarray(body)))
 
 
-def clean_fringe(frame):
-    # Repair pale donor fringe RGB without changing coverage.
-    pixels = np.array(frame)
-    rgb = pixels[..., :3]
-    foreground = pixels[..., 3] >= 200
-    for y, x in zip(*np.nonzero(halo_pixels(pixels)), strict=True):
-        patch = rgb[y - 1:y + 2, x - 1:x + 2][foreground[y - 1:y + 2, x - 1:x + 2]]
-        rgb[y, x] = patch[np.argmin(patch.min(axis=1))]
-    return Image.fromarray(pixels)
-
-
 def arm_face_overlap(arm, face):
     return int(np.count_nonzero((arm >= .50) & (face != 0)))
 
@@ -363,15 +316,7 @@ def previews(output, frames, joints, sheet):
         images = [Image.alpha_composite(Image.new('RGBA', frame.size, background), frame).convert('RGB') for frame in frames]
         images[0].save(output / f'task-17-lion-{name}.gif', save_all=True, append_images=images[1:],
                        duration=np.diff(ticks).tolist(), loop=0, disposal=2)
-    sample = (8, 11, 16, 26, 32, 50)
-    atlas = Image.new('RGBA', (192 * len(sample), 142 * 6), dark)
-    for col, index in enumerate(sample):
-        for row, name in enumerate(('shoulder 1', 'elbow 1', 'wrist 1', 'hip 0', 'knee 1', 'ankle 0')):
-            x, y = np.rint(joints[index][name]).astype(int)
-            crop = frames[index].crop((x - 32, y - 21, x + 32, y + 21)).resize((192, 126), Image.Resampling.NEAREST)
-            atlas.alpha_composite(crop, (192 * col, 142 * row))
-            ImageDraw.Draw(atlas).text((192 * col + 4, 142 * row + 126), f'{name}, frame {index}', fill=light)
-    atlas.save(output / 'task-17-joints-3x.png')
+    joint_preview(frames, joints, (8, 11, 16, 26, 32, 50), output / 'task-17-joints-3x.png')
     faces = Image.new('RGBA', (3*512, 360), light)
     for i, (mouth, blink) in enumerate(((0., 0.), (1., 0.), (.4, 1.))):
         layer = np.zeros((*SIZE, 4), dtype=np.float32)

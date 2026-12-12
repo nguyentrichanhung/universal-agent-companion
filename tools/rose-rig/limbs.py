@@ -40,6 +40,9 @@ def stroke(path, radii):
 def arm(shoulder, elbow, wrist, fist):
     path = np.array([shoulder, elbow, wrist, fist])
     layer = stroke(path, [11, 10.5, 10, 17])
+    silhouette = (layer[..., 3] > .5).astype(np.uint8)
+    core = cv2.erode(silhouette, np.ones((3, 3), np.uint8)) > 0
+    assert core.any() and np.all(layer[..., 3][core] >= .95), 'translucent arm interior'
     check_thickness(layer[..., 3], path[:3], [20, 20, 20])
     return layer
 

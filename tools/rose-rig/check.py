@@ -107,6 +107,14 @@ def check_clip(name, clip, idle_baseline):
         baselines.append(int(rows[-1]))
         for label, region in joins.items():
             check_join(frame[region], f"{name} frame {index} {label}")
+    if name == 'walk':
+        from walk_standing import draw_frames
+
+        # Exercise isolated joint and arm opacity checks as well as the flattened WebP.
+        for index, (_, joints) in enumerate(draw_frames()):
+            x, y = index % columns * size, index // columns * size
+            check_shipped_joints(rgba[y:y + size, x:x + size, 3], joints)
+        assert set(baselines) == {253}, 'walk: planted baseline shifted'
     low, high = min(baselines), max(baselines)
     assert high - low <= 2, f"{name}: planted foot varies by {high - low} px"
     assert max(abs(low - idle_baseline), abs(high - idle_baseline)) <= 2, f"{name}: foot jumps from idle"
@@ -129,6 +137,14 @@ def check_thickness(alpha, joints, source_widths):
         xx, yy = np.arange(np.ceil(x-r), x+r, dtype=int), np.arange(np.ceil(y-r), y+r, dtype=int)
         disk = (xx - x)**2 + (yy[:, None] - y)**2 <= r**2
         assert np.all(alpha[np.ix_(yy, xx)][disk] >= .95), f"thin joint at {x:.1f},{y:.1f}"
+
+
+def check_shipped_joints(alpha, joints):
+    # Anchors are halved from 512 coordinates; align pixel centres after downsampling.
+    names = ('shoulder', 'elbow', 'wrist', 'hip', 'knee', 'ankle')
+    for side in range(2):
+        points = np.array([joints[f'{name} {side}'] for name in names]) - .25
+        check_thickness(alpha / 255., points, (10, 10, 10, 20, 18, 15))
 
 
 def check_joint_seam(patch, label):
@@ -200,6 +216,8 @@ def check_lion_frame(frame, index, idle, review):
             patch = frame[seam].copy()
             patch[cloud[seam] > 0] = 0
             check_joint_seam(patch, f"{label} {name}")
+    if 'ankle 0' in joints:
+        check_shipped_joints(alpha, joints)
 
 
 def check_lion(clip, idle):
