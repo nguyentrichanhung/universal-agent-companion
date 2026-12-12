@@ -91,6 +91,38 @@ async function setup(pack = base, firstRoamListen?: Promise<void>, speechMode = 
   return { emit, roam, showBubble, root, rig, layers, badge, snapshot, prefs, director, domListeners, pageEvents, listenRoam, unlistenRoam };
 }
 
+it('plays two fidget loops and interrupts on interaction and ineligibility', async () => {
+  vi.spyOn(Math, 'random').mockReturnValue(0);
+  const time = vi.spyOn(performance, 'now').mockReturnValue(1000);
+  const realTimeout = globalThis.setTimeout;
+  let trigger: (() => void) | undefined;
+  vi.spyOn(globalThis, 'setTimeout').mockImplementation(((fn: () => void, delay?: number) => {
+    if (delay === 40000) trigger = fn;
+    return realTimeout(fn, delay);
+  }) as typeof setTimeout);
+  const fidgetPack: PackView = { ...base, motion: { ...motion, fidget: 'fidget', clips: {
+    fidget: { sheet: 'fidget.png', columns: 2, frames: 2, durations_ms: [100, 100], loop_mode: 'loop', anchor: [0, 0], locks: [] },
+  } } };
+  const { root, domListeners, emit, snapshot } = await setup(fidgetPack);
+  expect(trigger).toBeDefined();
+  time.mockReturnValue(41000);
+  trigger!();
+  await vi.waitFor(() => expect(root.dataset).toHaveProperty('fidget', 'clip'));
+  const raf = vi.mocked(requestAnimationFrame).mock.calls.at(-1)![0];
+  raf(41400);
+  expect(root.dataset).not.toHaveProperty('fidget');
+  time.mockReturnValue(81000);
+  trigger!();
+  await vi.waitFor(() => expect(root.dataset).toHaveProperty('fidget', 'clip'));
+  domListeners.get('pointerenter')!({ target: root, isTrusted: true });
+  expect(root.dataset).not.toHaveProperty('fidget');
+  domListeners.get('pointerleave')!({ target: root, isTrusted: true });
+  emit('snapshot', { ...snapshot, seq: 2, state: 'working' });
+  trigger!();
+  await Promise.resolve();
+  expect(root.dataset).not.toHaveProperty('fidget');
+});
+
 const started = (generation: number) => ({ generation, facing: 'left' as const, duration_ms: 1000 });
 
 it.each([

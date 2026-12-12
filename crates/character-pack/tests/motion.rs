@@ -39,6 +39,17 @@ fn schema_1_1_motion_pack_valid() {
 }
 
 #[test]
+fn fidget_references_existing_clip() {
+    let mut manifest: Value = serde_json::from_str(MANIFEST).unwrap();
+    manifest["motion"]["fidget"] = json!("walk");
+    assert!(load_manifest(&manifest.to_string()).is_ok());
+    manifest["motion"]["fidget"] = json!("missing");
+    assert!(load_manifest(&manifest.to_string())
+        .unwrap_err()
+        .contains("motion.fidget"));
+}
+
+#[test]
 fn motion_requires_1_1() {
     let mut manifest: Value = serde_json::from_str(MANIFEST).unwrap();
     manifest["schema_version"] = json!("1.0");

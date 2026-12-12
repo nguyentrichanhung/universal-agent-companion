@@ -119,6 +119,7 @@
     },
     "idle_rig": true,
     "walk": null,
+    "fidget": "fidget",
     "state_clips": {}
   },
   "poses": {

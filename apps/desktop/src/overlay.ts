@@ -1,7 +1,7 @@
 import { followTheme } from './theme';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import { clipFrameAt, evaluateRig, MotionClock, nextBlinkEdge, ExtendedCues, weatherEffect, LruCache, MAX_PARTICLES, particleBurst, inSpeechQuietHours, PoseDirector, ProactiveDirector, resolvePose, SnapshotGate, SpeechDirector, speechBlocked, tiltFor, zoneAt } from '@u2ac/character-engine';
+import { clipFrameAt, evaluateRig, MotionClock, nextBlinkEdge, FidgetScheduler, fidgetEligible, ExtendedCues, weatherEffect, LruCache, MAX_PARTICLES, particleBurst, inSpeechQuietHours, PoseDirector, ProactiveDirector, resolvePose, SnapshotGate, SpeechDirector, speechBlocked, tiltFor, zoneAt } from '@u2ac/character-engine';
 import type { ExtendedSpeechKey, GrowthSpeechKey, PackView, Reaction, RigLayerView, Shape, SpeechEvent, SpeechOffer, SpeechPrefs, UiSnapshot } from '@u2ac/character-engine';
 import { watchPack, watchPrefs, watchValue, watchWeather, type BubbleAck, type Feature, type Prefs, type WeatherView } from './ipc';
 import { growthEvent, watchGrowth } from './growth-ipc';
@@ -58,6 +58,13 @@ let avatarVisible = false;
 let clickThrough = false;
 const director = new PoseDirector();
 const proactive = new ProactiveDirector(Math.random);
+const fidget = new FidgetScheduler(Math.random);
+let fidgetTimer: ReturnType<typeof setTimeout> | undefined;
+let fidgetFrame: number | undefined;
+let fidgetToken = 0;
+let fidgetPlaying = false;
+let fidgetLoading = false;
+let pointerInside = false;
 const extendedCues = new ExtendedCues(id => director.hasKeywordPose(id));
 let appPrefs: Prefs | undefined;
 let weather: WeatherView | undefined;
@@ -197,6 +204,64 @@ function showWalk(started: RoamStarted) {
   }).catch(() => {}); // The decoded sheet is optional; keep the bob if it fails.
 }
 
+function stopFidget(redraw = true) {
+  fidgetToken++;
+  fidgetLoading = false;
+  fidget.cancel();
+  clearTimeout(fidgetTimer);
+  fidgetTimer = undefined;
+  if (fidgetFrame !== undefined) cancelAnimationFrame(fidgetFrame);
+  fidgetFrame = undefined;
+  if (!fidgetPlaying) return;
+  fidgetPlaying = false;
+  delete document.documentElement.dataset.fidget;
+  rigRoot.style.removeProperty('background-image');
+  rigRoot.style.removeProperty('background-size');
+  rigRoot.style.removeProperty('background-position');
+  if (redraw) render();
+}
+
+function syncFidget() {
+  const motion = pack?.motion;
+  const clip = motion?.fidget ? motion.clips[motion.fidget] : undefined;
+  const eligible = fidgetEligible({ state: snapshot?.state, level: appPrefs?.proactive_level,
+    clip: !!clip, visible: visibleWindow(), reduced: reducedMotion, docked: !!appPrefs?.docked || clickThrough,
+    walking: !!roaming || !!pendingRoam, interacting: dragging || buttonId !== undefined || pointerInside });
+  if (!eligible) { stopFidget(); return; }
+  if (fidgetPlaying || fidgetLoading || fidgetTimer !== undefined) return;
+  const now = performance.now();
+  const due = fidget.schedule(now, true)!;
+  const token = ++fidgetToken;
+  fidgetTimer = setTimeout(() => {
+    if (token !== fidgetToken) return;
+    fidgetTimer = undefined;
+    fidgetLoading = true;
+    void preload(clip!.sheet).then(() => {
+      if (token !== fidgetToken) return;
+      fidgetLoading = false;
+      stopRig();
+      fidgetPlaying = true;
+      document.documentElement.dataset.fidget = 'clip';
+      rigRoot.style.setProperty('background-image', `url(${JSON.stringify(clip!.sheet)})`);
+      rigRoot.style.setProperty('background-size', `${clip!.columns * 100}% ${clip!.columns * 100}%`);
+      const duration = clip!.durations_ms.reduce((a, b) => a + b, 0);
+      const began = performance.now();
+      const step = 100 / Math.max(1, clip!.columns - 1);
+      let lastFrame = -1;
+      const draw = (time: number) => {
+        if (time - began >= 2 * duration) { stopFidget(); return; }
+        const { index } = clipFrameAt({ ...clip!, loop_mode: 'loop' }, time - began);
+        if (index !== lastFrame) {
+          lastFrame = index;
+          rigRoot.style.setProperty('background-position', `${index % clip!.columns * step}% ${Math.floor(index / clip!.columns) * step}%`);
+        }
+        fidgetFrame = requestAnimationFrame(draw);
+      };
+      draw(began);
+    }).catch(() => { if (token === fidgetToken) { fidgetLoading = false; fidget.cancel(); render(); } });
+  }, Math.max(0, due - now));
+}
+
 function observeProactive(snapshot: UiSnapshot, level: Prefs['proactive_level']) {
   return proactive.tick({
     snapshot, nowMs: performance.now(), level, reduced: reducedMotion,
@@ -218,6 +283,7 @@ function tickProactive() {
   const request = { ended: new Map<number, RoamEnded['reason']>(), present: true,
     completeOnArrival: intent.kind === 'approach' && snapshot.state === 'completed' };
   pendingRoam = request;
+  stopFidget();
   const cancelling = intent.kind === 'approach' ? approachCancellation : undefined;
   approachCancellation = undefined;
   const start = () => invoke<RoamStarted>('roam', { kind: intent.kind });
@@ -304,7 +370,7 @@ function rigPose(rigLayers: RigLayerView[], tMs = rigClock.elapsed()) {
 }
 
 function startRig(rigLayers: RigLayerView[]) {
-  if (rigRunning || document.documentElement.dataset.walk === 'clip') return;
+  if (rigRunning || document.documentElement.dataset.walk === 'clip' || fidgetPlaying) return;
   rigRunning = true;
   const animate = !reducedMotion && rigLayers.some(({ role }) => role === 'body' || role === 'head' || role === 'tail');
   const draw = (maxStepMs?: number) => {
@@ -375,6 +441,7 @@ function renderRig(rigLayers: RigLayerView[], current: HTMLElement, place: () =>
 }
 
 function render() {
+  syncFidget();
   const kind = enabled('weather') && weather?.visible && snapshot?.source === 'live' ? weather.kind : null;
   director.setWeather(kind !== null, kind);
   renderWeather(weatherLayer, kind, weatherEffect(kind, snapshot?.state ?? 'idle', reducedMotion, visibleWindow()));
@@ -507,6 +574,7 @@ function update(next: UiSnapshot) {
     live.textContent = stateLabels[next.state];
   }
   snapshot = next;
+  syncFidget();
   const approachEdge = (previous?.state !== next.state && (next.state === 'waiting' || next.state === 'completed')) ||
     (previous !== undefined && next.pending_approvals > previous.pending_approvals);
   if (approachEdge) {
@@ -559,6 +627,7 @@ async function init() {
     updateMotion();
   });
   await watchPack((result) => {
+    stopFidget(false);
     suppressWalkPresentation();
     discardGrowth();
     stopRig();
@@ -621,6 +690,7 @@ function syncVisibility() {
   ticker = visible ? setInterval(() => { speech.tick(); tickProactive(); render(); }, 1000) : undefined;
   speech.update();
   if (!visible) {
+    stopFidget();
     suppressWalkPresentation();
     stopRig();
     rigClock.reset();
@@ -667,6 +737,7 @@ let dragged = false;
 let menuOrigin: [number, number] = [0.5, 0.5];
 
 function touchProactive() {
+  stopFidget();
   proactive.touched(performance.now());
   if (clearArrivalCompletion()) render();
 }
@@ -677,17 +748,19 @@ document.addEventListener('pointerdown', (event) => {
   // Invalidate queued native work immediately, not after crossing the drag threshold.
   if (dragging) cancelNativeDrag();
   buttonId = dragId = (dragId + 1) >>> 0;
+  syncFidget();
   buttonDown = sendButtonEdge(buttonId, true);
   press = [event.screenX, event.screenY];
   dragged = false;
 });
 document.addEventListener('pointerenter', (event) => {
   if (event.target !== document.documentElement || event.isTrusted === false || clickThrough || !visibleWindow()) return;
+  pointerInside = true;
   touchProactive();
   void invoke('cancel_roam').catch(() => {});
 }, true);
 document.addEventListener('pointerleave', (event) => {
-  if (event.target === document.documentElement) lookX = null;
+  if (event.target === document.documentElement) { pointerInside = false; lookX = null; syncFidget(); }
 }, true);
 document.addEventListener('pointermove', (event) => {
   if (event.isPrimary === false || event.isTrusted === false) return;
@@ -728,6 +801,7 @@ document.addEventListener('pointerup', (event) => {
 document.addEventListener('pointercancel', cancelPress);
 document.addEventListener('click', (event) => {
   if (dragged || event.button > 0 || event.isTrusted === false) return;
+  stopFidget();
   // The square canvas fills the square window (object-fit: contain).
   pat(event.clientX / innerWidth, event.clientY / innerHeight);
 });
@@ -738,8 +812,9 @@ function focusAvatar() {
 
 globalThis.addEventListener?.('focus', focusAvatar);
 document.addEventListener('keydown', (event) => {
-  if (event.isTrusted === false || !keyboardMode) return;
+  if (event.isTrusted === false) return;
   touchProactive();
+  if (!keyboardMode) return;
   const action = keyAction(event);
   // A GTK popup may leave focus on the webview, but no longer on its body.
   if (!action || (action.type !== 'release' && !document.body.matches(':focus'))) return;
@@ -792,6 +867,7 @@ function pat(x: number, y: number) {
 }
 document.addEventListener('contextmenu', (event) => {
   event.preventDefault();
+  if (event.isTrusted) stopFidget();
   if (event.isTrusted && clearArrivalCompletion()) render();
   if (Number.isFinite(event.clientX) && Number.isFinite(event.clientY)) {
     menuOrigin = [event.clientX / innerWidth, event.clientY / innerHeight];
@@ -819,6 +895,7 @@ function releasePress() {
   buttonDown = undefined;
   press = undefined;
   advanceDrop();
+  syncFidget();
 }
 
 function cancelPress() {
