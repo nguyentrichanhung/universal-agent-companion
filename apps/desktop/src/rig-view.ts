@@ -1,12 +1,11 @@
 import type { LayerPose, PackView, Pose } from '@u2ac/character-engine';
 
-export function layerTransform(p: LayerPose): string {
-  return `translate(${p.dx}px, ${p.dy}px) rotate(${p.rotateDeg}deg) scale(${p.sx}, ${p.sy})`;
+export function layerTransform(p: LayerPose, width: number): string {
+  const [a, b, c, d, e, f] = p.matrix;
+  return `matrix(${a}, ${b}, ${c}, ${d}, ${e * width}, ${f * width})`;
 }
 
-export function layerOrigin(p: LayerPose): string {
-  return `${p.pivot[0] * 100}% ${p.pivot[1] * 100}%`;
-}
+export function layerOrigin(_p: LayerPose): string { return '0 0'; }
 
 // Reduced motion still displays the rig; evaluateRig limits it to blinking.
 export function usesRig(pack: PackView | undefined, pose: Pose, _reduced: boolean): boolean {
@@ -17,8 +16,9 @@ export function usesRig(pack: PackView | undefined, pose: Pose, _reduced: boolea
 export interface RigView { show(poses: LayerPose[]): void; hide(): void; visible(): boolean }
 
 export function createRigView(root: HTMLElement): RigView & { prepare(poses: LayerPose[]): Promise<unknown>; clear(): void } {
-  const layers = new Map<string, { image: HTMLImageElement; previous?: LayerPose }>();
+  const layers = new Map<string, { image: HTMLImageElement; previous?: LayerPose; transform?: string }>();
   function paint(poses: LayerPose[]) {
+    const width = root.clientWidth;
     for (const p of poses) {
       let layer = layers.get(p.id);
       if (!layer) {
@@ -32,9 +32,9 @@ export function createRigView(root: HTMLElement): RigView & { prepare(poses: Lay
       const { image, previous } = layer;
       if (p.url !== previous?.url) image.src = p.url;
       if (p.z !== previous?.z) image.style.zIndex = String(p.z);
-      if (p.pivot[0] !== previous?.pivot[0] || p.pivot[1] !== previous?.pivot[1]) image.style.transformOrigin = layerOrigin(p);
-      if (p.rotateDeg !== previous?.rotateDeg || p.dx !== previous?.dx || p.dy !== previous?.dy
-        || p.sx !== previous?.sx || p.sy !== previous?.sy) image.style.transform = layerTransform(p);
+      if (!previous) image.style.transformOrigin = layerOrigin(p);
+      const transform = layerTransform(p, width);
+      if (transform !== layer.transform) image.style.transform = layer.transform = transform;
       if (p.hidden !== previous?.hidden) image.hidden = p.hidden;
       layer.previous = p;
     }
@@ -49,8 +49,8 @@ export function createRigView(root: HTMLElement): RigView & { prepare(poses: Lay
       layers.clear();
     },
     show(poses) {
-      paint(poses);
       if (root.hidden) root.hidden = false;
+      paint(poses);
     },
     hide() { if (!root.hidden) root.hidden = true; },
     visible: () => root.hidden === false,

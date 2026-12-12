@@ -137,7 +137,7 @@ function clearRig() {
 function rigPose(rigLayers: RigLayerView[]) {
   return evaluateRig(rigLayers, rigClock.elapsed(), {
     mood: performance.now() < happyUntil ? 'happy' : 'calm', lookX, reduced: reducedMotion,
-  }, Math.random);
+  }, Math.random, undefined, pack?.canvas.width);
 }
 
 function startRig(rigLayers: RigLayerView[]) {

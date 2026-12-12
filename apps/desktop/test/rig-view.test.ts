@@ -6,12 +6,12 @@ import { createRigView, layerOrigin, layerTransform, usesRig } from '../src/rig-
 
 const layer: LayerPose = {
   id: 'body', url: 'body.webp', z: 0, hidden: false, pivot: [0.5, 0.8],
-  rotateDeg: 5, dx: 2, dy: -1, sx: 1, sy: 1.01,
+  rotateDeg: 5, dx: 2, dy: -1, sx: 1, sy: 1.01, matrix: [1, 0, 0, 1, 0.1, -0.2],
 };
 
 it('formats the layer transform and normalized pivot as CSS', () => {
-  expect(layerTransform(layer)).toBe('translate(2px, -1px) rotate(5deg) scale(1, 1.01)');
-  expect(layerOrigin(layer)).toBe('50% 80%');
+  expect(layerTransform(layer, 256)).toBe('matrix(1, 0, 0, 1, 25.6, -51.2)');
+  expect(layerOrigin(layer)).toBe('0 0');
 });
 
 it('reuses layer nodes and makes no DOM writes for unchanged poses', () => {
@@ -19,7 +19,7 @@ it('reuses layer nodes and makes no DOM writes for unchanged poses', () => {
   const style = new Proxy({}, { set: write });
   const image = new Proxy({ style }, { set: write });
   const root = {
-    hidden: true, append: vi.fn(), ownerDocument: { createElement: vi.fn(() => image) },
+    hidden: true, clientWidth: 256, append: vi.fn(), ownerDocument: { createElement: vi.fn(() => image) },
   };
   const rig = createRigView(root as unknown as HTMLElement);
   rig.show([layer]);
@@ -30,6 +30,12 @@ it('reuses layer nodes and makes no DOM writes for unchanged poses', () => {
   expect(root.ownerDocument.createElement).toHaveBeenCalledExactlyOnceWith('img');
   expect(root.append).toHaveBeenCalledExactlyOnceWith(image);
   expect(write).not.toHaveBeenCalled();
+  rig.show([{ ...layer, matrix: [1, 0, 0, 1, 0.2, -0.2] }]);
+  expect(write).toHaveBeenCalledWith(style, 'transform', 'matrix(1, 0, 0, 1, 51.2, -51.2)', expect.anything());
+  write.mockClear();
+  root.clientWidth = 512;
+  rig.show([layer]);
+  expect(write).toHaveBeenCalledWith(style, 'transform', 'matrix(1, 0, 0, 1, 51.2, -102.4)', expect.anything());
 });
 
 const legacy = view as PackView;

@@ -14,6 +14,36 @@ function rig(): RigLayerView[] {
 const rng = () => 0.5;
 
 describe('motion', () => {
+  it('composes parent transforms around canvas pivots', () => {
+    const layers = rig();
+    const eyes = layers.find(l => l.id === 'eyes')!;
+    const head = layers.find(l => l.id === 'head')!;
+    const body = layers.find(l => l.id === 'body')!;
+    eyes.parent = 'head'; head.pivot = [0.5, 0.6];
+    const look = { ...inputs, lookX: 1 };
+    evaluateRig(layers, 1, look, rng);
+    let poses = evaluateRig(layers, 0, look, rng);
+    const point = (id: string, x: number, y: number) => {
+      const [a, b, c, d, e, f] = poses.find(p => p.id === id)!.matrix;
+      return [a*x + c*y + e, b*x + d*y + f];
+    };
+    expect(poses.find(p => p.id === 'head')!.rotateDeg).toBe(6);
+    expect(point('eyes', 0.5, 0.45)).toEqual(point('head', 0.5, 0.45));
+    expect(point('eyes', 0.5, 0.45)[0]).not.toBeCloseTo(0.5, 9);
+    head.parent = 'body'; body.pivot = [0.5, 0.98];
+    // Neutralise the head's local rotation by using a fresh rig with a zero target.
+    const fresh = layers.map(l => ({ ...l }));
+    poses = evaluateRig(fresh, 1000, { ...inputs, lookX: 0 }, rng);
+    expect(poses.find(p => p.id === 'body')!.sy).toBe(1.015);
+    const h = point('head', 0.5, 0.3), b = point('body', 0.5, 0.3);
+    expect(h[0]).toBeCloseTo(b[0], 9); expect(h[1]).toBeCloseTo(b[1], 9);
+    expect(poses.find(p => p.id === 'other')!.matrix).toEqual([1, 0, 0, 1, 0, 0]);
+    fresh.find(l => l.id === 'other')!.parent = 'missing';
+    expect(evaluateRig(fresh, 1000, inputs, rng).find(p => p.id === 'other')!.matrix).toEqual([1, 0, 0, 1, 0, 0]);
+    poses = evaluateRig(fresh, 1250, { ...inputs, reduced: true }, rng);
+    for (const p of poses) expect(p.matrix).toEqual([1, 0, 0, 1, 0, 0]);
+  });
+
   it('selects clip frames at boundaries and clamps once clips', () => {
     for (const [time, index] of [[0, 0], [99, 0], [100, 1], [299, 1], [300, 2], [400, 0]]) {
       expect(clipFrameAt(clip, time)).toEqual({ index, done: false });

@@ -1,6 +1,6 @@
 import type { ClipView, RigLayerView } from './types';
 
-export interface LayerPose { id: string; url: string; z: number; pivot: [number, number]; rotateDeg: number; dx: number; dy: number; sx: number; sy: number; hidden: boolean }
+export interface LayerPose { id: string; url: string; z: number; pivot: [number, number]; rotateDeg: number; dx: number; dy: number; sx: number; sy: number; hidden: boolean; matrix: [number, number, number, number, number, number] }
 export interface RigInputs { mood: 'calm' | 'happy'; lookX: number | null; reduced: boolean }
 
 export class MotionClock {
@@ -33,7 +33,7 @@ const headStates = new WeakMap<RigLayerView[], { angle: number; lastT: number }>
 
 export function testOnlyBlinkScheduleSize(rig: RigLayerView[]): number { return schedules.get(rig)?.starts.length ?? 0; }
 
-export function evaluateRig(rig: RigLayerView[], tMs: number, inputs: RigInputs, rng: () => number, locked?: ReadonlySet<string>): LayerPose[] {
+export function evaluateRig(rig: RigLayerView[], tMs: number, inputs: RigInputs, rng: () => number, locked?: ReadonlySet<string>, canvasSide = 512): LayerPose[] {
   let schedule = schedules.get(rig);
   if (!schedule) {
     schedule = { starts: [], next: 3000 + rng() * 3000, phase: rng() * 2 * Math.PI, retainedFrom: 0 };
@@ -71,8 +71,8 @@ export function evaluateRig(rig: RigLayerView[], tMs: number, inputs: RigInputs,
   if (tMs < head.lastT) head.angle = target;
   else head.angle += (target - head.angle) * (1 - Math.exp(-Math.min(tMs - head.lastT, 250) / 300));
   head.lastT = tMs;
-  return rig.map((layer): LayerPose => {
-    const pose: LayerPose = { id: layer.id, url: layer.role === 'eyes' ? layer.variants[blinking ? 'closed' : 'open'] : layer.asset, z: layer.z, pivot: layer.pivot, rotateDeg: 0, dx: 0, dy: 0, sx: 1, sy: 1, hidden: locked?.has(layer.id) ?? false };
+  const poses = rig.map((layer): LayerPose => {
+    const pose: LayerPose = { id: layer.id, url: layer.role === 'eyes' ? layer.variants[blinking ? 'closed' : 'open'] : layer.asset, z: layer.z, pivot: layer.pivot, rotateDeg: 0, dx: 0, dy: 0, sx: 1, sy: 1, hidden: locked?.has(layer.id) ?? false, matrix: [1, 0, 0, 1, 0, 0] };
     if (!inputs.reduced) {
       if (layer.role === 'body') pose.sy = 1 + 0.015 * Math.sin(2 * Math.PI * tMs / 4000);
       if (layer.role === 'head') pose.rotateDeg = head.angle;
@@ -82,5 +82,26 @@ export function evaluateRig(rig: RigLayerView[], tMs: number, inputs: RigInputs,
       }
     }
     return pose;
-  }).sort((a, b) => a.z - b.z);
+  });
+  const byId = new Map(poses.map(p => [p.id, p]));
+  const parents = new Map(rig.map(layer => [layer.id, layer.parent]));
+  const composed = new Set<string>();
+  function compose(p: LayerPose): void {
+    if (composed.has(p.id)) return;
+    const parent = byId.get(parents.get(p.id) ?? '');
+    if (parent) compose(parent);
+    const angle = p.rotateDeg * Math.PI / 180;
+    const a = Math.cos(angle) * p.sx, b = Math.sin(angle) * p.sx;
+    const c = angle === 0 ? 0 : -Math.sin(angle) * p.sy, d = Math.cos(angle) * p.sy;
+    const [x, y] = p.pivot;
+    const e = x + p.dx / canvasSide - a * x - c * y;
+    const f = y + p.dy / canvasSide - b * x - d * y;
+    if (parent) {
+      const [A, B, C, D, E, F] = parent.matrix;
+      p.matrix = [A*a + C*b, B*a + D*b, A*c + C*d, B*c + D*d, A*e + C*f + E, B*e + D*f + F];
+    } else p.matrix = [a, b, c, d, e, f];
+    composed.add(p.id);
+  }
+  for (const pose of poses) compose(pose);
+  return poses.sort((a, b) => a.z - b.z);
 }
