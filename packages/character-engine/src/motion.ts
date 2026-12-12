@@ -27,19 +27,32 @@ export function clipFrameAt(clip: ClipView, elapsedMs: number): { index: number;
   return { index: clip.frames - 1, done: false };
 }
 
-interface BlinkSchedule { starts: number[]; next: number; phase: number }
+interface BlinkSchedule { starts: number[]; next: number; phase: number; retainedFrom: number }
 const schedules = new WeakMap<RigLayerView[], BlinkSchedule>();
+const headStates = new WeakMap<RigLayerView[], { angle: number; lastT: number }>();
+
+export function testOnlyBlinkScheduleSize(rig: RigLayerView[]): number { return schedules.get(rig)?.starts.length ?? 0; }
 
 export function evaluateRig(rig: RigLayerView[], tMs: number, inputs: RigInputs, rng: () => number, locked?: ReadonlySet<string>): LayerPose[] {
   let schedule = schedules.get(rig);
   if (!schedule) {
-    schedule = { starts: [], next: 3000 + rng() * 3000, phase: rng() * 2 * Math.PI };
+    schedule = { starts: [], next: 3000 + rng() * 3000, phase: rng() * 2 * Math.PI, retainedFrom: 0 };
     schedules.set(rig, schedule);
   }
+  if (tMs < schedule.retainedFrom) {
+    schedule.starts = [];
+    schedule.next = tMs + 3000 + rng() * 3000;
+    schedule.retainedFrom = tMs;
+  }
+  schedule.retainedFrom = Math.max(schedule.retainedFrom, tMs - 1000);
+  schedule.starts = schedule.starts.filter((start) => start + 120 >= schedule.retainedFrom);
   while (schedule.next <= tMs) {
     let start = schedule.next;
-    schedule.starts.push(start);
-    if (rng() < 0.15) { start += 220; schedule.starts.push(start); }
+    if (start + 120 >= schedule.retainedFrom) schedule.starts.push(start);
+    if (rng() < 0.15) {
+      start += 220;
+      if (start + 120 >= schedule.retainedFrom) schedule.starts.push(start);
+    }
     schedule.next = start + 3000 + rng() * 3000;
   }
   let low = 0, high = schedule.starts.length;
@@ -49,11 +62,20 @@ export function evaluateRig(rig: RigLayerView[], tMs: number, inputs: RigInputs,
     else high = mid;
   }
   const blinking = low > 0 && tMs < schedule.starts[low - 1] + 120;
+  const target = inputs.lookX === null ? 3 * Math.sin(2 * Math.PI * tMs / 8000 + schedule.phase) : 6 * inputs.lookX;
+  let head = headStates.get(rig);
+  if (!head) {
+    head = { angle: 0, lastT: tMs };
+    headStates.set(rig, head);
+  }
+  if (tMs < head.lastT) head.angle = target;
+  else head.angle += (target - head.angle) * (1 - Math.exp(-Math.min(tMs - head.lastT, 250) / 300));
+  head.lastT = tMs;
   return rig.map((layer): LayerPose => {
     const pose: LayerPose = { id: layer.id, url: layer.role === 'eyes' ? layer.variants[blinking ? 'closed' : 'open'] : layer.asset, z: layer.z, pivot: layer.pivot, rotateDeg: 0, dx: 0, dy: 0, sx: 1, sy: 1, hidden: locked?.has(layer.id) ?? false };
     if (!inputs.reduced) {
       if (layer.role === 'body') pose.sy = 1 + 0.015 * Math.sin(2 * Math.PI * tMs / 4000);
-      if (layer.role === 'head') pose.rotateDeg = inputs.lookX === null ? 3 * Math.sin(2 * Math.PI * tMs / 8000 + schedule.phase) : 6 * inputs.lookX * (1 - Math.exp(-Math.max(0, tMs) / 1000));
+      if (layer.role === 'head') pose.rotateDeg = head.angle;
       if (layer.role === 'tail') {
         const phase = (Math.max(0, tMs) % 2000) / 2000;
         pose.rotateDeg = (inputs.mood === 'happy' ? 14 : 8) * Math.exp(-phase) * Math.sin(2 * Math.PI * phase);

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { MotionClock, clipFrameAt, evaluateRig } from '../src';
 import type { ClipView, RigInputs, RigLayerView } from '../src';
+import { testOnlyBlinkScheduleSize } from '../src/motion';
 
 const clip: ClipView = { sheet: 'sheet', columns: 2, frames: 3, durations_ms: [100, 200, 100], loop_mode: 'loop', anchor: [0, 0], locks: [] };
 const inputs: RigInputs = { mood: 'calm', lookX: null, reduced: false };
@@ -64,7 +65,6 @@ describe('motion', () => {
     const layers = rig();
     const eye = (time: number) => evaluateRig(layers, time, inputs, () => 0).find((p) => p.id === 'eyes')!.url;
     expect([eye(3000), eye(3120), eye(3220), eye(3340), eye(6219), eye(6220)]).toEqual(['closed.png', 'open.png', 'closed.png', 'open.png', 'open.png', 'closed.png']);
-    expect(eye(3220)).toBe('closed.png');
   });
 
   it('bounds head and tail motion and preserves blinking under reduced motion', () => {
@@ -82,7 +82,42 @@ describe('motion', () => {
       blinked ||= reduced.find((p) => p.id === 'eyes')!.url === 'closed.png';
     }
     expect(blinked).toBe(true);
-    expect(evaluateRig(layers, 8000, { ...inputs, lookX: 1 }, rng).find((p) => p.id === 'head')!.rotateDeg).toBeCloseTo(6, 1);
+    let angle = 0;
+    for (let t = 8000; t <= 10_000; t += 16) {
+      angle = evaluateRig(layers, t, { ...inputs, lookX: 1 }, rng).find((p) => p.id === 'head')!.rotateDeg;
+      expect(angle).toBeLessThanOrEqual(6);
+    }
+    expect(angle).toBeGreaterThan(5);
+  });
+
+  it('smooths a head direction change after a long run and snaps on reset', () => {
+    const layers = rig();
+    const head = (t: number, lookX: number) => evaluateRig(layers, t, { ...inputs, lookX }, rng).find((p) => p.id === 'head')!.rotateDeg;
+    for (let t = 0; t <= 60_000; t += 16) head(t, -1);
+    expect(head(60_016, 1)).toBeLessThan(0);
+    let angle = 0;
+    for (let t = 60_032; t <= 62_016; t += 16) {
+      angle = head(t, 1);
+      expect(Math.abs(angle)).toBeLessThanOrEqual(6);
+    }
+    expect(angle).toBeGreaterThan(5);
+    expect(head(0, -1)).toBe(-6);
+    expect(head(10_000, 1)).toBeCloseTo(-6 + 12 * (1 - Math.exp(-250 / 300)));
+  });
+
+  it('keeps the blink schedule bounded over 24 hours and still blinks', () => {
+    const layers = rig().filter((layer) => layer.role === 'eyes');
+    let maxSize = 0, finalBlinks = 0;
+    for (let t = 0; t <= 86_400_000; t += 100) {
+      const eye = evaluateRig(layers, t, inputs, () => 0)[0];
+      maxSize = Math.max(maxSize, testOnlyBlinkScheduleSize(layers));
+      if (t >= 86_340_000 && eye.url === 'closed.png') finalBlinks++;
+    }
+    expect(maxSize).toBeLessThanOrEqual(3);
+    expect(finalBlinks).toBeGreaterThan(0);
+    expect(evaluateRig(layers, 0, inputs, rng)[0].url).toBe('open.png');
+    expect(testOnlyBlinkScheduleSize(layers)).toBe(0);
+    expect(evaluateRig(layers, 4500, inputs, rng)[0].url).toBe('closed.png');
   });
 
   it('sorts each layer once and hides only locked layers', () => {
