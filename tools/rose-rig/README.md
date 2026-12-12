@@ -44,8 +44,10 @@ tham chiếu trên ảnh 512 px (tay 20 px; chân 40, 36, 30 px).
 
 `lion_dance.py` giữ đầu và mắt của rig, áo và váy `daily-stretch`. `lion_head.py`
 vẽ đầu lân, gương trán, mi mắt, hàm, râu, tai và khăn riêng. Tay phải kéo lân
-từ bên hông; hai tay nâng trên thanh nắm. Đầu lân lớn dần theo quỹ đạo tay,
-không đổi ảnh hay độ trong suốt. Hông dẫn nhịp; lò xo kéo trễ tóc, bèo, tai,
+từ sau tóc, xoay đầu lân từ góc nghiêng về phía trước rồi hai tay nâng bằng
+quai vải. Giữ nguyên tỉ lệ; khi xoay, hình chiếu mặt trước hẹp đi và lộ mặt
+bên. Đổi thứ tự vẽ khi đầu lân đã qua mép tóc. Tính khuỷu tay từ vai và điểm
+nắm với chiều dài cố định (61, 59 và 14 px đến giữa bàn tay). Hông dẫn nhịp; lò xo kéo trễ tóc, bèo, tai,
 râu và khăn. Khung đầu và cuối trùng hình nghỉ.
 
 ```sh

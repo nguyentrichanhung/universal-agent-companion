@@ -10,7 +10,7 @@ python3 tools/rose-rig/fidget.py
 python3 tools/rose-rig/check.py
 ```
 
-- `walk_standing.py` và múa lân dùng chung `standing.py` (ghép đầu, tóc và mắt của rig với áo và váy `daily-stretch`, nối lại má, cằm và tóc dưới tay áo) và `limbs.py` (vẽ tay, chân, nắm tay, vai bèo và dép). Giữ bề rộng khớp bằng nét tròn, không ép hai xương vào nhau khi gập. Vai, khuỷu và cổ tay dẫn nắm tay theo cung ngược chân bước. Khi một dép ở trên không, dép còn lại đứng yên tại hàng 253. Bản gốc hướng phải; overlay lật ngang khi đi trái.
+- `walk_standing.py` và múa lân dùng chung `standing.py` (ghép đầu, tóc và mắt của rig với áo và váy `daily-stretch`, nối lại má, cằm và tóc dưới tay áo) và `limbs.py` (vẽ tay, chân, nắm tay, dép và ghép bèo vai từ `work-boss`). Giữ bề rộng khớp bằng nét tròn, không ép hai xương vào nhau khi gập. Cánh tay đánh ngược nhịp bước, bàn tay thả lỏng. Mỗi chân lăn từ gót tới mũi, nhấc qua chân trụ rồi vươn tới trước. Hông chuyển trọng lượng sang chân trụ, đế dép trụ giữ hàng 253. Bản gốc hướng phải; overlay lật ngang khi đi trái.
 - `fidget.py` giữ chuỗi nhúc nhích khi ngồi: cắt cẳng chân và dép, nối nếp váy bên dưới rồi nhấc chân xen kẽ. Đây là clip fidget khi rảnh.
 
 Bản múa lân dùng [cùng rig](../README.md#tái-tạo-múa-lân); không tạo lại walk/fidget khi tạo sheet lân.

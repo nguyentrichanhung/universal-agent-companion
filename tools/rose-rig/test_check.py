@@ -7,10 +7,10 @@ from unittest.mock import patch
 
 import check
 import numpy as np
-from limbs import arm, hand
+from limbs import arm, hand, relaxed_hand
 from lion_dance import BASELINE, COLUMNS, FRAMES, idle_frame
 from PIL import Image
-from walk_standing import gait
+from walk_standing import foot_roll, gait
 
 
 class ClipDefectsTest(unittest.TestCase):
@@ -20,7 +20,7 @@ class ClipDefectsTest(unittest.TestCase):
             clip = clips[name]
             # Frame 8: the leg edge and hand/cheek seam have both pale and dark neighbours.
             rim = (145, 250) if name == "walk" else (139, 251)
-            leg = (101, 220) if name == "walk" else (100, 239)
+            leg = (104, 223) if name == "walk" else (100, 239)
             halo = (255, 255, 255, 190)
             defects = ((sandal_x, 247, "legs/sandals: transparent hole", (0, 0, 0, 0)),
                        (111, 221, "legs/sandals: transparent hole", (0, 0, 0, 0)),
@@ -30,9 +30,9 @@ class ClipDefectsTest(unittest.TestCase):
                 defects += ((118, 129, "cheeks/jaw: transparent hole", (0, 0, 0, 0)),
                             (116, 130, "cheeks/jaw: light halo", halo),
                             (110, 145, "left shoulder/arm: transparent hole", (0, 0, 0, 0)),
-                            (104, 143, "left shoulder/arm: light halo", halo),
+                            (103, 142, "left shoulder/arm: light halo", halo),
                             (156, 157, "right shoulder/arm: transparent hole", (0, 0, 0, 0)),
-                            (164, 155, "right shoulder/arm: light halo", halo))
+                            (159, 151, "right shoulder/arm: light halo", halo))
             else:
                 defects += ((116, 140, "hands/cheeks: transparent hole", (0, 0, 0, 0)),
                             (116, 140, "hands/cheeks: light halo", halo))
@@ -54,7 +54,8 @@ class ClipDefectsTest(unittest.TestCase):
             for key in ('right', 'left', 'centre'):
                 delta = np.linalg.norm(getattr(after, key) - getattr(before, key))
                 self.assertLess(delta, 43, (i, key))  # 21.5 px in a 256 px cell
-            self.assertLess(abs(after.size - before.size), .125, i)
+            self.assertLess(np.linalg.norm(after.elbows - before.elbows, axis=1).max(), 43, i)
+            self.assertLess(abs(after.yaw - before.yaw), .32, i)
 
     def test_lion_rejects_wrong_grid_or_timing(self):
         idle = np.asarray(idle_frame())
@@ -207,11 +208,43 @@ class ClipDefectsTest(unittest.TestCase):
         for i, joints in enumerate(poses):
             for name, width in [('hip', 40), ('knee', 36), ('ankle', 46)]:
                 self.assertGreater(joints[f'{name} 1'][0] - joints[f'{name} 0'][0], width)
+            for side in range(2):
+                chain = [joints[f'{name} {side}'] for name in ('shoulder', 'elbow', 'wrist', 'grip')]
+                np.testing.assert_allclose(np.linalg.norm(np.diff(chain, axis=0), axis=1), [41, 33, 15], rtol=.03)
             for name, xy in joints.items():
                 self.assertLess(np.linalg.norm(xy - poses[i-1][name]), 22, (i, name))
-        # Each hand comes in front of the skirt as the other side takes a step.
-        self.assertLess(poses[4]['grip 1'][0], poses[12]['grip 1'][0]-40)
-        self.assertGreater(poses[12]['grip 0'][0], poses[4]['grip 0'][0]+40)
+        for i, side in ((0, 0), (8, 1)):
+            push, passing, contact = poses[i], poses[i+4], poses[(i+8)%16]
+            foot, hand = f'ankle {side}', f'grip {side}'
+            self.assertGreater(foot_roll(i*np.pi/8, 2*side-1), .2)
+            self.assertLess(foot_roll((i+8)*np.pi/8, 2*side-1), -.2)
+            self.assertGreater(contact[foot][0] - push[foot][0], 32)
+            self.assertGreater(push[hand][0] - contact[hand][0], 40)
+            self.assertLess(push[foot][0], passing[foot][0])
+            self.assertLess(passing[foot][0], contact[foot][0])
+            self.assertGreater(push[hand][0], passing[hand][0])
+            self.assertGreater(passing[hand][0], contact[hand][0])
+            self.assertLess(passing[foot][1], contact[foot][1]-15)
+            centre = np.mean([passing[f'hip {j}'][0] for j in range(2)])
+            self.assertLess(abs(centre - passing[f'ankle {1-side}'][0]), 40)
+
+    def test_lion_rigid_arms_grip_and_constant_prop_height(self):
+        from lion_dance import FPS, stage
+        from lion_head import GRIPS
+        from mesh_rig import point
+
+        reference = None
+        for i in range(3, FRAMES-3):
+            pose = stage(i / FPS)
+            self.assertAlmostEqual(np.linalg.norm(pose.prop()[:2, 1]), .56)
+            for side, grip in enumerate((pose.left, pose.right)):
+                chain = [pose.shoulders[side], pose.elbows[side], pose.wrists[side], grip]
+                lengths = np.linalg.norm(np.diff(chain, axis=0), axis=1)
+                if reference is None:
+                    reference = lengths
+                np.testing.assert_allclose(lengths, reference, rtol=.03, err_msg=f'{i} arm {side}')
+                if min(i, FRAMES-1-i) >= (16, 6)[side]:
+                    np.testing.assert_allclose(grip, point(pose.prop(), GRIPS[side]), atol=.01)
 
     def test_detects_shaved_edges_even_if_flattened_joint_centre_survives(self):
         for name, index, joints in [('walk', 0, {key: xy*.5 for key, xy in gait(0).items()}),
@@ -226,11 +259,13 @@ class ClipDefectsTest(unittest.TestCase):
                 with self.assertRaisesRegex(AssertionError, 'thin joint'):
                     check.check_shipped_joints(alpha, joints)
 
-    def test_walk_fist_matches_donor_scale(self):
+    def test_grip_is_small_and_walk_uses_a_relaxed_hand(self):
         fist, _ = hand()
         width = int((fist[..., 3] >= .65).sum(axis=1).max())
-        self.assertGreaterEqual(width, 34)
-        self.assertLessEqual(width, 40)
+        self.assertGreaterEqual(width, 25)
+        self.assertLessEqual(width, 31)
+        relaxed, _ = relaxed_hand()
+        self.assertFalse(np.array_equal(relaxed, fist))
         for side in (0, 1):
             shoulder, elbow, wrist = (gait(0)[f'{name} {side}'] for name in ('shoulder', 'elbow', 'wrist'))
             length = np.linalg.norm(shoulder-elbow) + np.linalg.norm(wrist-elbow)

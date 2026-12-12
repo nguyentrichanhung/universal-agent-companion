@@ -7,7 +7,7 @@ import numpy as np
 from build import PACK, SIZE  # pyright: ignore[reportAttributeAccessIssue]
 from check import CAPTURES, warp
 from drawing import paint
-from limbs import arm, hand, leg, sandal, sleeve, yoke
+from limbs import arm, leg, relaxed_hand, sandal, sleeve, yoke
 from mesh_rig import affine, point
 from PIL import Image, ImageOps
 from standing import (
@@ -27,11 +27,18 @@ from standing import (
 
 def transforms(phase):
     sway = np.sin(phase)
-    bob = 3*np.sin(2*phase + .5)
-    pelvis = affine(PELVIS, .038*sway, (6*sway, bob))
-    chest = pelvis @ affine(CHEST, -.065*sway, (-3*sway, 0))
-    head = chest @ affine(NECK, .037*np.sin(phase-.6), (0, 4))
+    # Sink into contact, rise as the free foot passes, twist against the hips.
+    bob = 4*np.cos(2*phase-.55)
+    pelvis = affine(PELVIS, .042*sway, (3+14*sway, bob))
+    chest = pelvis @ affine(CHEST, -.073*sway, (3-6*sway, 0))
+    head = chest @ affine(NECK, .038*np.sin(phase-.6), (5, 4))
     return pelvis, chest, head
+
+
+def foot_roll(phase, sign):
+    # In screen space the toe points right. Rotate off the heel onto the toe.
+    reach = sign*np.cos(phase)
+    return -.31*reach**3
 
 
 def gait(i):
@@ -39,19 +46,20 @@ def gait(i):
     pelvis, chest, _ = transforms(phase)
     joints = {}
     for side, sign in enumerate((-1, 1)):
-        swing = sign*np.sin(phase)
-        passing = max(0., -swing)
+        reach = sign*np.cos(phase)
+        passing = max(0., -sign*np.sin(phase))
         hip = point(pelvis, HIP_TARGETS[side])
-        # The load-bearing sandal is fixed; only the free toe describes an arc.
-        ankle = np.array([255 + sign*41 - 18*passing*np.cos(phase)*(-sign), 475 - 23*passing**2])
-        knee = (hip+ankle)*.5 + [sign*(3+8*passing)+2*passing, -2*passing]
-        shoulder = point(chest, SHOULDERS[side])
-        angle = .46-.36*swing
-        lower = .24-.64*swing
-        elbow = shoulder + [sign*41*np.sin(angle), 41*np.cos(angle)]
-        axis = np.array([sign*np.sin(lower), np.cos(lower)])
+        roll = foot_roll(phase, sign)
+        ankle = np.array([256 + sign*48 + 18*reach, 475 - 23*passing**2 - 5*abs(roll) + 2*max(0., reach)**3])
+        knee = (hip+ankle)*.5 + [sign*3+8*passing, -3*passing]
+        shoulder = point(chest, SHOULDERS[side]) + [0, -3*sign]
+        # The far hand recedes outside the skirt as the near hand reaches forward.
+        angle = sign*.19 - .34*reach - .24
+        lower = sign*.13 - .53*reach + .36
+        elbow = shoulder + 41*np.array([np.sin(angle), np.cos(angle)])
+        axis = np.array([np.sin(lower), np.cos(lower)])
         wrist = elbow + 33*axis
-        grip = wrist + 16*axis
+        grip = wrist + 15*axis
         for name, xy in zip(('hip', 'knee', 'ankle', 'shoulder', 'elbow', 'wrist', 'grip'),
                             (hip, knee, ankle, shoulder, elbow, wrist, grip), strict=True):
             joints[f'{name} {side}'] = xy
@@ -59,7 +67,7 @@ def gait(i):
 
 
 def draw_frames():
-    body = Dancer()
+    body = Dancer(walking=True)
     frames = []
     for i in range(16):
         phase = i*np.pi/8
@@ -72,8 +80,8 @@ def draw_frames():
         for side, sign in enumerate((-1, 1)):
             hip, knee, ankle = (joints[f'{name} {side}'] for name in ('hip', 'knee', 'ankle'))
             canvas = over(canvas, leg(hip, knee, ankle))
-            roll = -.33*sign*max(0., -sign*np.sin(phase))*np.cos(phase+.42)
-            paint(canvas, sandal(), affine((0, 0), roll, ankle) @ np.diag([-sign, 1, 1]))
+            roll = foot_roll(phase, sign)
+            paint(canvas, sandal(), affine((0, 0), roll, ankle) @ np.array([[-.94*sign, .19, 0], [0, 1, 0], [0, 0, 1]]))
         skirt = [pelvis @ affine((x, 337), -.055*trail) for x in (157, 219, 281, 343)]
         body.skirt.draw(canvas, [pelvis, *skirt])
         paint(canvas, neck_fill(), head @ affine((0, 0), offset=(267, 253)))
@@ -85,9 +93,9 @@ def draw_frames():
             layer = arm(shoulder, elbow, wrist, grip)
             canvas = over(canvas, layer)
             direction = elbow-shoulder
-            paint(canvas, sleeve(), affine((0, 0), np.arctan2(-direction[0], direction[1]), shoulder))
+            paint(canvas, sleeve(), affine((0, 0), -.2*direction[0]/45, shoulder) @ np.diag([1-2*side, 1, 1]))
             curl = np.arctan2(wrist[0]-grip[0], grip[1]-wrist[1])
-            paint(canvas, hand(), affine((0, 0), curl, grip) @ np.diag([sign, -1, 1]))
+            paint(canvas, relaxed_hand(), affine((0, 0), curl, grip) @ np.diag([-sign, 1, 1]))
         frame = rgba(canvas).resize((256, 256), Image.Resampling.LANCZOS)
         box = frame.getchannel('A').getbbox()
         assert box is not None

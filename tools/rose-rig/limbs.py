@@ -39,7 +39,7 @@ def stroke(path, radii):
 
 def arm(shoulder, elbow, wrist, fist):
     path = np.array([shoulder, elbow, wrist, fist])
-    layer = stroke(path, [11, 10.5, 10, 17])
+    layer = stroke(path, [11, 10.5, 10, 9])
     silhouette = (layer[..., 3] > .5).astype(np.uint8)
     core = cv2.erode(silhouette, np.ones((3, 3), np.uint8)) > 0
     assert core.any() and np.all(layer[..., 3][core] >= .95), 'translucent arm interior'
@@ -74,32 +74,46 @@ def sandal():
 
 @lru_cache(maxsize=1)
 def hand():
-    d = Drawing((-22, -23, 22, 24))
-    d.path((-16, 4), [((-21, -14), (-9, -16), (1, -16)), ((20, -17), (21, 7), (11, 13)),
-                      ((1, 21), (-14, 17), (-16, 4))], '#f9bfaa', '#753c33', 1.8)
-    d.ellipse((-15, -14, 15, 12), '#ffe1cf')
-    for x in (-8, -1, 6):
-        d.path((x-1, -14), [((x+1, -10), (x+1, -8), (x+1, -5))], None, '#bd7b68', 1.3)
-    d.path((10, 8), [((3, 16), (-11, 9), (-7, 3)), ((-4, -2), (3, 5), (9, 3))], '#ffdfca', '#ad6757', 1.4)
+    # The knuckles wrap over the silk loop. Shadow sits below, not across the palm.
+    d = Drawing((-19, -20, 20, 20))
+    d.path((-13, 6), [((-16, -3), (-14, -11), (-10, -12)), ((-5, -17), (6, -16), (11, -11)),
+                      ((18, -7), (15, 8), (10, 11)), ((5, 15), (-9, 15), (-13, 6))], '#f0b399', '#8a4838', 1.6)
+    d.ellipse((-13, -13, 13, 9), '#ffdaca')
+    for x, y in [(-9, -10), (-3, -12), (3, -12), (9, -9)]:
+        d.ellipse((x-4, y-1, x+4, y+8), '#ffe9dc')
+        d.line([(x+3, y), (x+3, y+4)], '#da9881', 1)
+    d.path((-9, 2), [((-9, -3), (1, 0), (8, 1)), ((10, 7), (-5, 7), (-9, 2))], '#ffe4cf', '#d48e73', 1)
+    return d.texture()
+
+
+@lru_cache(maxsize=1)
+def relaxed_hand():
+    d = Drawing((-18, -16, 19, 24))
+    d.path((-9, -10), [((-12, -6), (-15, 3), (-10, 11)), ((-7, 18), (-3, 17), (-2, 16)),
+                       ((3, 20), (6, 16), (6, 15)), ((12, 15), (13, 9), (11, 6)),
+                       ((19, 5), (12, -5), (8, -11))], '#f5bba6', '#85483d', 1.5)
+    d.ellipse((-10, -12, 10, 13), '#ffe2d2')
+    for x in (-5, 1, 7):
+        d.path((x, 9), [((x+1, 12), (x+1, 14), (x+2, 15))], None, '#d2957d', 1)
+    d.path((7, -3), [((11, 0), (7, 5), (12, 5))], '#ffdbc8', '#d2957d', 1.2)
     return d.texture()
 
 
 @lru_cache(maxsize=1)
 def sleeve():
-    # Two fans of soft, overlapping organza folds like the work-boss sleeve.
-    d = Drawing((-31, -26, 31, 30))
-    for j in (-1, 1):
-        for i in range(-2, 3):
-            angle = i*.49+.12*j
-            root = np.array([0., -6.*j])
-            v = np.array([np.sin(angle), np.cos(angle)*j])
-            u = np.array([-v[1], v[0]])
-            a, b, tip = root+v*23-u*12, root+v*24+u*10, root+v*29
-            d.path(root, [(root+v*4, a-u*3, a), (tip-u*7, tip+u*6, b),
-                          (b+u*2, root+v*10, root)], '#ffede6', '#c88d7d', 1.1)
-            d.path(root, [(root+v*3, a+u*5, a), (a+v*2, a+u*11, root)], '#e9bcab')
-            d.path(root+v*7, [(tip-v*6-u*3, b-v*6, b-u*2)], None, '#fffdfa', 3)
-    return d.texture()
+    # Trace just the two overlapping rows of painted lace, not the arm behind it.
+    from build import SOURCE, mask  # pyright: ignore[reportAttributeAccessIssue]
+    from standing import cut, load
+
+    boss = load(SOURCE.with_name('dsh-whale-state-work-boss.webp'))
+    outline = [(194, 272), (193, 266), (196, 263), (200, 256), (212, 256), (217, 250),
+               (225, 250), (235, 255), (240, 254), (246, 263), (252, 267), (255, 279),
+               (256, 298), (250, 298), (244, 305), (235, 303), (228, 300), (231, 290),
+               (228, 288), (223, 283), (228, 280), (220, 277), (219, 269), (211, 268), (209, 265)]
+    lace = cut(boss, outline)
+    back = mask([(214, 289), (225, 282), (231, 292), (229, 298), (221, 297), (218, 293)])
+    lace[back] = boss[back]/255.
+    return lace[244:310, 188:261].copy(), np.array([-34, -31])
 
 
 @lru_cache(maxsize=1)

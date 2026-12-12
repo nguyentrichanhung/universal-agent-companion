@@ -38,11 +38,7 @@ def cloud(d, x, y, sign):
 
 @lru_cache(maxsize=1)
 def shell():
-    d = Drawing((-258, -148, 258, 168))
-    for sign in (-1, 1):
-        x = 202*sign
-        for color, width in ((INK, 16), (GOLD, 10), (LEMON, 3)):
-            d.line([(sign*149, 78), (sign*149, 154), (x+44*sign, 154)], color, width)
+    d = Drawing((-224, -148, 224, 131))
     d.ellipse((-173, -94, 173, 115), RUBY, INK, 5)
     d.ellipse((-163, -91, 163, 95), RED, GOLD, 5)
     for sign in (-1, 1):
@@ -142,7 +138,31 @@ def jaw(opening, beard):
     return d.texture()
 
 
-def lion(canvas, matrix, mouth, blink, flop, beard):
+@lru_cache(maxsize=1)
+def profile():
+    d = Drawing((-130, -109, 75, 125))
+    d.path((52, -91), [((-23, -110), (-117, -47), (-114, 32)), ((-113, 98), (-18, 114), (49, 92)),
+                       ((67, 45), (68, -67), (52, -91))], RUBY, INK, 5)
+    d.path((36, -83), [((-38, -66), (-103, -17), (-98, 54)), ((-52, 23), (-4, 56), (46, 58))], RED, GOLD, 5)
+    coin(d, -40, -10, 32)
+    cloud(d, -59, 48, -1)
+    fluff(d, [(-86, 70, 22), (-55, 85, 24), (-24, 92, 22), (8, 91, 20)])
+    return d.texture()
+
+
+@lru_cache(maxsize=1)
+def loop():
+    d = Drawing((130, 48, 226, 170))
+    for color, width in ((INK, 14), (RUBY, 10), (GOLD, 3)):
+        d.path((143, 84), [((179, 104), (189, 158), tuple(GRIPS[1])),
+                           ((219, 149), (191, 90), (177, 60))], None, color, width)
+    return d.texture()
+
+
+def lion(canvas, matrix, mouth, blink, flop, beard, catch=1.):
+    # The free loop folds under the fringe until the other hand catches it.
+    paint(canvas, loop(), matrix)
+    paint(canvas, loop(), matrix @ np.diag([-1, 1, 1]) @ affine((143, 84), 1.5*(1-catch)))
     for sign in (-1, 1):
         paint(canvas, ear(), matrix @ affine((0, 0), flop*sign, (sign*151, -29)) @ np.diag([sign, 1, 1]))
     paint(canvas, shell(), matrix)

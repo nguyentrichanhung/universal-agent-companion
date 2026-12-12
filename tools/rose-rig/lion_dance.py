@@ -12,8 +12,8 @@ from build import PACK, SIZE  # pyright: ignore[reportAttributeAccessIssue]
 from check import CAPTURES, premultiplied, render, warp
 from drawing import Drawing, paint
 from limbs import arm, hand, leg, sandal, sleeve, yoke
-from lion_head import GRIPS, cloth, lion
-from mesh_rig import Mesh, affine, point, segment, smooth, spring
+from lion_head import GRIPS, cloth, lion, profile
+from mesh_rig import Mesh, affine, limb, point, segment, smooth, spring
 from PIL import Image
 from scipy.interpolate import PchipInterpolator
 from standing import (
@@ -50,19 +50,21 @@ def idle_frame():
     return Image.fromarray(render(layers, images)[0]).resize((FRAME, FRAME), Image.Resampling.LANCZOS)
 
 
-# Frame, crouch, prop centre, scale and tilt; hand and elbow arcs in stage space.
-# The right fist retrieves the folded lion at the hip; the left catches the free rail.
+# Frame, crouch, weight shift, prop centre, yaw and roll, free left hand.
+# A constant-height shell turns edge-on to pass the outside of the hair.
 PULL = np.array([
-    (3, 1., 310, 342, 0., 1.3, 222, 298, 194, 359, 323, 296, 343, 358),
-    (5, .83, 317, 346, 0., 1.3, 182, 307, 172, 359, 322, 327, 359, 354),
-    (7, .59, 350, 329, .15, 1.1, 145, 337, 181, 357, 342, 369, 375, 335),
-    (9, .32, 385, 289, .30, .79, 139, 374, 179, 330, 387, 360, 368, 310),
-    (11, .15, 369, 251, .405, .5, 173, 337, 145, 314, 405, 342, 348, 313),
-    (13, .19, 314, 216, .51, .26, 189, 296, 154, 330, 385, 313, 347, 319),
-    (15, .31, 265, 192, .565, .08, 155, 270, 144, 316, 365, 285, 337, 323),
-    (17, .20, 247, 150, .575, -.05, 141, 230, 154, 271, 354, 230, 371, 271),
-    (20, 0., 251, 97, .56, -.065, 149, 189, 156, 242, 360, 176, 363, 242),
-    (22, .065, 256, 105, .56, 0., 152, 191, 156, 244, 360, 191, 371, 249),
+    (3, 1.,  0, 272, 288, 1.37, .36, 186, 301),
+    (5, .88, -3, 314, 296, 1.34, .10, 155, 342),
+    (6, .75, -6, 348, 288, 1.30, .07, 145, 365),
+    (8, .47, -19, 385, 253, 1.29, .35, 138, 387),
+    (10, .27, -29, 426, 222, 1.32, .45, 153, 389),
+    (11, .20, -28, 416, 216, 1.24, .46, 140, 385),
+    (13, .16, -16, 357, 219, .93, .39, 129, 348),
+    (15, .29, -4, 289, 223, .40, .18, 135, 302),
+    (16, .32, 0, 260, 217, .19, .08, 151, 294),
+    (18, .18, 0, 247, 166, 0., -.05, 141, 230),
+    (21, .02, 0, 251, 99, 0., -.065, 149, 189),
+    (22, .065, 0, 256, 105, 0., 0., 152, 191),
 ])
 PULL_PATH = PchipInterpolator(PULL[:, 0], PULL[:, 1:])
 
@@ -70,11 +72,15 @@ PULL_PATH = PchipInterpolator(PULL[:, 0], PULL[:, 1:])
 @dataclass
 class Pose:
     centre: np.ndarray
-    size: float
+    yaw: float
     tilt: float
     left: np.ndarray
     right: np.ndarray
-    elbows: tuple
+    shoulders: np.ndarray
+    elbows: np.ndarray
+    wrists: np.ndarray
+    pelvis: np.ndarray
+    chest: np.ndarray
     crouch: float
     sway: float
     hop: float
@@ -82,7 +88,11 @@ class Pose:
     blink: float
 
     def prop(self):
-        return affine((0, 0), self.tilt, self.centre) @ np.diag([self.size, self.size, 1])
+        return prop_transform(self.centre, self.yaw, self.tilt)
+
+
+def prop_transform(centre, yaw, tilt):
+    return affine((0, 0), tilt, centre) @ np.diag([.56*np.cos(yaw), .56, 1])
 
 
 def smoothstep(time, a, b):
@@ -96,23 +106,38 @@ def hop_height(time):
 def stage(time):
     frame = time * FPS
     t = np.clip(min(frame, FRAMES-1-frame), 3, 22)
-    crouch, px, py, size, tilt, lx, ly, ex, ey, rx, ry, fx, fy = PULL_PATH(t)
+    crouch, shift, px, py, yaw, tilt, lx, ly = PULL_PATH(t)
     phase = (frame-21) * np.pi / 10
     envelope = smoothstep(frame, 19, 23) * (1 - smoothstep(frame, 39, 42))
     sway = np.sin(phase)*envelope
     hop = hop_height(time)
-    shake = smoothstep(frame, 40, 42)*(1-smoothstep(frame, 43, 46))*np.sin((frame-41)*1.47)
-    px += 17*sway + 10*shake
+    shake = smoothstep(frame, 37, 39)*(1-smoothstep(frame, 39, 41))*np.sin((frame-38)*1.47)
+    px += 15*sway + 8*shake
     py += 7*np.sin(2*phase)*envelope + 6*smoothstep(frame, 36, 38)*(1-smoothstep(frame, 39, 41)) - 3*hop
-    tilt += -.155*sway + .065*np.sin(2*phase)*envelope + .13*shake
+    tilt += -.14*sway + .065*np.sin(2*phase)*envelope + .13*shake
     mouth = .4 + .38*np.sin(phase+.9)*envelope + .18*hop + .18*shake
     blink = 1-smoothstep(abs(frame-35), 0, 2.3)
-    pose = Pose(np.array([px, py]), size, tilt, np.array([lx, ly]), np.array([rx, ry]),
-                (np.array([ex, ey]), np.array([fx, fy])), crouch, sway, hop, mouth, blink)
-    for i, (grip, start) in enumerate(((pose.left, 11), (pose.right, 5))):
-        grip += (point(pose.prop(), GRIPS[i]) - grip) * smoothstep(t, start, start+3)
-        pose.elbows[i][:] += [20*sway, (grip[1]-191)*.35*envelope-6*hop]
-    return pose
+    centre = np.array([px, py])
+    prop = prop_transform(centre, yaw, tilt)
+    left = np.array([lx, ly])
+    right = np.array([343., 300.]) + np.array([39.*smoothstep(t, 3, 5), 46.*smoothstep(t, 3.5, 5)])
+    left += (point(prop, GRIPS[0]) - left)*smoothstep(t, 15, 16)
+    right += (point(prop, GRIPS[1]) - right)*smoothstep(t, 5, 6)
+    x = 24*sway + 6*crouch + shift
+    pelvis = affine(PELVIS, -.105*sway, (x, 38*crouch - 10*hop + 7*sway**2))
+    chest = pelvis @ affine(CHEST, .065*sway, (-6*sway, 13*crouch - 4*sway**2))
+    chest[1, 2] -= TRANSITION_HOP.get(frame, 0)
+    shoulders = np.array([point(chest, joint) for joint in SHOULDERS])
+    grips = np.array([left, right])
+    # A raised shoulder follows the hand slightly, while the sleeve stays on the yoke.
+    reach = grips-shoulders
+    distance = np.linalg.norm(reach, axis=1, keepdims=True)
+    shoulders += reach * (np.maximum(distance-111, 0)*.40 / distance)
+    elbows = np.array([limb(root, tip, 61, 73, sign) for root, tip, sign in
+                       zip(shoulders, grips, (-1, 1), strict=True)])
+    wrists = grips + (elbows-grips)*(14/73)
+    return Pose(centre, yaw, tilt, left, right, shoulders, elbows, wrists, pelvis, chest,
+                crouch, sway, hop, mouth, blink)
 
 
 PUFF_SCALE = {2: .37, 3: 1., 4: .50, 56: .46, 57: 1., 58: .30}
@@ -201,7 +226,7 @@ def pose_frames():
     for tick in range(FRAMES * 2 - 1):
         pose = stage(tick / (2 * FPS))
         sway, hop, crouch = pose.sway, pose.hop, pose.crouch
-        x = 24*sway + 6*crouch
+        x = point(pose.pelvis, PELVIS)[0] - PELVIS[0]
         goals = np.array([-.013*x, -.020*x, -.012*x, -.95*pose.tilt+.19*hop,
                           -.89*pose.tilt, -.66*pose.tilt])
         for i, frequency in enumerate((17, 12, 12, 19, 13, 11)):
@@ -224,20 +249,25 @@ def pose_frames():
             joints['cheek'] = bridge_vertices(np.array([[133, 126]]), rise)[0]
             poses.append((finish_frame(rgba(canvas), index), joints, None))
             continue
-        pelvis = affine(PELVIS, -.105*sway, (x, 38*crouch - 10*hop + 7*sway**2))
-        chest = pelvis @ affine(CHEST, .065*sway, (-6*sway, 13*crouch - 4*sway**2))
+        pelvis, chest = pose.pelvis, pose.chest
         head = chest @ affine(NECK, .089*sway, (7*crouch, 6-24*crouch))
         head = head @ affine((0, 0), offset=NECK) @ np.diag([1+.13*crouch, 1+.13*crouch, 1]) @ affine(NECK, offset=-np.array(NECK))
         transition_hop = TRANSITION_HOP.get(index, 0)
-        chest[1, 2] -= transition_hop
-        head[1, 2] -= 1.5*transition_hop
+        head[1, 2] -= .5*transition_hop
         joints = {}
         canvas = np.zeros((*SIZE, 4), dtype=np.float32)
         prop = pose.prop()
-        if pose.size:
-            unfurl = smoothstep(pose.size, .32, .57)
-            train = affine((120, 17), values[5]*unfurl) @ np.diag([.4+.54*unfurl, .28+.72*unfurl, 1])
-            paint(canvas, cloth(), prop @ train)
+        pull = min(index, FRAMES-1-index)
+        forward = pull >= 10
+        train = affine((120, 17), values[5]*.7) @ np.diag([.94-.4*np.sin(pose.yaw), 1, 1])
+        paint(canvas, cloth(), prop @ train)
+        if pose.yaw:
+            profile_pose = affine((0, 0), pose.tilt, pose.centre) @ np.diag([.56*np.sin(pose.yaw), .56, 1])
+            paint(canvas, profile(), profile_pose)
+        shell = np.zeros_like(canvas)
+        lion(shell, prop, pose.mouth, pose.blink, values[3], values[4], smoothstep(pull, 13, 16))
+        if not forward:
+            canvas = over(canvas, shell)
         curls = [head @ affine((hx, hy), values[i % 2] * (1. if i < 2 else .84))
                  for i, (hx, hy) in enumerate(((136, 248), (176, 254), (345, 252), (381, 242)))]
         dancer.hair.draw(canvas, [head, *curls])
@@ -266,25 +296,22 @@ def pose_frames():
         joints['skirt'] = point(pelvis, (252, 365))
         arm_layer = np.zeros_like(canvas)
         for side, grip in enumerate((pose.left, pose.right)):
-            shoulder = point(chest, SHOULDERS[side])
-            elbow = pose.elbows[side]
-            toward = elbow-grip
-            wrist = grip+toward*(14/max(14., np.linalg.norm(toward)))
+            shoulder, elbow, wrist = pose.shoulders[side], pose.elbows[side], pose.wrists[side]
             arm_layer = over(arm_layer, arm(shoulder, elbow, wrist, grip))
             direction = elbow-shoulder
-            paint(arm_layer, sleeve(), affine((0, 0), np.arctan2(-direction[0], direction[1]), shoulder))
+            paint(arm_layer, sleeve(), affine((0, 0), -.2*direction[0]/45, shoulder + [0, 8]) @ np.diag([1-2*side, 1, 1]))
             joints[f'shoulder {side}'] = shoulder
             joints[f'elbow {side}'] = elbow
             joints[f'wrist {side}'] = wrist
             joints[f'grip {side}'] = grip
         canvas = over(canvas, arm_layer)
-        if pose.size:
-            lion(canvas, prop, pose.mouth, pose.blink, values[3], values[4])
-            if pose.size > .24:
+        if forward:
+            canvas = over(canvas, shell)
+            if pull >= 14:
                 for name, xy in [('forehead', (0, -57)), ('face', (0, 20)), ('eye L', (-92, -5)), ('eye R', (92, -5))]:
                     joints['lion '+name] = point(prop, xy)
         for side, grip in enumerate((pose.left, pose.right)):
-            angle = pose.tilt*smoothstep(pose.size, .08, .34) + (.3 if not side else -.3)*(1-smoothstep(pose.size, .34, .56))
+            angle = pose.tilt
             transform = affine((0, 0), angle, grip) @ np.diag([1-2*side, 1, 1])
             paint(canvas, hand(), transform)
             paint(arm_layer, hand(), transform)

@@ -124,7 +124,7 @@ def root_and_chains(vertices, centers, cutoff, halfband, spread):
 
 
 class Dancer:
-    def __init__(self):
+    def __init__(self, walking=False):
         stretch = load(STRETCH)
         head, face_edge = clean_cheeks(load(PACK / 'assets/rig/head.webp'))
         head = over(head, premultiplied(load(PACK / 'assets/rig/eyes-open.webp')))
@@ -134,6 +134,10 @@ class Dancer:
         head[throat] = 0
         # Continue the dark hair behind the lifted arms and the transparent lace.
         backing = mask([(176, 284), (344, 278), (384, 303), (397, 336), (410, 360), (348, 397), (187, 412)])
+        if walking:
+            # Fill the gaps behind the swinging hands, leaving the long outer curls clear.
+            backing = backing | (((xx-178)/61)**2 + ((yy-398)/41)**2 < 1)
+            backing |= ((xx-328)/63)**2 + ((yy-390)/55)**2 < 1
         head[backing] += (1 - head[backing, 3:]) * [.257, .157, .15, 1]
         self.hair = Mesh(warp(head, BACK), lambda xy: root_and_chains(xy, [111, 178, 345, 408], 242, 92, 73))
         self.face_edge = warp(face_edge, BACK)
