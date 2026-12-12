@@ -109,8 +109,8 @@ def check_clip(name, clip, idle_baseline):
     return rgba.nbytes
 
 
-LION_DANCE = range(8, 28)
-LION_HOPS = (11, 21)
+LION_DANCE = range(7, 26)
+LION_HOPS = (11, 20)
 
 
 def check_lion(clip, idle):
@@ -129,13 +129,21 @@ def check_lion(clip, idle):
         else:
             assert rows[-1] == baseline, f"lion dance frame {i}: planted baseline shifted"
         if i in LION_DANCE:
-            check_join(frame[10:92, 46:210], f"lion dance frame {i} lion head")
-        elif i in (3, 4, 5, 6, 7, 28, 29):
-            # The prop is revealed at Rose's side, then passes in front of her face.
-            center_x, center_y = {3: (182, 116), 4: (166, 101), 5: (154, 87), 6: (135, 72),
-                                  7: (128, 58), 28: (154, 87), 29: (182, 116)}[i]
-            check_join(frame[center_y - 22:center_y + 25, center_x - 40:center_x + 40],
-                       f"lion dance frame {i} lion head")
+            check_join(frame[2:89, 46:210], f"lion dance frame {i} lion head")
+            for x0, x1 in ((48, 69), (171, 195)):
+                check_join(frame[61:91, x0:x1], f"lion dance frame {i} rail grip")
+        elif i in (3, 4, 5, 6, 26, 27, 28, 29):
+            # Tighter crops follow the prop and right grip during the lift and stow.
+            x, y, radius, grip_x, grip_y = {
+                3: (166, 143, 40, 191, 154), 4: (155, 126, 52, 186, 141),
+                5: (141, 104, 63, 183, 121), 6: (129, 78, 74, 180, 99),
+                26: (129, 78, 74, 180, 99), 27: (141, 104, 63, 183, 121),
+                28: (155, 126, 52, 186, 141), 29: (166, 143, 40, 191, 154),
+            }[i]
+            check_join(frame[y - radius // 2:y + radius // 2, x - radius:x + radius], f"lion dance frame {i} lion head")
+            check_join(frame[grip_y - 9:grip_y + 9, grip_x - 10:grip_x + 10], f"lion dance frame {i} rail grip")
+            if i in (6, 26):
+                check_join(frame[98:120, 58:85], f"lion dance frame {i} rail grip")
         if i in (0, 31):
             assert np.array_equal(premultiplied(frame), premultiplied(idle)), f"lion dance frame {i}: idle handoff mismatch"
     print(f"Lion dance: planted baseline {baseline}, two hops, exact idle handoff")
