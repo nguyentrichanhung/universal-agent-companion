@@ -299,3 +299,22 @@ Dữ liệu lượt đo, script lấy mẫu, log, ảnh chụp và tải nền: 
 | Rig 10 fps | 3 | 195,38 (194,14–197,42) | 10,49 [10,39–10,59] | 50,58 / 56,62 / 58,22 |
 
 CPU tăng lần lượt +8,70 / +10,06 / +8,86 điểm cho từng cặp. Khoảng CPU chỉ phản ánh sai số bộ đếm; máy vẫn dùng chung và tải tăng về cuối. PSS là tổng toàn cây (`smaps_rollup`, 13 mẫu mỗi 5 s), trung bình khoảng 179,98 → 189,87 MB (+9,90 MB tính trước khi làm tròn), **không phải PASS PSS** vì chưa cô lập ánh xạ WebKit/JSC bên ngoài cây. Kiểm tra lại ảnh trong thư mục release: năm ảnh RGBA 512×512, không có clip bổ sung, tổng **5 MiB** pixel giải mã (ngân sách 24 MiB; không gồm overhead WebKit). Dữ liệu thô, `env` đã kiểm tra, `uptime`, script và ảnh so sánh nằm ở `/tmp/u2ac-task5b/` (có thể bị xóa).
+
+### Rose rig — phân tích chi phí (spike)
+
+**Phần lớn chi phí đến từ đường cập nhật hiển thị, không phải timer và tính pose.** Rig 10 fps tăng **+10,27 điểm CPU** so với 0.4.0 (ngân sách +1); CSS scale liên tục còn đắt hơn (**+40,17 điểm**). Đề xuất bỏ thở liên tục khỏi rig, chỉ chớp và lắc nhẹ khi có dịp, rồi đo cấu hình đó trước khi nghiệm thu. Không đổi mã hoặc ngưỡng trong spike.
+
+Ba vòng xen kẽ V0→V4, mỗi lượt 30 s ổn định và 60 s đo; Rose idle cỡ Vừa (320×320), giảm chuyển động tắt. Kiểm tra snapshot và ảnh trước mỗi lượt để xác nhận đúng pack và đúng kiểu chuyển động. V0 giữ nguyên 0.4.0: `breathe-soft` ở idle chỉ chạy 2 vòng (khoảng 6,8 s), nên ảnh đã tĩnh khi đo. V3 mới là phép thử CSS chạy vô hạn: một keyframe scale dọc `1 → 1,015 → 1`, neo đáy, chu kỳ 4 s. V4 giữ pose trung hòa với **3 lớp chồng từ 5 ảnh rig** (gồm các biến thể mắt).
+
+CPU là % một lõi, PSS là MB thập phân; ô số liệu là trung bình của 3 lượt [thấp nhất–cao nhất]. Δ CPU ghép với V0 trong cùng vòng. Split dùng các mẫu `/proc/<pid>/stat` cùng cửa sổ với `perf.py tree`; PSS cộng toàn cây mỗi 5 s.
+
+| Bản | CPU toàn cây | App chính | WebKit Web | Khác | PSS | Δ CPU (điểm) |
+|---|---:|---:|---:|---:|---:|---:|
+| V0 — 0.4.0, ảnh tĩnh sau ổn định | 1,44 [1,38–1,53] | 0,43 [0,42–0,43] | 0,96 [0,90–1,05] | 0,06 [0,05–0,07] | 175,68 [172,65–178,01] | — |
+| V1 — rig 10 fps | 11,71 [9,85–14,51] | 1,54 [1,35–1,78] | 10,08 [8,38–12,66] | 0,09 [0,07–0,12] | 181,79 [177,10–187,15] | +10,27 [+8,43–+12,98] |
+| V2 — timer và pose, không cập nhật DOM sau khung đầu | 2,03 [1,93–2,18] | 0,38 [0,37–0,40] | 1,55 [1,48–1,63] | 0,11 [0,08–0,15] | 182,10 [181,18–183,48] | +0,59 [+0,45–+0,80] |
+| V3 — chỉ CSS scale liên tục | 41,62 [40,46–43,42] | 8,15 [7,94–8,55] | 33,36 [32,39–34,75] | 0,11 [0,10–0,12] | 178,47 [176,76–180,94] | +40,17 [+39,08–+41,89] |
+| V4 — rig trung hòa, tĩnh | 1,43 [1,41–1,45] | 0,40 [0,38–0,42] | 0,94 [0,93–0,95] | 0,09 [0,08–0,10] | 178,90 [172,12–182,41] | −0,01 [−0,08–+0,03] |
+
+- V2 trừ V4: **+0,60 điểm**, gồm thức timer và tính pose. V1 trừ V2: **+9,68 điểm**, trong đó **+8,53 điểm (~88%)** ở WebKit Web. Phép tách quy chi phí cho đường gọi `rig.show` trở đi, không phân riêng JS trong hàm này với style, paint hay compositing. V3 cho thấy bỏ timer nhưng vẫn cập nhật hình liên tục không giải quyết chi phí trên cấu hình này; chưa thử CSS theo nấc.
+- Cùng WebKitGTK/X11: cửa sổ Tauri `transparent: true` (visual 32-bit) nhưng CSS Linux tô nền thân đục. `WEBKIT_DISABLE_DMABUF_RENDERER=1`, `JSC_useJIT=false`; `WEBKIT_DISABLE_COMPOSITING_MODE` không đặt, xác nhận từ môi trường tiến trình con WebKit. Không đo GPU hoặc CPU của Xorg/compositor ngoài cây. Tải máy dùng chung 34,58–56,14; PSS có thể chia trang với tiến trình ngoài cây nên chỉ tham khảo, không xác nhận ngân sách RAM.
