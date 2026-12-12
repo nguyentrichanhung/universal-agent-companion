@@ -244,6 +244,14 @@ function showArrivalCompletion() {
   render();
 }
 
+function clearArrivalCompletion() {
+  if (pendingRoam) pendingRoam.completeOnArrival = false;
+  if (roaming) roaming.completeOnArrival = false;
+  const hadReplay = arrivalCompletionUntil !== -Infinity;
+  arrivalCompletionUntil = -Infinity;
+  return hadReplay;
+}
+
 function onRoamEnded({ generation, reason }: RoamEnded) {
   if (roaming?.generation !== generation) {
     // A very short native walk can end before its invoke response reaches the webview.
@@ -506,11 +514,7 @@ function update(next: UiSnapshot) {
     approachCancellation = roaming || pendingRoam ? invoke('cancel_roam').then(() => true, () => false) : undefined;
   }
   if (!walkAllowed() || approachEdge) suppressWalkPresentation();
-  if (next.source !== 'live' || speechBlocked(next) || showBusyGlow(next.source, next.state)) {
-    if (pendingRoam) pendingRoam.completeOnArrival = false;
-    if (roaming) roaming.completeOnArrival = false;
-    arrivalCompletionUntil = -Infinity;
-  }
+  if (next.source !== 'live' || speechBlocked(next) || showBusyGlow(next.source, next.state)) clearArrivalCompletion();
   director.setSnapshot(speechSnapshot(next), Date.now());
   const keyword = extendedCues.keyword(next.context?.keyword_cue,
     enabled('prompt_topics') && !!pack && weather?.visible !== false && growthIsSafe(), performance.now());
@@ -592,6 +596,7 @@ async function init() {
     if (payload === nativeDrag?.id || payload === buttonId) cancelNativeDrag();
   });
   await listen<string>('u2ac://pose-menu', ({ payload }) => {
+    clearArrivalCompletion();
     const [x, y] = menuOrigin;
     menuOrigin = [0.5, 0.5];
     if (payload === 'praise') happyUntil = performance.now() + 10_000;
@@ -660,9 +665,15 @@ let buttonDown: Promise<void> | undefined;
 let buttonEdge: Promise<void> | undefined;
 let dragged = false;
 let menuOrigin: [number, number] = [0.5, 0.5];
+
+function touchProactive() {
+  proactive.touched(performance.now());
+  if (clearArrivalCompletion()) render();
+}
+
 document.addEventListener('pointerdown', (event) => {
   if (event.button !== 0 || event.isPrimary === false || event.isTrusted === false || clickThrough || !visibleWindow()) return;
-  proactive.touched(performance.now());
+  touchProactive();
   // Invalidate queued native work immediately, not after crossing the drag threshold.
   if (dragging) cancelNativeDrag();
   buttonId = dragId = (dragId + 1) >>> 0;
@@ -672,7 +683,7 @@ document.addEventListener('pointerdown', (event) => {
 });
 document.addEventListener('pointerenter', (event) => {
   if (event.target !== document.documentElement || event.isTrusted === false || clickThrough || !visibleWindow()) return;
-  proactive.touched(performance.now());
+  touchProactive();
   void invoke('cancel_roam').catch(() => {});
 }, true);
 document.addEventListener('pointerleave', (event) => {
@@ -728,7 +739,7 @@ function focusAvatar() {
 globalThis.addEventListener?.('focus', focusAvatar);
 document.addEventListener('keydown', (event) => {
   if (event.isTrusted === false || !keyboardMode) return;
-  proactive.touched(performance.now());
+  touchProactive();
   const action = keyAction(event);
   // A GTK popup may leave focus on the webview, but no longer on its body.
   if (!action || (action.type !== 'release' && !document.body.matches(':focus'))) return;
@@ -756,7 +767,9 @@ document.addEventListener('keydown', (event) => {
 });
 
 function pat(x: number, y: number) {
+  const interrupted = clearArrivalCompletion();
   if (speech.takeInvite()) {
+    if (interrupted) render();
     void invoke('open_games').catch(() => {});
     return;
   }
@@ -779,6 +792,7 @@ function pat(x: number, y: number) {
 }
 document.addEventListener('contextmenu', (event) => {
   event.preventDefault();
+  if (event.isTrusted && clearArrivalCompletion()) render();
   if (Number.isFinite(event.clientX) && Number.isFinite(event.clientY)) {
     menuOrigin = [event.clientX / innerWidth, event.clientY / innerHeight];
   }
@@ -834,7 +848,8 @@ function setDragging(on: boolean) {
   dragTimer = undefined;
   dragging = on;
   director.setDragging(on);
-  if (!on) {
+  if (on) clearArrivalCompletion();
+  else {
     lastMove = undefined;
     clearTimeout(tiltIdle);
     setTilt(0);

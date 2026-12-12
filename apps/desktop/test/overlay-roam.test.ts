@@ -45,10 +45,11 @@ async function setup(pack = base, firstRoamListen?: Promise<void>, speechMode = 
   const layers = [element(), element()];
   const nodes = new Map([['#rig', rig], ['#badge', badge]]);
   vi.stubGlobal('Image', class { src = ''; async decode() {} });
-  const domListeners = new Map<string, (event: { target: unknown; isTrusted: boolean }) => void>();
+  type InputEvent = { target: unknown; isTrusted: boolean } & Partial<PointerEvent>;
+  const domListeners = new Map<string, (event: InputEvent) => void>();
   vi.stubGlobal('document', {
     documentElement: root,
-    addEventListener: (name: string, callback: (event: { target: unknown; isTrusted: boolean }) => void) => domListeners.set(name, callback),
+    addEventListener: (name: string, callback: (event: InputEvent) => void) => domListeners.set(name, callback),
     querySelectorAll: () => layers,
     querySelector: (id: string) => {
       if (!nodes.has(id)) nodes.set(id, element());
@@ -204,23 +205,33 @@ it.each(['waiting', 'completed'] as const)('cancels the old native walk even if 
   expect(root.dataset).not.toHaveProperty('walk');
 });
 
-it.each([undefined, 'waiting', 'working', 'error'] as const)('plays the expired completed pose on rig-bob arrival unless interrupted (%s)', async interrupt => {
-  const rigPack: PackView = { ...base, motion: { ...motion, idle_rig: true, rig: { layers: [
+it.each([undefined, 'waiting', 'working', 'error', 'drag'] as const)('plays the expired completed pose on rig-bob arrival unless interrupted (%s)', async interrupt => {
+  const dragPose = { ...base.states.idle, asset_url: 'poses/drag.png' };
+  const rigPack: PackView = { ...base, poses: { ...base.poses, drag: dragPose },
+    interactions: { ...base.interactions, drag: 'drag' }, motion: { ...motion, idle_rig: true, rig: { layers: [
     { id: 'body', role: 'body', asset: 'body.png', parent: null, z: 0, pivot: [0.5, 0.9], variants: {} },
   ] } } };
   const clock = vi.spyOn(performance, 'now').mockReturnValue(1000);
-  const { emit, roam, root, layers, rig, snapshot } = await setup(rigPack);
+  const { emit, roam, root, layers, rig, snapshot, domListeners } = await setup(rigPack);
   tick();
   roam.mockResolvedValueOnce(started(1));
   emit('snapshot', { ...snapshot, seq: 2, state: 'completed' });
   tick();
   await vi.waitFor(() => expect(root.dataset).toMatchObject({ walk: 'rig-bob' }));
   clock.mockReturnValue(4000);
-  if (interrupt) emit('snapshot', { ...snapshot, seq: 3, state: interrupt });
+  if (interrupt && interrupt !== 'drag') emit('snapshot', { ...snapshot, seq: 3, state: interrupt });
   emit('snapshot', { ...snapshot, seq: 4 });
   emit('roam-ended', { generation: 1, reason: 'arrived' });
   const completed = () => layers.some(layer => !layer.hidden && layer.src === base.states.completed.asset_url);
-  if (interrupt) {
+  if (interrupt === 'drag') {
+    await vi.waitFor(() => expect(completed()).toBe(true));
+    vi.stubGlobal('innerWidth', 512);
+    const pointer = { target: root, isTrusted: true, button: 0, buttons: 1, screenX: 0, screenY: 0, clientX: 0 };
+    domListeners.get('pointerdown')!(pointer);
+    domListeners.get('pointermove')!({ ...pointer, screenX: 10 });
+    await vi.waitFor(() => expect(layers.some(layer => !layer.hidden && layer.src === dragPose.asset_url)).toBe(true));
+    expect(completed()).toBe(false);
+  } else if (interrupt) {
     // Allow an erroneous arrival swap enough time to land before asserting its absence.
     await new Promise(resolve => setTimeout(resolve, 150));
     expect(rig.hidden).toBe(false);
