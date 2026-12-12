@@ -730,6 +730,26 @@ it('keeps static art if the actual rig image fails to decode', async () => {
   expect(warn).toHaveBeenCalledOnce();
 });
 
+it('keeps static art if a later eye variant fails to decode even though the open eyes decode', async () => {
+  const overlay = await setupSpeech({ pack: speechPack, mode: 'silent' });
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  const eye = {
+    ...motionPack.motion.rig.layers[0], id: 'eyes', role: 'eyes', asset: 'open.webp',
+    variants: { open: 'open.webp', half: 'half.webp', closed: 'closed.webp' },
+  };
+  overlay.decodes.mockImplementation(async (src) => {
+    if (src === 'closed.webp') throw new Error('broken closed eyes');
+  });
+  overlay.emit('u2ac://pack', { ...motionPack, motion: { ...motionPack.motion, rig: { layers: [eye] } } });
+  await advance();
+  expect(overlay.rig.hidden).toBe(true);
+  expect(overlay.layers.some(image => !image.hidden)).toBe(true);
+  for (const url of Object.values(eye.variants)) {
+    expect(overlay.decodes).toHaveBeenCalledWith(url, expect.anything());
+  }
+  expect(warn).toHaveBeenCalledOnce();
+});
+
 it('no_pack_does_not_poll_or_show', async () => {
   for (const pack of [{ warnings: [] }, view]) {
     const overlay = await setupSpeech({ pack });

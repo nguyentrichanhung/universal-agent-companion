@@ -172,8 +172,11 @@ function renderRig(rigLayers: RigLayerView[], current: HTMLElement, place: () =>
     showBadge(badgeKind);
     return;
   }
-  // Decode the actual attached images without revealing the rig or hiding static art.
-  rigReady ??= rig.prepare(rigPose(rigLayers)).then(() => true, () => false);
+  // Validate later variants as well as the actual images in the hidden rig.
+  rigReady ??= Promise.all([
+    rig.prepare(rigPose(rigLayers)),
+    ...rigLayers.flatMap(layer => Object.values(layer.variants)).map(preload),
+  ]).then(() => true, () => false);
   void rigReady.then(ready => {
     if (generation !== request) return;
     if (!ready) {
