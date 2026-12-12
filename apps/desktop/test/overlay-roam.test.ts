@@ -649,3 +649,34 @@ it('cancels a late pending roam after pagehide without starting the clip', async
   await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith('cancel_roam'));
   expect(root.dataset).not.toHaveProperty('menuClip');
 });
+
+it('clears menu state on active cancel failure while independently cancelling a late pending roam', async () => {
+  const menuPack: PackView = { ...walkPack, interactions: { ...base.interactions,
+    menu: [{ id: 'dance', label: 'Múa', poses: [], clip: 'walk' }] }, motion: {
+    ...walkPack.motion!, idle_rig: true, rig: { layers: [
+      { id: 'body', role: 'body', asset: 'body.png', parent: null, z: 0, pivot: [0.5, 0.9], variants: {} },
+    ] },
+  } };
+  const timer = vi.spyOn(globalThis, 'setTimeout');
+  const { root, emit, roam, director } = await setup(menuPack);
+  tick(); director.mockReturnValueOnce({ kind: 'wander' });
+  roam.mockResolvedValueOnce(started(1)); tick();
+  await vi.waitFor(() => expect(root.dataset).toHaveProperty('walk', 'clip'));
+  let finish!: (value: ReturnType<typeof started>) => void;
+  roam.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+  director.mockReturnValueOnce({ kind: 'wander' }); tick();
+  expect(roam).toHaveBeenCalledTimes(2);
+  const original = vi.mocked(invoke).getMockImplementation()!;
+  let cancels = 0;
+  vi.mocked(invoke).mockImplementation((name, args) => {
+    if (name === 'cancel_roam') return ++cancels === 1 ? Promise.reject(new Error('native failure')) : Promise.resolve(undefined);
+    return original(name, args);
+  });
+  timer.mockClear();
+  emit('pose-menu', 'dance');
+  await vi.waitFor(() => expect(timer).toHaveBeenCalledWith(expect.any(Function), expect.any(Number)));
+  expect(root.dataset).not.toHaveProperty('menuClip');
+  finish(started(2));
+  await vi.waitFor(() => expect(cancels).toBe(2));
+  expect(root.dataset).not.toHaveProperty('menuClip');
+});

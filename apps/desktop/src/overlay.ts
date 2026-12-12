@@ -246,13 +246,15 @@ function playMenuClip(id: string) {
   const facing = roaming?.facing;
   if (pending) { pending.present = false; pending.completeOnArrival = false; pending.menuCancels = true; }
   const cancelActive = roaming ? invoke('cancel_roam').then(() => true, () => false) : Promise.resolve(true);
-  const cancelled = (async () => {
-    const activeCancelled = await cancelActive;
+  const pendingCancellation = (async () => {
     const started = await pending?.done;
+    await cancelActive;
     if (started) await invoke('cancel_roam');
-    if (!activeCancelled) throw new Error('roam cancellation failed');
-    return facing ?? started?.facing;
+    return started;
   })();
+  const cancelled = Promise.all([cancelActive.then(ok => {
+    if (!ok) throw new Error('roam cancellation failed');
+  }), pendingCancellation]).then(([, started]) => facing ?? started?.facing);
   suppressWalkPresentation();
   const clip = pack?.motion?.clips[id];
   if (!clip || reducedMotion || !visibleWindow()) { void cancelled.catch(() => {}); return; }
