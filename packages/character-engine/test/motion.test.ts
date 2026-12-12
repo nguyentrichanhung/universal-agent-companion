@@ -1,0 +1,96 @@
+import { describe, expect, it } from 'vitest';
+import { MotionClock, clipFrameAt, evaluateRig } from '../src';
+import type { ClipView, RigInputs, RigLayerView } from '../src';
+
+const clip: ClipView = { sheet: 'sheet', columns: 2, frames: 3, durations_ms: [100, 200, 100], loop_mode: 'loop', anchor: [0, 0], locks: [] };
+const inputs: RigInputs = { mood: 'calm', lookX: null, reduced: false };
+function rig(): RigLayerView[] {
+  return (['tail', 'eyes', 'head', 'body', 'arm', 'other'] as const).map((role, z): RigLayerView => ({
+    id: role, role, z, asset: `${role}.png`, parent: null, pivot: [0.5, 0.5],
+    variants: role === 'eyes' ? { open: 'open.png', half: 'half.png', closed: 'closed.png' } : {},
+  }));
+}
+const rng = () => 0.5;
+
+describe('motion', () => {
+  it('selects clip frames at boundaries and clamps once clips', () => {
+    for (const [time, index] of [[0, 0], [99, 0], [100, 1], [299, 1], [300, 2], [400, 0]]) {
+      expect(clipFrameAt(clip, time)).toEqual({ index, done: false });
+    }
+    expect(clipFrameAt({ ...clip, loop_mode: 'once' }, 400)).toEqual({ index: 2, done: true });
+  });
+
+  it('caps each clock step and resets without catching up', () => {
+    let now = 0;
+    const clock = new MotionClock(() => now);
+    now = 600_000;
+    expect(clock.elapsed()).toBe(250);
+    expect(clock.elapsed()).toBe(250);
+    now += 20;
+    expect(clock.elapsed()).toBe(270);
+    clock.reset();
+    expect(clock.elapsed()).toBe(0);
+  });
+
+  it('breathes periodically without translation and keeps neutral roles neutral', () => {
+    const layers = rig();
+    for (let t = 0; t < 4000; t += 100) {
+      const poses = evaluateRig(layers, t, inputs, rng);
+      const body = poses.find((p) => p.id === 'body')!;
+      expect(body.sy).toBeGreaterThanOrEqual(0.985);
+      expect(body.sy).toBeLessThanOrEqual(1.015);
+      expect(body.sy).toBeCloseTo(evaluateRig(layers, t + 4000, inputs, rng).find((p) => p.id === 'body')!.sy);
+      expect([body.dx, body.dy]).toEqual([0, 0]);
+      for (const p of poses.filter((p) => p.id === 'arm' || p.id === 'other')) expect([p.rotateDeg, p.sx, p.sy, p.dx, p.dy]).toEqual([0, 1, 1, 0, 0]);
+    }
+  });
+
+  it('blinks at natural intervals and remains deterministic when sampled out of order', () => {
+    const layers = rig();
+    const starts: number[] = [];
+    let start: number | null = null;
+    for (let t = 0; t < 60_000; t += 16) {
+      const closed = evaluateRig(layers, t, inputs, rng).find((p) => p.id === 'eyes')!.url === 'closed.png';
+      if (closed && start === null) { start = t; starts.push(t); }
+      if (!closed && start !== null) { expect(t - start).toBeLessThanOrEqual(150); start = null; }
+    }
+    expect(starts.length).toBeGreaterThanOrEqual(10);
+    expect(starts.length).toBeLessThanOrEqual(20);
+    for (let i = 1; i < starts.length; i++) expect(starts[i] - starts[i - 1] >= 3000 || starts[i] - starts[i - 1] <= 300).toBe(true);
+    expect(evaluateRig(layers, starts[0], inputs, () => 0)).toEqual(evaluateRig(layers, starts[0], inputs, () => 1));
+  });
+
+  it('allows a double blink without shortening the next normal interval', () => {
+    const layers = rig();
+    const eye = (time: number) => evaluateRig(layers, time, inputs, () => 0).find((p) => p.id === 'eyes')!.url;
+    expect([eye(3000), eye(3120), eye(3220), eye(3340), eye(6219), eye(6220)]).toEqual(['closed.png', 'open.png', 'closed.png', 'open.png', 'open.png', 'closed.png']);
+    expect(eye(3220)).toBe('closed.png');
+  });
+
+  it('bounds head and tail motion and preserves blinking under reduced motion', () => {
+    const layers = rig();
+    let blinked = false;
+    for (let t = 0; t < 8000; t += 16) {
+      const normal = evaluateRig(layers, t, inputs, rng);
+      expect(Math.abs(normal.find((p) => p.id === 'head')!.rotateDeg)).toBeLessThanOrEqual(3);
+      expect(Math.abs(normal.find((p) => p.id === 'tail')!.rotateDeg)).toBeLessThanOrEqual(8);
+      const happy = evaluateRig(layers, t, { ...inputs, mood: 'happy', lookX: 1 }, rng);
+      expect(happy.find((p) => p.id === 'head')!.rotateDeg).toBeLessThanOrEqual(6);
+      expect(Math.abs(happy.find((p) => p.id === 'tail')!.rotateDeg)).toBeLessThanOrEqual(14);
+      const reduced = evaluateRig(layers, t, { ...inputs, reduced: true }, rng);
+      for (const p of reduced) expect([p.rotateDeg, p.sx, p.sy]).toEqual([0, 1, 1]);
+      blinked ||= reduced.find((p) => p.id === 'eyes')!.url === 'closed.png';
+    }
+    expect(blinked).toBe(true);
+    expect(evaluateRig(layers, 8000, { ...inputs, lookX: 1 }, rng).find((p) => p.id === 'head')!.rotateDeg).toBeCloseTo(6, 1);
+  });
+
+  it('sorts each layer once and hides only locked layers', () => {
+    const layers = rig().reverse();
+    const plain = evaluateRig(layers, 10, inputs, rng);
+    const locked = evaluateRig(layers, 10, inputs, rng, new Set(['body']));
+    expect(plain.map((p) => p.id)).toEqual(['tail', 'eyes', 'head', 'body', 'arm', 'other']);
+    expect(new Set(plain.map((p) => p.id)).size).toBe(layers.length);
+    expect(locked).toEqual(plain.map((p) => p.id === 'body' ? { ...p, hidden: true } : p));
+  });
+});
