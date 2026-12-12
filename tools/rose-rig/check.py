@@ -32,11 +32,14 @@ def premultiplied(image):
     return rgba
 
 
-def render(layers, images, deg: float = 0, sy: float = 1, eye="open"):
+def render(layers, images, deg: float = 0, sy: float = 1, eye="open", body_angle: float = 0, bob: float = 0):
     matrices = {}
     for layer in layers:  # Manifest lists parents before their children.
         name = layer["id"]
-        transform = local(layer["pivot"], deg if name == "head" else 0, sy if name == "body" else 1)
+        angle = deg if name == "head" else body_angle if name == "body" else 0
+        transform = local(layer["pivot"], angle, sy if name == "body" else 1)
+        if name == "body":
+            transform[1, 2] += bob
         parent = layer["parent"]
         matrices[name] = matrices[parent] @ transform if parent else transform
     composite = np.zeros((512, 512, 4), dtype=np.float32)
@@ -54,9 +57,31 @@ def save(image, label, output):
     Image.fromarray(image).save(output / f"task-4-{label}.png")
 
 
+def check_walk(clip, rig_bytes):
+    columns, frames = clip["columns"], clip["frames"]
+    assert (columns, frames) == (4, 16), "walk: expected a full 4 × 4 grid"
+    size = 256
+    with Image.open(PACK / clip["sheet"]) as sheet:
+        assert sheet.mode == "RGBA" and sheet.size == (columns * size,) * 2, "walk: wrong sheet format"
+        alpha = np.asarray(sheet.getchannel("A"))
+    baselines = []
+    for index in range(frames):
+        x, y = index % columns * size, index // columns * size
+        rows = np.flatnonzero(alpha[y:y + size, x:x + size].any(axis=1))
+        assert rows.size, f"walk: empty frame {index}"
+        baselines.append(int(rows[-1]))
+    # The lowest nontransparent row belongs to the planted foot, not the lifted one.
+    low, high = min(baselines), max(baselines)
+    assert high - low <= 2, f"walk: planted foot varies by {high - low} px"
+    decoded = rig_bytes + alpha.size * 4
+    assert decoded <= 24 * 1024**2, f"walk: rig and sheet decode to {decoded} bytes"
+    print(f"Walk baseline: rows {low}–{high}; rig + walk: {decoded / 1024**2:g} MiB decoded")
+
+
 def main(output):
     source = np.array(Image.open(SOURCE).convert("RGBA"))
     motion = json.loads((PACK / "manifest.json").read_text())["motion"]
+    assert "walk" in motion["clips"], "Rose must ship a walk clip"
     layers = motion["rig"]["layers"]
     paths = {layer["id"]: layer["asset"] for layer in layers if layer["id"] != "eyes"}
     eye_layer = next(layer for layer in layers if layer["id"] == "eyes")
@@ -66,6 +91,7 @@ def main(output):
         with Image.open(PACK / path) as image:
             assert image.mode == "RGBA" and image.size == SIZE, f"{name}: not full-canvas RGBA"
             images[name] = np.asarray(image)
+    check_walk(motion["clips"]["walk"], sum(image.nbytes for image in images.values()))
     output.mkdir(parents=True, exist_ok=True)
     neutral, _ = render(layers, images)
     opaque = source[..., 3] == 255

@@ -99,7 +99,16 @@
           "variants": { "open": "assets/rig/eyes-open.webp", "half": "assets/rig/eyes-half.webp", "closed": "assets/rig/eyes-closed.webp" } }
       ]
     },
-    "clips": {},
+    "clips": {
+      "walk": {
+        "sheet": "assets/clips/walk.webp",
+        "columns": 4,
+        "frames": 16,
+        "durations_ms": [60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60, 60],
+        "loop_mode": "loop",
+        "anchor": [0.5, 0.98]
+      }
+    },
     "idle_rig": true,
     "walk": null,
     "state_clips": {}

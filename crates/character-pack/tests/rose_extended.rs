@@ -92,4 +92,11 @@ fn rose_motion_valid() {
     let motion = pack.manifest.motion.expect("Rose must ship motion");
     assert!(motion.idle_rig);
     assert_eq!(motion.rig.expect("Rose must ship a rig").layers.len(), 3);
+    let walk = motion
+        .clips
+        .get("walk")
+        .expect("Rose must ship a walk clip");
+    assert_eq!((walk.columns, walk.frames), (4, 16));
+    assert!((800..=1000).contains(&walk.durations_ms.iter().sum::<u32>()));
+    assert_eq!(walk.loop_mode, u2ac_character_pack::motion::LoopMode::Loop);
 }
