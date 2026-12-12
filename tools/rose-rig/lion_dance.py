@@ -53,21 +53,40 @@ def lion_head(open_mouth, red, gold):
     def line(points, fill=INK, width=3):
         d.line(points, fill=fill, width=width, joint="curve")
 
-    # Rounded lacquer shell: the darker lower rim gives the head real depth.
-    for x in (111, 401):
-        oval((x - 33, 68, x + 33, 132), "#ab3e33")
-        oval((x - 25, 75, x + 25, 121), gold, 2)
-        oval((x - 13, 84, x + 13, 111), CREAM, 2)
+    def contour(start, *segments):
+        points = [start]
+        for c1, c2, end in segments:
+            p0 = points[-1]
+            for step in range(1, 17):
+                t = step / 16
+                points.append(tuple(round((1-t)**3*a + 3*t*(1-t)**2*b + 3*t*t*(1-t)*c + t**3*e)
+                                    for a, b, c, e in zip(p0, c1, c2, end, strict=True)))
+        return points
+
+    for x in (102, 410):
+        oval((x - 34, 66, x + 34, 136), "#ab3e33")
+        oval((x - 26, 74, x + 26, 124), gold, 2)
+        pom = x + (-9 if x < 256 else 9)
+        oval((pom - 12, 85, pom + 12, 110), FUR_SHADE, 2)
+        oval((pom - 9, 86, pom + 9, 102), CREAM, 0)
     for j, x in enumerate(range(160, 353, 32)):
-        length = 40 - 5 * abs(j - 3)
-        y = 169 + 2 * (3 - abs(j - 3))
-        d.rounded_rectangle((x - 16, y, x + 16, y + length), 14, fill=FUR_SHADE, outline=INK, width=2)
-        d.rounded_rectangle((x - 12, y + 2, x + 11, y + length - 5), 10, fill=CREAM)
-    d.rounded_rectangle((106, 29, 406, 187), 49, fill="#94372e", outline=INK, width=3)
-    d.rounded_rectangle((110, 31, 402, 173), 44, fill=red, outline=gold, width=4)
-    d.rounded_rectangle((122, 38, 390, 154), 35, fill="#ed6950")
-    d.arc((126, 40, 386, 151), 194, 346, fill="#ffb372", width=5)
-    d.arc((115, 23, 397, 173), 11, 167, fill="#bf493b", width=5)
+        tip = 222 - 8 * abs(j - 3)
+        tuft = contour((x - 19, 167), ((x - 24, 178), (x - 19, tip - 10), (x - 14, tip - 7)),
+                       ((x - 11, tip + 2), (x - 5, tip - 3), (x - 2, tip - 4)),
+                       ((x + 4, tip + 3), (x + 11, tip + 1), (x + 14, tip - 7)),
+                       ((x + 22, tip - 8), (x + 21, 180), (x + 18, 167)))
+        d.polygon(tuft, fill=CREAM, outline=INK, width=2)
+        d.arc((x - 15, tip - 20, x + 14, tip - 4), 8, 170, fill=FUR_SHADE, width=3)
+    shell = contour((106, 96), ((106, 48), (137, 24), (199, 24)),
+                    ((235, 17), (278, 17), (313, 24)), ((375, 24), (406, 48), (406, 96)),
+                    ((407, 149), (386, 179), (343, 188)), ((302, 201), (210, 201), (169, 188)),
+                    ((126, 179), (105, 149), (106, 96)))
+    d.polygon(shell, fill="#94372e", outline=INK, width=3)
+    face = [(round(256 + .97 * (x - 256)), round(23 + .91 * (y - 20))) for x, y in shell]
+    d.polygon(face, fill=red, outline=gold, width=4)
+    sheen = [(round(256 + .87 * (x - 256)), round(38 + .72 * (y - 20))) for x, y in shell]
+    d.polygon(sheen, fill="#ed6950")
+    d.arc((126, 34, 386, 151), 194, 346, fill="#ffb372", width=5)
 
     # Cream crown/side trim, short horn and inset mirror.
     for x, y in ((116, 133), (109, 112), (109, 91), (116, 70), (127, 52), (144, 39),
@@ -86,9 +105,9 @@ def lion_head(open_mouth, red, gold):
     oval((243, 46, 253, 53), "#fffdf2", 0)
 
     for x in (175, 337):
-        oval((x - 47, 63, x + 47, 145), gold)
-        oval((x - 40, 67, x + 40, 141), CREAM, 2)
-        oval((x - 29, 70, x + 30, 138), "#452829", 0)
+        oval((x - 49, 60, x + 49, 147), gold)
+        oval((x - 42, 64, x + 42, 143), CREAM, 2)
+        oval((x - 31, 67, x + 32, 140), "#452829", 0)
         oval((x - 20, 90, x + 23, 134), "#8e4c35", 0)
         oval((x - 16, 76, x + 4, 96), "#fffaf3", 0)
         oval((x + 10, 105, x + 20, 114), "#fffaf3", 0)
@@ -104,14 +123,18 @@ def lion_head(open_mouth, red, gold):
         oval((cheek - 11, 141, cheek - 4, 149), "#ffc779", 0)
 
     # Upper lip and six teeth stay put while the lower lip and tongue open.
-    bottom = 158 + round(25 * open_mouth)
-    d.rounded_rectangle((183, 126, 329, bottom + 5), 24, fill=gold, outline=INK, width=3)
-    d.rounded_rectangle((190, 131, 322, bottom), 20, fill="#532a2d", outline=INK, width=2)
+    bottom = 159 + round(29 * open_mouth)
+    smile = contour((179, 134), ((203, 111), (227, 133), (256, 131)),
+                    ((285, 133), (309, 111), (333, 134)),
+                    ((326, bottom - 6), (299, bottom), (256, bottom)),
+                    ((213, bottom), (186, bottom - 6), (179, 134)))
+    d.polygon(smile, fill="#532a2d", outline=gold, width=5)
+    line(smile + smile[:1], INK, 2)
     if open_mouth > .28:
-        oval((230, bottom - 19, 282, bottom - 2), "#ed7267", 0)
-        line([(256, bottom - 15), (256, bottom - 9)], "#b74440", 2)
-    for x in range(204, 300, 17):
-        d.rounded_rectangle((x, 138, x + 13, 150), 4, fill=CREAM, outline="#b78568", width=1)
+        d.pieslice((224, bottom - 26, 288, bottom + 12), 180, 360, fill="#f48682")
+        line([(256, bottom - 23), (256, bottom - 17)], "#b74440", 2)
+    for x, y in zip(range(201, 303, 18), (131, 134, 136, 136, 134, 131), strict=True):
+        d.rounded_rectangle((x, y, x + 16, y + 13), 6, fill=CREAM, outline="#b78568", width=1)
     for x in (223, 289):
         oval((x - 30, 117, x + 30, 141), CREAM)
         d.arc((x - 20, 123, x + 20, 136), 18, 164, fill=FUR_SHADE, width=3)
@@ -160,29 +183,43 @@ REVEAL = (
 )
 
 
-def transition(index, head, body, arms, skirt_legs, cape, rail, red, gold):
+def transition(index, head, jaw, body, arms, skirt_legs, cape, rail, red, gold):
     rise, right, prop = REVEAL[index]
     # Lower the hips without moving the planted sandals. The head drops only slightly.
-    sink = (1 - rise) * 60
-    chest = np.array([[.89, .024, 26], [0, .89, -4 + sink], [0, 0, 1]])
+    crouch = 1 - rise
+    sink = crouch * 82
+    chest = np.array([[.89, .024 - .40 * crouch, 26 + 140 * crouch],
+                      [0, .89, -4 + sink], [0, 0, 1]])
+    head_pose = np.array([[.89, .024, 26], [0, .89, -4 + sink], [0, 0, 1]])
+    head_pose[:2] = local_pose(256 + 27 * crouch, 276 + 12 * crouch, -9 * crouch,
+                              origin=(256, 276)) @ head_pose
     y, x = np.indices(SIZE, dtype=np.float32)
     lower_y = (502 + (y - 502) * (180 / (180 - sink))).astype(np.float32)
     # Splay the knees briefly while she rises; the foot positions do not move.
-    knee = np.maximum(1 - np.abs(lower_y - 435) / 36, 0) * (1 - rise) * 10
+    knee = np.maximum(1 - np.abs(lower_y - 443) / 32, 0) * crouch * 23
     lower = cv2.remap(skirt_legs, x - np.sign(x - 253) * knee, lower_y, cv2.INTER_LINEAR)
-    pose = over(warp(head, chest), lower)
+    pose = over(warp(head, head_pose), lower)
     pose = over(pose, warp(body, chest))
+    pose = over(pose, warp(jaw, head_pose))
     left = (184, 347 + sink) if index < 4 else (160, 292 if index == 4 else 223)
+    layers = []
     if prop is not None:
         cx, cy, scale, angle = prop
         pose = over(warp(cape, local_pose(cx + 8, cy, angle, scale, (256, 109))), pose)
         handle = local_pose(cx, cy, angle, scale, (256, 109))
-        pose = over(pose, warp(rail, handle))
-        pose = over(pose, warp(lion_head(.65, red, gold), handle))
-        right = tuple(handle @ [368, 155, 1])
+        layers.append(warp(lion_head(.65, red, gold), handle))
+        # Shift the transition rail under the cheek; the fist crosses its end in front.
+        handle[:, 2] += handle[:, :2] @ [0, 40]
+        # The unused end stays tucked under the head until the second hand lifts.
+        beam = rail.copy()
+        if index < 5:
+            beam[:, :298] = 0
+        layers.append(warp(beam, handle))
+        right = tuple(handle @ [378, 154, 1])
         if index == 5:
             left = tuple(handle @ [128, 175, 1])
-    # Turn the cutout around its shoulder so its fist meets the handle, not the lion's face.
+    # The forearms pass behind the head; only the hands close over the rail.
+    grips = []
     for side, (goal, source, shoulder) in enumerate(zip((left, right), ((192, 397), (319, 397)),
                                                         ((209, 315), (302, 315)), strict=True)):
         root = chest[:2] @ [*shoulder, 1]
@@ -192,6 +229,12 @@ def transition(index, head, body, arms, skirt_legs, cape, rail, red, gold):
         arm_matrix = np.array([[a, -b, 0], [b, a, 0]])
         arm_matrix[:, 2] = root - arm_matrix[:, :2] @ shoulder
         pose = over(pose, warp(arms[side], arm_matrix))
+        if prop is not None and (side == 1 or index == 5):
+            grip = arms[side].copy()
+            grip[:380] = 0
+            grips.append(warp(grip, arm_matrix))
+    for layer in (*layers, *grips):
+        pose = over(pose, layer)
     return pose
 
 
@@ -199,7 +242,7 @@ def dance_frames():
     stretch = load(STRETCH)
     dancer = premultiplied(stretch)
     fists = dancer * mask(*GRIPS)[..., None]
-    head, _ = clean_cheeks(load(PACK / "assets/rig/head.webp"))
+    head, jaw = clean_cheeks(load(PACK / "assets/rig/head.webp"))
     head = over(head, premultiplied(load(PACK / "assets/rig/eyes-open.webp")))
     body, arms = upper_body(stretch)
     with Image.open(PACK / "assets/clips/walk.webp") as walk:
@@ -218,7 +261,7 @@ def dance_frames():
     beam.line([(108, 174), (405, 148)], fill="#f5bd79", width=2)
     grip_rail = premultiplied(np.asarray(rail))
     idle = idle_frame()
-    stow = (5, 4, 3, 2, 0)
+    stow = (5, 4, 3, 2, 1, 0)
     frames = [idle]
     for i in range(1, 31):
         if i in LION_DANCE:
@@ -226,7 +269,7 @@ def dance_frames():
             sway = float(np.sin(t))
             hop = 10 if i in LION_HOPS else 0
             body_matrix = local_pose(256 - 9 * sway, 502 - hop, 3.3 * sway, .91)
-            cx, cy, size, angle = 256 + 12 * sway, 109 - hop, 1, -7 * sway
+            cx, cy, size, angle = 256 + 12 * sway, 119 if hop else 114, 1, -7 * sway
             mouth = float((1 + np.cos(t + .5)) / 2)
             actor = warp(dancer, body_matrix)
             prop = warp(lion_head(mouth, red, gold), local_pose(cx, cy, angle, size, (256, 109)))
@@ -237,7 +280,7 @@ def dance_frames():
             pose = over(pose, warp(fists, body_matrix))
         else:
             index = i - 1 if i < LION_DANCE.start else stow[i - LION_DANCE.stop]
-            pose = transition(index, head, body, arms, skirt_legs, cape, grip_rail, red, gold)
+            pose = transition(index, head, jaw, body, arms, skirt_legs, cape, grip_rail, red, gold)
         frame = rgba(pose).resize((FRAME, FRAME), Image.Resampling.LANCZOS)
         if i not in LION_HOPS:
             # Anchor the planted pose after resampling, including the sandal's soft edge.

@@ -109,7 +109,7 @@ def check_clip(name, clip, idle_baseline):
     return rgba.nbytes
 
 
-LION_DANCE = range(7, 26)
+LION_DANCE = range(7, 25)
 LION_HOPS = (11, 20)
 
 
@@ -125,25 +125,25 @@ def check_lion(clip, idle):
         rows = np.flatnonzero(frame[..., 3].any(axis=1))
         assert rows.size, f"lion dance frame {i}: empty frame"
         if i in LION_HOPS:
+            assert rows[0] >= 2, f"lion dance frame {i}: horn lacks top clearance"
             assert 2 <= baseline - rows[-1] <= 8, f"lion dance frame {i}: incorrect hop"
         else:
             assert rows[-1] == baseline, f"lion dance frame {i}: planted baseline shifted"
         if i in LION_DANCE:
-            check_join(frame[2:89, 46:210], f"lion dance frame {i} lion head")
+            check_join(frame[2:81, 46:210], f"lion dance frame {i} lion head")
             for x0, x1 in ((48, 69), (171, 195)):
-                check_join(frame[61:91, x0:x1], f"lion dance frame {i} rail grip")
-        elif i in (3, 4, 5, 6, 26, 27, 28, 29):
-            # Tighter crops follow the prop and right grip during the lift and stow.
+                check_join(frame[61:83, x0:x1], f"lion dance frame {i} rail grip")
+        elif i in (3, 4, 5, 6, 25, 26, 27, 28):
+            # Follow the moving prop and hand separately, leaving the open space under the rail alone.
+            pose = i if i < 7 else 31 - i
             x, y, radius, grip_x, grip_y = {
-                3: (166, 143, 40, 191, 154), 4: (155, 126, 52, 186, 141),
-                5: (141, 104, 63, 183, 121), 6: (129, 78, 74, 180, 99),
-                26: (129, 78, 74, 180, 99), 27: (141, 104, 63, 183, 121),
-                28: (155, 126, 52, 186, 141), 29: (166, 143, 40, 191, 154),
-            }[i]
+                3: (166, 143, 25, 190, 168), 4: (155, 126, 34, 188, 155),
+                5: (141, 104, 43, 186, 142), 6: (129, 78, 52, 184, 119),
+            }[pose]
             check_join(frame[y - radius // 2:y + radius // 2, x - radius:x + radius], f"lion dance frame {i} lion head")
-            check_join(frame[grip_y - 9:grip_y + 9, grip_x - 10:grip_x + 10], f"lion dance frame {i} rail grip")
-            if i in (6, 26):
-                check_join(frame[98:120, 58:85], f"lion dance frame {i} rail grip")
+            check_join(frame[grip_y - 7:grip_y + 7, grip_x - 8:grip_x + 8], f"lion dance frame {i} rail grip")
+            if pose == 6:
+                check_join(frame[114:137, 62:82], f"lion dance frame {i} rail grip")
         if i in (0, 31):
             assert np.array_equal(premultiplied(frame), premultiplied(idle)), f"lion dance frame {i}: idle handoff mismatch"
     print(f"Lion dance: planted baseline {baseline}, two hops, exact idle handoff")

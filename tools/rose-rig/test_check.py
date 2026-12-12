@@ -46,17 +46,20 @@ class ClipDefectsTest(unittest.TestCase):
                         with patch.object(check, "PACK", Path(tmp)), self.assertRaisesRegex(AssertionError, expected):
                             check.check_clip(name, {**clip, "sheet": "defect.webp"}, 253)
 
-    def test_lion_head_rejects_holes_during_dance_and_pickup(self):
+    def test_lion_rejects_holes_and_clipped_horn(self):
         clip = json.loads((check.PACK / "manifest.json").read_text())["motion"]["clips"]["lion-dance"]
         with Image.open(check.PACK / clip["sheet"]) as original, tempfile.TemporaryDirectory() as tmp:
-            defects = ((8, 128, 25, "lion head"), (3, 166, 136, "lion head"), (6, 72, 117, "rail grip"))
-            for index, x, y, region in defects:
+            defects = ((8, 128, 25, "lion head: transparent hole"),
+                       (3, 166, 136, "lion head: transparent hole"),
+                       (6, 72, 117, "rail grip: transparent hole"),
+                       (11, 128, 0, "horn lacks top clearance"))
+            for index, x, y, error in defects:
                 with self.subTest(frame=index):
                     sheet = original.copy()
-                    sheet.putpixel((index % 6 * 256 + x, index // 6 * 256 + y), (0, 0, 0, 0))
+                    pixel = (99, 51, 41, 255) if y == 0 else (0, 0, 0, 0)
+                    sheet.putpixel((index % 6 * 256 + x, index // 6 * 256 + y), pixel)
                     sheet.save(Path(tmp) / "defect.webp", lossless=True)
-                    error = f"frame {index} {region}: transparent hole"
-                    with patch.object(check, "PACK", Path(tmp)), self.assertRaisesRegex(AssertionError, error):
+                    with patch.object(check, "PACK", Path(tmp)), self.assertRaisesRegex(AssertionError, f"frame {index}.*{error}"):
                         check.check_lion({**clip, "sheet": "defect.webp"}, np.asarray(idle_frame()))
 
     def test_walk_fist_matches_donor_scale(self):
