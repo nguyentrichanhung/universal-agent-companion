@@ -119,7 +119,7 @@ def lion_review_frames():
     from lion_v2 import pose_frames
 
     # Only use the posed geometry; generated RGBA cannot define its own expected opacity.
-    return [joints for _, joints in pose_frames()]
+    return [(joints, overlap) for _, joints, overlap in pose_frames()]
 
 
 def check_joint_seam(patch, label):
@@ -134,10 +134,17 @@ def check_joint_seam(patch, label):
     assert np.count_nonzero(ink[2:5, 2:5] & crossing) < 3, f"{label}: joint seam"
 
 
-def check_lion_frame(frame, index, idle, joints):
+def check_arm_clearance(overlap, label):
+    assert not overlap, f"{label}: arm overlaps face ({overlap} pixels)"
+
+
+def check_lion_frame(frame, index, idle, review):
     from lion_v2 import BASELINE, FPS, FRAMES, hop_height
 
     label = f"lion dance frame {index}"
+    joints, overlap = review
+    if overlap is not None:
+        check_arm_clearance(overlap, label)
     ys, xs = np.nonzero(frame[..., 3])
     assert ys.size, f"{label}: empty frame"
     assert ys.min() >= 2, f"{label}: horn lacks top clearance"
@@ -175,9 +182,9 @@ def check_lion(clip, idle):
     with Image.open(PACK / clip["sheet"]) as sheet:
         assert sheet.mode == "RGBA" and sheet.size == (COLUMNS * FRAME,) * 2, "lion dance: wrong sheet format"
         rgba = np.asarray(sheet)
-    for i, joints in enumerate(lion_review_frames()):
+    for i, review in enumerate(lion_review_frames()):
         x, y = i % COLUMNS * FRAME, i // COLUMNS * FRAME
-        check_lion_frame(rgba[y:y + FRAME, x:x + FRAME], i, idle, joints)
+        check_lion_frame(rgba[y:y + FRAME, x:x + FRAME], i, idle, review)
     print("Lion dance: baseline 253, two hops, exact idle handoff, joins and clearance")
     return rgba.nbytes
 

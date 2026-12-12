@@ -92,26 +92,26 @@ class ClipDefectsTest(unittest.TestCase):
             for label in ("lion face", "grip 1", "shoulder 1", "elbow 1", "hip 0", "knee 1"):
                 with self.subTest(label=label):
                     broken = frame(21)
-                    joints = reviews[21]
+                    joints, _ = reviews[21]
                     x, y = np.rint(joints[label]).astype(int)
                     broken[y, x] = (0, 0, 0, 0)
                     with self.assertRaisesRegex(AssertionError, "transparent hole"):
                         check.check_lion_frame(broken, 21, idle, reviews[21])
             faded = frame(21)
-            joints = reviews[21]
+            joints, _ = reviews[21]
             x, y = np.rint(joints["lion forehead"]).astype(int)
             faded[y, x] = (255, 255, 255, 190)
             with self.assertRaisesRegex(AssertionError, "light halo"):
                 check.check_lion_frame(faded, 21, idle, reviews[21])
             knee = frame(9)
-            x, y = np.rint(reviews[9]["knee 0"]).astype(int)
+            x, y = np.rint(reviews[9][0]["knee 0"]).astype(int)
             knee[y, x - 2:x + 3] = (103, 61, 56, 255)
             with self.assertRaisesRegex(AssertionError, "joint seam"):
                 check.check_lion_frame(knee, 9, idle, reviews[9])
 
     def test_lion_rejects_off_anchor_core_damage_even_in_reference(self):
         idle = np.asarray(idle_frame())
-        joints = check.lion_review_frames()[21]
+        joints, _ = check.lion_review_frames()[21]
         with Image.open(check.PACK / "assets/clips/lion-dance.webp") as sheet:
             x, y = 21 % COLUMNS * 256, 21 // COLUMNS * 256
             original = sheet.crop((x, y, x + 256, y + 256))
@@ -122,13 +122,43 @@ class ClipDefectsTest(unittest.TestCase):
                 damaged = np.array(original)
                 x, y = np.rint(joints[core]).astype(int)
                 damaged[y, x + 1, 3] = alpha
-                with patch("lion_v2.pose_frames", return_value=[(Image.fromarray(damaged), joints)]):
+                with patch("lion_v2.pose_frames", return_value=[(Image.fromarray(damaged), joints, None)]):
                     check.lion_review_frames.cache_clear()
                     try:
                         with self.assertRaisesRegex(AssertionError, error):
                             check.check_lion_frame(damaged, 21, idle, check.lion_review_frames()[0])
                     finally:
                         check.lion_review_frames.cache_clear()
+
+    def test_lion_bridge_uses_distinct_opaque_poses(self):
+        idle = np.asarray(idle_frame())
+        previous = idle
+        with Image.open(check.PACK / "assets/clips/lion-dance.webp") as sheet:
+            for index in (1, 2, FRAMES - 3, FRAMES - 2):
+                with self.subTest(index=index):
+                    x, y = index % COLUMNS * 256, index // COLUMNS * 256
+                    frame = np.array(sheet.crop((x, y, x + 256, y + 256)))
+                    self.assertFalse(np.array_equal(frame, idle))
+                    self.assertFalse(np.array_equal(frame, previous))
+                    previous = frame.copy()
+                    review = check.lion_review_frames()[index]
+                    check.check_lion_frame(frame, index, idle, review)
+                    cx, cy = np.rint(review[0]["knee 0"]).astype(int)
+                    frame[cy, cx, 3] = 224
+                    with self.assertRaisesRegex(AssertionError, "semi-transparent core"):
+                        check.check_lion_frame(frame, index, idle, review)
+
+    def test_lion_rejects_forearm_over_cheek(self):
+        from lion_v2 import arm_face_overlap
+
+        face = np.zeros((64, 64), dtype=np.uint8)
+        face[16:52, 21:44] = 1
+        arm = np.zeros((64, 64), dtype=np.float32)
+        arm[23:41, 44:48] = 1
+        check.check_arm_clearance(arm_face_overlap(arm, face), "test")
+        arm[32:36, 40:44] = 1
+        with self.assertRaisesRegex(AssertionError, "arm overlaps face"):
+            check.check_arm_clearance(arm_face_overlap(arm, face), "test")
 
     def test_lion_memory_is_separate_and_bounded(self):
         mib = 1024 ** 2

@@ -238,7 +238,7 @@ GRIPS = np.array([[124., 264.], [388., 264.]])
 
 @lru_cache(maxsize=25)
 def handles(span=0):
-    d = Drawing((52, 217, 460, 282))
+    d = Drawing((48, 217, 464, 282))
     for x, sign in zip(GRIPS[:, 0], (-1, 1), strict=True):
         x += sign * span
         d.line([(x - sign * (29 + span), 260), (x - sign * (31 + span), 230)], INK, 13)
@@ -442,7 +442,8 @@ KEYS = np.array([
     (4.12, .12,   8, -.06, 267, 192, .76, .13),
     (4.30, .26,   9, -.03, 312, 265, .72, .19),
     (4.48, .41,   8, -.09, 385, 324, .51, .14),
-    (4.64, .64,   5, -.06, 327, 346, .50, .18),
+    (4.55, .50,   7, -.08, 359, 334, .51, .16),
+    (4.62, .64,   5, -.06, 258, 350, .50, .18),
     (4.77, .90,   3, -.03, 265, 367, .49, .23),
     (4.91, 1.,    0,  .02, 320, 388, .46, .37),
 ])
@@ -468,10 +469,9 @@ def stage(time):
     envelope = smoothstep(t, 1.83, 2.05) * (1 - smoothstep(t, 3.62, 3.83))
     sway = np.sin(phase) * envelope
     hop = hop_height(t)
-    opening = 1 - smoothstep(t, .25, .46)
-    closing = smoothstep(t, 4.65, 4.77)
+    opening = 1 - smoothstep(t, .16, .46)
+    closing = smoothstep(t, 4.55, 4.70)
     resting_hands = opening + closing
-    idle_hold = t < .17 or t >= 4.90
     roll = lean - .19 * sway
     x += 28 * sway
     chest_roll = .05 * sway - lean * .4
@@ -488,34 +488,89 @@ def stage(time):
     prop[:2, 2] += prop[:2, :2] @ ORIGIN * (1 - size)
     prop[:2, :2] *= size
     get_left = smoothstep(t, 1.04, 1.38) * (1 - smoothstep(t, 4.22, 4.40))
-    get_right = smoothstep(t, .32, .58) * (1 - smoothstep(t, 4.67, 4.82))
+    get_right = smoothstep(t, .32, .58) * (1 - smoothstep(t, 4.58, 4.69))
     # The shell starts buried behind the hair and changes depth as it rounds the outer curl.
-    visible = .38 <= t <= 4.77
+    visible = .38 <= t < 4.67
     forward = .86 <= t < 4.49
-    span = round(24 * smoothstep(t, 1.37, 1.63) * (1 - smoothstep(t, 4.02, 4.30)))
+    span = round(32 * smoothstep(t, 1.37, 1.63) * (1 - smoothstep(t, 4.02, 4.30)))
     blink = round((1 - min(1., abs(t - 2.92) / .145)) * 4) / 4
     mouth = round((.31 + .27 * np.sin(phase + .5) * envelope + .32 * hop + .35 * get_left) * 14) / 14
-    return (pelvis, chest, head, prop, get_left, get_right, visible, forward, idle_hold, resting_hands, span,
+    return (pelvis, chest, head, prop, get_left, get_right, visible, forward, resting_hands, span,
             hop, sway, float(x), float(theta), float(mouth), float(blink), float(crouch))
+
+
+def bridge_vertices(vertices, rise, body=False):
+    """Drive the approved seated layers toward the standing rig's first crouch."""
+    x, y = vertices.T
+    xx = x.astype(float)
+    yy = y + rise * 3.2 * np.sin(np.pi * np.clip(y / 176, 0, 1))
+    if body:
+        legs = smooth((y - 178) / 45)
+        center = np.exp(-((x - 128) / 43)**4)
+        xx += rise * legs * center * 12 * np.tanh((x - 128) / 11)
+        # Pin the sandal sole and leave the toes rigid while the knee shortens.
+        yy += rise * 20 * center * smooth((y - 167) / 30) * (1 - smooth((y - 204) / 27))
+        for side, hx, hy in ((-1, 110, 146), (1, 156, 150)):
+            hand = np.exp(-((x - hx) / 14)**4 - ((y - hy) / 22)**4)
+            yy += rise * 16 * hand
+            xx += rise * 5 * side * hand
+    return np.column_stack((xx, yy))
+
+
+def seated_meshes():
+    head, _ = clean_cheeks(load(PACK / 'assets/rig/head.webp'))
+    head = over(head, premultiplied(load(PACK / 'assets/rig/eyes-open.webp')))
+    body = load(PACK / 'assets/rig/body.webp')
+    return tuple(Mesh(premultiplied(np.asarray(image.resize((FRAME, FRAME), Image.Resampling.LANCZOS))), solid, pitch=4)
+                 for image in (rgba(head), Image.fromarray(body)))
+
+
+def clean_fringe(frame):
+    # Repair pale donor fringe RGB without changing coverage.
+    pixels = np.array(frame)
+    rgb = pixels[..., :3]
+    foreground = pixels[..., 3] >= 200
+    for y, x in zip(*np.nonzero(halo_pixels(pixels)), strict=True):
+        patch = rgb[y - 1:y + 2, x - 1:x + 2][foreground[y - 1:y + 2, x - 1:x + 2]]
+        rgb[y, x] = patch[np.argmin(patch.min(axis=1))]
+    return Image.fromarray(pixels)
+
+
+def arm_face_overlap(arm, face):
+    return int(np.count_nonzero((arm >= .50) & (face != 0)))
 
 
 def pose_frames():
     dancer = Dancer()
     idle = idle_frame()
+    seated_head, seated_body = seated_meshes()
     values = np.zeros(6)
     speeds = np.zeros(6)
     poses = []
     for tick in range(FRAMES * 2 - 1):
         pose = stage(tick / (2 * FPS))
-        pelvis, chest, head, prop, left, right, visible, forward, idle_hold, resting_hands, span, hop, sway, x, theta, mouth, blink, crouch = pose
+        pelvis, chest, head, prop, left, right, visible, forward, resting_hands, span, hop, sway, x, theta, mouth, blink, crouch = pose
         goals = np.array([-x * .013, -x * .022, -x * .013 - .12 * sway,
                           -theta * 1.6 + .22 * hop, -theta * 1.8, -theta * 1.45])
         for i, frequency in enumerate((17, 12, 12, 19, 13, 11)):
             values[i], speeds[i] = spring(values[i], speeds[i], goals[i], frequency, .64, 1 / (2 * FPS))
         if tick % 2:
             continue
-        if idle_hold:
-            poses.append((idle, {}))
+        index = tick // 2
+        if index in (0, FRAMES - 1):
+            poses.append((idle, {}, None))
+            continue
+        if index in (1, 2, FRAMES - 3, FRAMES - 2):
+            rise = {1: .35, 2: 1., FRAMES - 3: 1., FRAMES - 2: .42}[index]
+            canvas = np.zeros((FRAME, FRAME, 4), dtype=np.float32)
+            seated_head.draw_vertices(canvas, bridge_vertices(seated_head.vertices, rise))
+            seated_body.draw_vertices(canvas, bridge_vertices(seated_body.vertices, rise, body=True))
+            cores = {'bodice': (130, 176), 'skirt': (86, 215), 'knee 0': (115, 211),
+                     'knee 1': (144, 210), 'grip 0': (110, 147), 'grip 1': (155, 151)}
+            xy = bridge_vertices(np.array(list(cores.values())), rise, body=True)
+            joints = dict(zip(cores, xy, strict=True))
+            joints['cheek'] = bridge_vertices(np.array([[133, 126]]), rise)[0]
+            poses.append((clean_fringe(rgba(canvas)), joints, None))
             continue
         joints = {}
         canvas = np.zeros((*SIZE, 4), dtype=np.float32)
@@ -529,9 +584,10 @@ def pose_frames():
         dancer.hair.draw(canvas, [head, *curls])
         for side, sign in enumerate((-1, 1)):
             hip = point(pelvis, HIP_TARGETS[side])
-            ankle = FOOT_TARGETS[side] + [sign * -11, -10 * hop - max(0., sway * -sign) * 6]
+            ankle = FOOT_TARGETS[side] + [sign * (-11 - 10 * resting_hands),
+                                          -10 * hop - max(0., sway * -sign) * 6]
             # A compliant supporting knee; the opposite foot takes the small travelling step.
-            knee = limb(hip, ankle, 46, 36, -.73 * sign)
+            knee = limb(hip, ankle, 46, 36, -(0.73 - .12 * smooth((crouch - .18) / .56)) * sign)
             foot = affine(ANKLES[side], .13 * hop * sign, ankle - ANKLES[side])
             leg = dancer.legs[side]
             texture = leg.texture + dancer.lifted[side] * smooth(max(hop, sway * -sign))
@@ -541,7 +597,7 @@ def pose_frames():
             joints[f'hip {side}'] = hip
             joints[f'knee {side}'] = knee
         skirt = [pelvis @ affine((x0, 337), values[2] * a + .04 * hop * (i - 1.5),
-                                   ((x0 - 250) * .28 * crouch, 19 * crouch))
+                                   ((x0 - 250) * .20 * crouch, (8 if i in (0, 3) else -4) * crouch))
                  for i, (x0, a) in enumerate(zip((157, 219, 281, 343), (.33, .29, .25, .38), strict=True))]
         dancer.skirt.draw(canvas, [pelvis, *skirt])
         chin = point(head, (267, 253))
@@ -555,6 +611,8 @@ def pose_frames():
         arms = []
         for side, (sign, amount) in enumerate(zip((-1, 1), (left, right), strict=True)):
             shoulder = point(chest, SHOULDERS[side])
+            if side == 1:
+                shoulder += np.array([4., 7.]) * smooth((span - 20) / 12)
             natural = point(chest, KNUCKLES[side] + [sign * (7 + 10 * sway), 0])
             cheek = point(head, (225 if side == 0 else 294, 254))
             natural = natural * (1 - resting_hands) + cheek * resting_hands
@@ -563,7 +621,7 @@ def pose_frames():
             # Move the wrist toward the elbow while keeping the grasp fixed on the rail.
             overhead = smooth((shoulder[1] - target[1] + 10) / 64)
             elbow = limb(shoulder, target, 40, 48, -sign * (1 - overhead))
-            elbow += [sign * 24 * overhead, 10 * overhead]
+            elbow += [sign * (25 + (21 if side else 5) * smooth((span - 20) / 12)) * overhead, 10 * overhead]
             if resting_hands:
                 tucked = shoulder + [sign * 18, 25]
                 elbow = elbow * (1 - resting_hands) + tucked * resting_hands
@@ -579,9 +637,20 @@ def pose_frames():
             arms.append((arm, dancer.sleeves[side], [upper, fore, hand, cap], sleeve_pose, amount, grip))
             joints[f'shoulder {side}'] = shoulder
             joints[f'elbow {side}'] = elbow
+        dance = 22 <= index <= 46
+        arm_layer = np.zeros_like(canvas) if dance else canvas
         for arm, sleeve, matrices, sleeve_pose, _, _ in arms:
-            arm.draw(canvas, matrices)
-            sleeve.draw(canvas, [sleeve_pose])
+            arm.draw(arm_layer, matrices)
+            sleeve.draw(arm_layer, [sleeve_pose])
+        face_mask = None
+        if dance:
+            # Interior cheek/eye contour in head bind coordinates, inset from curls and jaw.
+            cheek_core = np.array([(201, 190), (223, 159), (293, 155), (325, 181), (327, 215),
+                                   (309, 246), (277, 256), (233, 249), (208, 225)])
+            polygon = np.rint(cheek_core @ head[:2, :2].T + head[:2, 2]).astype(np.int32)
+            face_mask = np.zeros(SIZE, dtype=np.uint8)
+            cv2.fillConvexPoly(face_mask, polygon, 1)
+            canvas = over(canvas, arm_layer)
         if visible:
             if forward:
                 paint(canvas, handles(span), prop)
@@ -590,7 +659,10 @@ def pose_frames():
                 paint(canvas, reveal_rail(), prop)
             for _, _, _, _, amount, grip in arms:
                 if amount > .87:
-                    paint(canvas, fist(), affine((0, 0), theta, grip))
+                    grasp = affine((0, 0), theta, grip)
+                    paint(canvas, fist(), grasp)
+                    if dance:
+                        paint(arm_layer, fist(), grasp)
             # A head can be off to the side or overhead; follow the actual rig for inspection.
             if forward:
                 joints['lion forehead'] = point(prop, (256, 131))
@@ -609,17 +681,8 @@ def pose_frames():
         dy = BASELINE - box[3] + 1 - round(hop * 5)
         planted = Image.new('RGBA', frame.size)
         planted.paste(frame, (0, dy))
-        # Replace fringe RGB picked up from pale donor underpaint with the nearby
-        # outline color; keep the resampled coverage (including the antialiased edge).
-        pixels = np.array(planted)
-        halo = halo_pixels(pixels)
-        if halo.any():
-            rgb = pixels[..., :3]
-            foreground = pixels[..., 3] >= 200
-            for y, x in zip(*np.nonzero(halo), strict=True):
-                patch = rgb[y - 1:y + 2, x - 1:x + 2][foreground[y - 1:y + 2, x - 1:x + 2]]
-                rgb[y, x] = patch[np.argmin(patch.min(axis=1))]
-        poses.append((Image.fromarray(pixels), {name: xy * .5 + [0, dy] for name, xy in joints.items()}))
+        poses.append((clean_fringe(planted), {name: xy * .5 + [0, dy] for name, xy in joints.items()},
+                      arm_face_overlap(arm_layer[..., 3], face_mask) if face_mask is not None else None))
     return poses
 
 
@@ -642,6 +705,13 @@ def previews(output, frames, joints, previous, sheet):
             atlas.alpha_composite(crop, (192 * col, 142 * row))
             ImageDraw.Draw(atlas).text((192 * col + 4, 142 * row + 126), f'{name}, frame {index}', fill=light)
     atlas.save(output / 'task-16-joints-3x.png')
+    bridge = Image.new('RGBA', (5 * 510, 2 * 351), dark)
+    for row, indices in enumerate((range(5), range(56, 60))):
+        for col, index in enumerate(indices):
+            crop = frames[index].crop((46, 140, 216, 254)).resize((510, 342), Image.Resampling.NEAREST)
+            bridge.alpha_composite(crop, (col * 510, row * 351))
+            ImageDraw.Draw(bridge).text((col * 510 + 4, row * 351 + 338), str(index), fill=light)
+    bridge.save(output / 'task-16-sitstand-3x.png')
     faces = Image.new('RGBA', (3 * 390, 270), light)
     for i, (mouth, blink, name) in enumerate(((0., 0., 'Closed smile'), (1., 0., 'Open mouth'), (.4, 1., 'Blink'))):
         layer = np.zeros((*SIZE, 4), dtype=np.float32)
@@ -667,7 +737,7 @@ def previews(output, frames, joints, previous, sheet):
 
 def main(output, old, destination):
     poses = pose_frames()
-    frames, joints = zip(*poses, strict=True)
+    frames, joints, _ = zip(*poses, strict=True)
     sheet = Image.new('RGBA', (COLUMNS * FRAME, COLUMNS * FRAME))
     for i, frame in enumerate(frames):
         sheet.paste(frame, (i % COLUMNS * FRAME, i // COLUMNS * FRAME))

@@ -89,7 +89,9 @@ class Mesh:
 
     def draw(self, canvas, matrices, texture=None):
         """Fill a shared inverse UV map before sampling, so triangles don't alpha-crack."""
-        moved = skin(self.vertices, self.weights, matrices)
+        self.draw_vertices(canvas, skin(self.vertices, self.weights, matrices), texture)
+
+    def draw_vertices(self, canvas, moved, texture=None):
         height, width = canvas.shape[:2]
         x0, y0 = np.maximum(0, np.floor(moved.min(axis=0))).astype(int)
         x1, y1 = np.minimum([width, height], np.ceil(moved.max(axis=0)) + 1).astype(int)
