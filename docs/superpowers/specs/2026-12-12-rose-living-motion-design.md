@@ -10,7 +10,7 @@ Rose 0.4.0 là 92 ảnh WebP nguyên khối (512×512, do AI tạo, không có l
 Chủ dự án muốn bản tới:
 
 1. **Rose chuyển động thật hơn trên màn hình**: mắt chớp, đầu nghiêng, đuôi vẫy, đi bộ có bước chân.
-2. **Rose chủ động tương tác** thay vì bị động: tự đi dạo, tự bắt chuyện, tự tìm đến người dùng khi có việc.
+2. **Rose chủ động tương tác** thay vì bị động: tự đi dạo, tự tìm đến người dùng khi có việc, rủ chơi. (Rose đã tự bắt chuyện và nhắc nghỉ từ 0.4.0 qua menu Lời thoại; phần đó giữ nguyên.)
 
 ## 2. Mục tiêu, không làm, phản mục tiêu
 
@@ -31,7 +31,7 @@ Chủ dự án muốn bản tới:
 - Rose bị méo, nhấp nháy, mất khung, hai tay chồng nhau khi chuyển cảnh.
 - RAM hoặc CPU lúc rảnh tăng rõ rệt so với 0.4.0 (xem §8).
 - Rose đi ra ngoài vùng làm việc, sang màn hình khác hoặc không bấm/kéo lại được.
-- Chủ động bắt chuyện khi người dùng đã chọn lời thoại `silent`.
+- Rose nói khi người dùng đã chọn lời thoại `silent`, hoặc mức chủ động làm thay đổi tần suất nói của menu Lời thoại.
 
 ## 3. Ràng buộc
 
@@ -91,14 +91,15 @@ Phần vẽ được tách sau một giao diện để có thể đổi sang Pix
 
 ### 5.4 Hành vi chủ động
 
-Bộ chủ động là một module thuần (đồng hồ và số ngẫu nhiên được truyền vào, như `PoseDirector`), đưa ra **ý định**: đi tới điểm X, nói câu Y, diễn hành động Z. Rust thực hiện di chuyển cửa sổ.
+Bộ chủ động là một module thuần (đồng hồ và số ngẫu nhiên được truyền vào, như `PoseDirector`), đưa ra **ý định**: đi tới điểm X, rủ chơi, đứng nghỉ. Rust thực hiện di chuyển cửa sổ.
+
+**Phân vai với Lời thoại.** Menu Lời thoại (Nhiều / Ít / Im lặng) và `SpeechDirector` hiện có vẫn là nơi duy nhất quyết định Rose nói gì, khi nào: chuyện phiếm lúc rảnh, bình luận công việc, nhắc nghỉ (`care.sit`, 60 phút người dùng có mặt), `work.long`, `care.stuck`. Mức chủ động **không** đổi tần suất nói. Câu nói gắn với hành động chủ động (rủ chơi, đến nơi) đi qua `SpeechDirector` nên tuân theo Lời thoại.
 
 **Quy tắc chung mọi mức**
-- Agent đang chạy (trạng thái làm việc): không đi dạo, không bắt chuyện, không theo con trỏ.
+- Agent đang chạy (trạng thái làm việc): không đi dạo, không theo con trỏ, không rủ chơi. Lời thoại công việc vẫn như cũ.
 - Chờ duyệt / lỗi / mất kết nối: không có hành vi chủ động nào che ảnh chính và huy hiệu.
 - Người dùng rê chuột vào, bấm, kéo, hoặc đang nấp cạnh: dừng ngay hành vi chủ động; sau khi thả, chờ ít nhất 2 phút mới đi dạo lại.
 - Đi dạo luôn trong vùng làm việc của màn hình hiện tại, dùng chung hàm giới hạn với kéo/quán tính.
-- Lời thoại `silent` → không bắt chuyện; `quiet` → giãn tần suất gấp đôi.
 - Giảm chuyển động → không đi dạo, không theo con trỏ; vẫn được bắt chuyện.
 - Một hàng đợi ý định tối đa một mục; ý định mới thắng ý định cũ cùng loại.
 
@@ -108,17 +109,15 @@ Bộ chủ động là một module thuần (đồng hồ và số ngẫu nhiên
 |---|---|---|---|
 | Vùng đi dạo | Mép dưới, ±1/6 bề rộng màn hình quanh chỗ người dùng đặt Rose | Dọc mép dưới, trái, phải | Bất kỳ đâu trong vùng làm việc |
 | Tần suất đi dạo khi rảnh | 1 lần / 5–10 phút | 1 lần / 2–4 phút | 1 lần / 1–2 phút |
-| Tự bắt chuyện | Tối đa 1 lần / 30 phút | ~1 lần / 10 phút | ~1 lần / 5 phút |
 | Theo con trỏ | Không | Thỉnh thoảng (đến gần, dừng cách ~120 px) | Thường xuyên |
 | Đến gần khi cần duyệt / vừa xong | Có | Có | Có |
-| Nhắc nghỉ | Có | Có | Có |
-| Rủ chơi trò (trò có sẵn) | Không | Có | Có |
+| Rủ chơi trò (trò có sẵn) | Không | Tối đa 1 lần / 60 phút | Tối đa 1 lần / 30 phút |
 
 - **Đến gần khi có việc**: đọc vị trí con trỏ một lần (Tauri `cursor_position`) lúc có sự kiện, đi tới điểm gần đó trên đường đi cho phép của mức hiện tại (ở Nhẹ chỉ trong dải mép dưới), rồi diễn tư thế báo tin. Dòng tin hiện có (cần duyệt / xong) giữ nguyên.
-- **Nhắc nghỉ**: khi có phiên agent hoạt động liên tục ≥ 90 phút (U2AC không đo được bàn phím người dùng; dùng hoạt động agent làm dấu hiệu), Rose nói một câu nhắc nghỉ, tối đa 1 lần / 90 phút.
+- **Rủ chơi**: Rose nói một câu khóa `invite.game` (thêm vào lời thoại Rose); nếu người dùng bấm Rose trong 20 giây sau đó thì mở Sổ tay ở thẻ Trò chơi. Lời thoại `silent` hoặc câu không hiện được → bỏ lượt rủ, không mở gì.
 - **Vị trí nhà**: chỗ người dùng thả Rose lần cuối là “nhà”; ở Nhẹ Rose luôn quay về nhà sau mỗi lượt dạo. Vị trí nhà lưu như vị trí hiện tại.
 - **Cách đi**: có chuỗi đi bộ thì phát chuỗi và dời cửa sổ theo bước chân (tốc độ cố định, khoảng 60–120 px/s logic); chưa có thì dùng rig + nhún nhẹ. Hướng mặt theo hướng đi.
-- **Chọn hành động kế tiếp** (học từ chuỗi hành vi của dsh-whale-pet): khi rảnh, sau mỗi lượt diễn chọn ngẫu nhiên có trọng số giữa đứng nghỉ (rig), việc vặt (tư thế có sẵn), đi dạo, bắt chuyện, theo các giới hạn ở bảng trên.
+- **Chọn hành động kế tiếp** (học từ chuỗi hành vi của dsh-whale-pet): khi rảnh, sau mỗi lượt diễn chọn ngẫu nhiên có trọng số giữa đứng nghỉ (rig), đi dạo, theo con trỏ, rủ chơi, theo các giới hạn ở bảng trên. Việc vặt (tư thế có sẵn) vẫn do `PoseDirector` lên lịch như 0.4.0.
 
 ### 5.5 Khay và cài đặt
 
@@ -163,8 +162,9 @@ Bộ chủ động là một module thuần (đồng hồ và số ngẫu nhiên
 ## 10. Các quyết định của người viết (chưa được chủ dự án quyết riêng)
 
 - Mặc định mức Nhẹ; bảng số liệu ở §5.4.
-- Agent bận thì không có hành vi chủ động ở mọi mức (kể cả Mạnh).
-- Nhắc nghỉ dựa trên 90 phút agent hoạt động liên tục.
+- Agent bận thì không có hành vi chủ động ở mọi mức (kể cả Mạnh); lời thoại công việc không bị ảnh hưởng.
+- Mức chủ động không đổi tần suất nói; nhắc nghỉ dùng `care.sit` có sẵn (sửa sau khi đọc mã, chủ dự án đồng ý 12/12).
+- Rủ chơi: bấm Rose trong 20 giây sau câu mời thì mở Sổ tay ở thẻ Trò chơi.
 - Đọc vị trí con trỏ toàn cục chỉ khi mức ≠ Tắt; ở Nhẹ chỉ đọc một lần lúc có sự kiện cần duyệt/xong.
 - Rig chỉ thay các trạng thái nghỉ; 92 tư thế khác giữ nguyên.
 - Giới hạn RAM/CPU ở §8.
