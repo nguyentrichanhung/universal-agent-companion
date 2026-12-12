@@ -2465,6 +2465,9 @@ fn main() -> tauri::Result<()> {
                     WindowEvent::CloseRequested { .. } | WindowEvent::Destroyed
                 )
             {
+                if matches!(event, WindowEvent::Destroyed) {
+                    window.state::<notebook::PendingTab>().clear();
+                }
                 extended_desktop::set_notebook_open(window.app_handle(), false);
                 window
                     .state::<Mutex<GrowthService>>()
