@@ -226,7 +226,7 @@ function syncFidget() {
   const clip = motion?.fidget ? motion.clips[motion.fidget] : undefined;
   const eligible = fidgetEligible({ state: snapshot?.state, level: appPrefs?.proactive_level,
     clip: !!clip, visible: visibleWindow(), reduced: reducedMotion, docked: !!appPrefs?.docked || clickThrough,
-    walking: !!roaming || !!pendingRoam, interacting: dragging || buttonId !== undefined || pointerInside });
+    walking: !!roaming || !!pendingRoam, interacting: dragging || !!press || pointerInside });
   if (!eligible) { stopFidget(); return; }
   if (fidgetPlaying || fidgetLoading || fidgetTimer !== undefined) return;
   const now = performance.now();
@@ -690,6 +690,7 @@ function syncVisibility() {
   ticker = visible ? setInterval(() => { speech.tick(); tickProactive(); render(); }, 1000) : undefined;
   speech.update();
   if (!visible) {
+    pointerInside = false;
     stopFidget();
     suppressWalkPresentation();
     stopRig();
@@ -748,9 +749,9 @@ document.addEventListener('pointerdown', (event) => {
   // Invalidate queued native work immediately, not after crossing the drag threshold.
   if (dragging) cancelNativeDrag();
   buttonId = dragId = (dragId + 1) >>> 0;
-  syncFidget();
   buttonDown = sendButtonEdge(buttonId, true);
   press = [event.screenX, event.screenY];
+  syncFidget();
   dragged = false;
 });
 document.addEventListener('pointerenter', (event) => {
@@ -813,8 +814,8 @@ function focusAvatar() {
 globalThis.addEventListener?.('focus', focusAvatar);
 document.addEventListener('keydown', (event) => {
   if (event.isTrusted === false) return;
+  if (!keyboardMode) { stopFidget(); return; }
   touchProactive();
-  if (!keyboardMode) return;
   const action = keyAction(event);
   // A GTK popup may leave focus on the webview, but no longer on its body.
   if (!action || (action.type !== 'release' && !document.body.matches(':focus'))) return;
@@ -903,6 +904,7 @@ function cancelPress() {
   // Losing the stream doesn't prove release; discard the blocked drop instead of snapping.
   press = undefined;
   clearNativeDrag();
+  syncFidget();
 }
 
 function cancelNativeDrag() {

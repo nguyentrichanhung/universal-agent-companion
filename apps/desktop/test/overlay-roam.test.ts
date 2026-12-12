@@ -123,6 +123,56 @@ it('plays two fidget loops and interrupts on interaction and ineligibility', asy
   expect(root.dataset).not.toHaveProperty('fidget');
 });
 
+const fidgetPack: PackView = { ...base, motion: { ...motion, fidget: 'fidget', clips: {
+  fidget: { sheet: 'fidget.png', columns: 2, frames: 2, durations_ms: [100, 100], loop_mode: 'loop', anchor: [0, 0], locks: [] },
+} } };
+
+it.each(['pointercancel', 'blur'] as const)('reschedules fidget after a cancelled press via %s', async event => {
+  const { FidgetScheduler } = await import('@u2ac/character-engine');
+  const schedule = vi.spyOn(FidgetScheduler.prototype, 'schedule');
+  const { root, domListeners, pageEvents } = await setup(fidgetPack);
+  domListeners.get('pointerdown')!({ target: root, isTrusted: true, button: 0, screenX: 0, screenY: 0 });
+  schedule.mockClear();
+  if (event === 'blur') pageEvents.get('blur')!({ persisted: false });
+  else domListeners.get(event)!({ target: root, isTrusted: true });
+  tick();
+  expect(schedule).toHaveBeenCalled();
+  expect(invoke).not.toHaveBeenCalledWith('drag_button', expect.objectContaining({ pressed: false }));
+});
+
+it.each(['avatar', 'document', 'pagehide'] as const)('forgets stale hover after %s and resumes scheduling', async mode => {
+  const { FidgetScheduler } = await import('@u2ac/character-engine');
+  const schedule = vi.spyOn(FidgetScheduler.prototype, 'schedule');
+  const { root, domListeners, pageEvents, emit } = await setup(fidgetPack);
+  domListeners.get('pointerenter')!({ target: root, isTrusted: true });
+  if (mode === 'avatar') { emit('avatar-visible', false); emit('avatar-visible', true); }
+  else if (mode === 'document') {
+    Object.defineProperty(document, 'hidden', { value: true, configurable: true });
+    domListeners.get('visibilitychange')!({ target: root, isTrusted: true });
+    Object.defineProperty(document, 'hidden', { value: false, configurable: true });
+    domListeners.get('visibilitychange')!({ target: root, isTrusted: true });
+  } else { pageEvents.get('pagehide')!({ persisted: true }); pageEvents.get('pageshow')!({ persisted: true }); }
+  expect(schedule).toHaveBeenCalledTimes(2);
+});
+
+it('does not touch proactive scheduling for keys with keyboard mode off', async () => {
+  vi.spyOn(Math, 'random').mockReturnValue(0);
+  const realTimeout = globalThis.setTimeout;
+  let trigger: (() => void) | undefined;
+  vi.spyOn(globalThis, 'setTimeout').mockImplementation(((fn: () => void, delay?: number) => {
+    if (delay === 40000) trigger = fn;
+    return realTimeout(fn, delay);
+  }) as typeof setTimeout);
+  const { ProactiveDirector } = await import('@u2ac/character-engine');
+  const touched = vi.spyOn(ProactiveDirector.prototype, 'touched');
+  const { root, domListeners } = await setup(fidgetPack);
+  trigger!();
+  await vi.waitFor(() => expect(root.dataset).toHaveProperty('fidget', 'clip'));
+  domListeners.get('keydown')!({ target: root, isTrusted: true });
+  expect(root.dataset).not.toHaveProperty('fidget');
+  expect(touched).not.toHaveBeenCalled();
+});
+
 const started = (generation: number) => ({ generation, facing: 'left' as const, duration_ms: 1000 });
 
 it.each([
