@@ -10,6 +10,7 @@ use std::sync::{
 
 pub const WALK_SPEED: f64 = 90.0;
 pub const WALK_FRAME_MS: u64 = 33;
+pub const ARRIVAL_TIMEOUT_MS: u64 = 500;
 pub const FOLLOW_STOP: i32 = 120;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
@@ -152,6 +153,29 @@ pub fn roam_target(
     })
 }
 
+pub fn roam_path(start: (i32, i32), end: (i32, i32), scale: f64) -> Vec<(i32, i32)> {
+    walk_path(start, end, WALK_SPEED * scale, WALK_FRAME_MS)
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Arrival {
+    Pending,
+    Arrived((i32, i32)),
+    TimedOut,
+}
+
+pub fn roam_arrival(target: (i32, i32), native: Option<(i32, i32)>, timed_out: bool) -> Arrival {
+    if timed_out {
+        Arrival::TimedOut
+    } else if let Some(position) =
+        native.filter(|&(x, y)| x.abs_diff(target.0) <= 1 && y.abs_diff(target.1) <= 1)
+    {
+        Arrival::Arrived(position)
+    } else {
+        Arrival::Pending
+    }
+}
+
 pub fn walk_path(
     start: (i32, i32),
     end: (i32, i32),
@@ -266,6 +290,34 @@ mod tests {
     }
 
     #[test]
+    fn roam_arrival_waits_for_native_position_or_times_out() {
+        let target = (100, 200);
+        assert_eq!(
+            roam_arrival(target, Some((98, 200)), false),
+            Arrival::Pending
+        );
+        assert_eq!(roam_arrival(target, None, false), Arrival::Pending);
+        assert_eq!(
+            roam_arrival(target, Some((99, 201)), false),
+            Arrival::Arrived((99, 201))
+        );
+        assert_eq!(
+            roam_arrival(target, Some((98, 200)), true),
+            Arrival::TimedOut
+        );
+        assert_eq!(roam_arrival(target, Some(target), true), Arrival::TimedOut);
+    }
+
+    #[test]
+    fn roam_path_at_double_dpi_preserves_timing() {
+        let normal = roam_path((100, 100), (190, 100), 1.0);
+        let double = roam_path((200, 200), (380, 200), 2.0);
+        assert_eq!(normal.len(), 31);
+        assert_eq!(double.len(), normal.len());
+        assert_eq!(double.last(), Some(&(380, 200)));
+    }
+
+    #[test]
     fn home_after_user_move() {
         let roam = RoamState::default();
         roam.user_moved((55, 88));
@@ -284,6 +336,7 @@ mod tests {
         let roam = RoamState::default();
         let (generation, timer) = roam.start();
         assert_eq!(roam.cancel(), Some(generation));
+        assert_eq!(roam.cancel(), None);
         assert_eq!(timer.try_recv(), Err(mpsc::TryRecvError::Disconnected));
         let (next, _) = roam.start();
         assert!(!roam.gen.is_current(generation));

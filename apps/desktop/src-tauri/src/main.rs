@@ -47,7 +47,10 @@ use u2ac_desktop::{
     notice::{self, NOTICE_WINDOW},
     packs::{self, PackSnapshots, ASSET_ERROR},
     prefs::{self, Prefs, ProactiveLevel},
-    roam::{roam_allowed, roam_target, walk_path, RoamKind, RoamState, WALK_FRAME_MS, WALK_SPEED},
+    roam::{
+        roam_allowed, roam_arrival, roam_path, roam_target, Arrival, RoamKind, RoamState,
+        ARRIVAL_TIMEOUT_MS, WALK_FRAME_MS,
+    },
     runtime::Runtime,
     user_idle::platform_idle_ms,
 };
@@ -666,6 +669,7 @@ fn apply_scale(app: &AppHandle, scale: f64) {
             *shell.resize_position.lock().unwrap() =
                 (old_size != size).then_some((size, PhysicalPosition::new(target.0, target.1)));
         }
+        cancel_roam(app);
         cancel_native_drag(&window);
         let outcome = resize_safely(
             || window.set_position(avatar_position(safe.0, safe.1)),
@@ -785,7 +789,7 @@ fn avatar_position(x: i32, y: i32) -> Position {
     PhysicalPosition::new(x, y).into()
 }
 
-fn avatar_origin(window: &WebviewWindow) -> tauri::Result<(i32, i32)> {
+fn avatar_origin(window: &tauri::Window) -> tauri::Result<(i32, i32)> {
     let position = window.outer_position()?;
     #[cfg(target_os = "macos")]
     return Ok(macos_geometry::point_origin(
@@ -863,6 +867,7 @@ fn roam_policy(window: &WebviewWindow, shell: &Shell) -> Result<ProactiveLevel, 
     if click_through {
         return Err("click-through");
     }
+    FLING_GENERATION.check_roam()?;
     let runtime = shell.presentation.lock().unwrap();
     use PresentationState::*;
     if runtime.1.source == Source::Live
@@ -928,10 +933,14 @@ fn roam(
     let end = roam_target(level, kind, win, work, home, cursor, roll).ok_or("no-target")?;
     // A manual drop may leave part of the window outside the work area.
     let legal_start = resized_position(win, win.w, win.h, work, None);
+    #[cfg(target_os = "macos")]
+    let scale = 1.0;
+    #[cfg(not(target_os = "macos"))]
+    let scale = monitor.scale_factor();
     let path = if legal_start == end && start != end {
         vec![end]
     } else {
-        walk_path(legal_start, end, WALK_SPEED, WALK_FRAME_MS)
+        roam_path(legal_start, end, scale)
     };
     if path.is_empty() {
         return Err("no-path");
@@ -944,26 +953,34 @@ fn roam(
         .spawn(move || {
             // Wait for each main-thread frame before arming the next. Ending the roam drops
             // the channel sender, waking the timer even if it is between frames.
-            for position in path.into_iter().map(Some).chain([None]) {
-                if timer.recv_timeout(Duration::from_millis(WALK_FRAME_MS))
-                    != Err(mpsc::RecvTimeoutError::Timeout)
-                {
-                    return;
+            let interval = Duration::from_millis(WALK_FRAME_MS);
+            let step = |frame, wait| {
+                if timer.recv_timeout(wait) != Err(mpsc::RecvTimeoutError::Timeout) {
+                    return false;
                 }
-                let frame = target.clone();
+                let window = target.clone();
                 if target
-                    .run_on_main_thread(move || play_roam_frame(&frame, generation, position))
+                    .run_on_main_thread(move || play_roam_frame(&window, generation, frame))
                     .is_err()
                 {
                     if target.state::<Shell>().roam.finish(generation) {
                         emit_roam_ended(target.app_handle(), generation, RoamEndReason::Cancelled);
                     }
-                    return;
+                    return false;
                 }
-                if timer.recv().is_err() {
+                timer.recv().is_ok()
+            };
+            for position in path {
+                if !step(RoamFrame::Move(position), interval) {
                     return;
                 }
             }
+            // A native move request can be asynchronous; keep prefs suppressed until confirmed.
+            let deadline = Instant::now() + Duration::from_millis(ARRIVAL_TIMEOUT_MS);
+            while step(
+                RoamFrame::Confirm { end, deadline },
+                interval.min(deadline.saturating_duration_since(Instant::now())),
+            ) {}
         })
         .is_err()
     {
@@ -981,28 +998,46 @@ fn roam(
     })
 }
 
-fn play_roam_frame(window: &WebviewWindow, generation: u32, position: Option<(i32, i32)>) {
+enum RoamFrame {
+    Move((i32, i32)),
+    Confirm { end: (i32, i32), deadline: Instant },
+}
+
+fn play_roam_frame(window: &WebviewWindow, generation: u32, frame: RoamFrame) {
     let shell = window.state::<Shell>();
     if !shell.roam.gen.is_current(generation) {
         return;
     }
     if roam_policy(window, &shell).is_err() {
         cancel_roam(window.app_handle());
-    } else if let Some((x, y)) = position {
-        if !shell.roam.gen.is_current(generation) {
-            return;
+        return;
+    }
+    match frame {
+        RoamFrame::Move((x, y)) => {
+            if !shell.roam.gen.is_current(generation) {
+                return;
+            }
+            if window.set_position(avatar_position(x, y)).is_ok() {
+                shell.roam.acknowledge_frame(generation);
+            } else {
+                cancel_roam(window.app_handle());
+            }
         }
-        if window.set_position(avatar_position(x, y)).is_ok() {
-            shell.roam.acknowledge_frame(generation);
-        } else {
-            cancel_roam(window.app_handle());
+        RoamFrame::Confirm { end, deadline } => {
+            let native = avatar_origin(&window.as_ref().window()).ok();
+            match roam_arrival(end, native, Instant::now() >= deadline) {
+                Arrival::Pending => {
+                    shell.roam.acknowledge_frame(generation);
+                }
+                Arrival::Arrived(position) => {
+                    if shell.roam.finish(generation) {
+                        save_avatar_position(&shell, position);
+                        emit_roam_ended(window.app_handle(), generation, RoamEndReason::Arrived);
+                    }
+                }
+                Arrival::TimedOut => cancel_roam(window.app_handle()),
+            }
         }
-    } else if shell.roam.finish(generation) {
-        // Give the native window loop a frame to apply the last requested move.
-        if let Ok(position) = avatar_origin(window) {
-            save_avatar_position(&shell, position);
-        }
-        emit_roam_ended(window.app_handle(), generation, RoamEndReason::Arrived);
     }
 }
 
@@ -1247,7 +1282,7 @@ fn complete_drag(window: &WebviewWindow, generation: u32, id: u32, flung: bool) 
     if !FLING_GENERATION.complete(generation, id) {
         return;
     }
-    if let Ok(position) = avatar_origin(window) {
+    if let Ok(position) = avatar_origin(&window.as_ref().window()) {
         window.state::<Shell>().roam.user_moved(position);
     }
     #[derive(Clone, Serialize)]
@@ -1401,6 +1436,7 @@ fn pose_menu_event(app: &AppHandle, id: &str) -> bool {
 #[tauri::command]
 fn report_click(window: WebviewWindow, shell: tauri::State<'_, Shell>) -> Result<(), &'static str> {
     require_window(&window, "main")?;
+    cancel_roam(window.app_handle());
     eprintln!("CLICK {}", shell.clicks.fetch_add(1, Ordering::Relaxed) + 1);
     Ok(())
 }
@@ -1946,7 +1982,7 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
         let side = 320.0 * settings.prefs.scale;
         resize_avatar(&main, LogicalSize::new(side, side))?;
         main.center()?;
-        if let Ok(position) = avatar_origin(&main) {
+        if let Ok(position) = avatar_origin(&main.as_ref().window()) {
             roam.user_moved(position);
         }
     }
@@ -2406,22 +2442,13 @@ fn main() -> tauri::Result<()> {
             if policy == ClosePolicy::HideAvatar {
                 match event {
                     WindowEvent::Focused(focused) => keyboard::on_focus(window, *focused),
-                    WindowEvent::Moved(_position) => {
+                    WindowEvent::Moved(_) => {
                         if let Some(shell) = window
                             .try_state::<Shell>()
                             .filter(|shell| !shell.roam.is_playing())
                         {
-                            #[cfg(target_os = "macos")]
-                            let position = window
-                                .outer_position()
-                                .ok()
-                                .zip(window.scale_factor().ok())
-                                .map(|(position, scale)| {
-                                    macos_geometry::point_origin(position, scale)
-                                });
-                            #[cfg(not(target_os = "macos"))]
-                            let position = Some((_position.x, _position.y));
-                            if let Some(position) = position {
+                            // A queued Moved payload can precede the position already saved at arrival.
+                            if let Ok(position) = avatar_origin(window) {
                                 save_avatar_position(&shell, position);
                             }
                         }
