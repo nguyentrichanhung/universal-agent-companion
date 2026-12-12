@@ -74,6 +74,12 @@ pub struct MenuItem {
         deserialize_with = "present_option",
         skip_serializing_if = "Option::is_none"
     )]
+    pub clip: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "present_option",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub growth: Option<MenuGrowth>,
 }
 
@@ -393,6 +399,19 @@ fn check_interactions(m: &PackManifest) -> Result<(), String> {
             ));
         }
         list(&format!("menu.{}", item.id), &item.poses)?;
+        if let Some(clip) = &item.clip {
+            if m.schema_version != "1.1"
+                || !m
+                    .motion
+                    .as_ref()
+                    .is_some_and(|motion| motion.clips.contains_key(clip))
+            {
+                return Err(format!(
+                    "interactions.menu.{}.clip: clip không tồn tại hoặc schema không hợp lệ",
+                    item.id
+                ));
+            }
+        }
         if item
             .effect
             .as_deref()

@@ -231,3 +231,25 @@ fn installer_copies_motion_assets() {
         );
     }
 }
+
+#[test]
+fn menu_clip_references_existing_schema_1_1_clip() {
+    let mut manifest: Value = serde_json::from_str(MANIFEST).unwrap();
+    manifest["interactions"]["menu"] =
+        json!([{ "id": "dance", "label": "Múa", "poses": [], "clip": "walk" }]);
+    let parsed = load_manifest(&manifest.to_string()).unwrap();
+    assert_eq!(
+        serde_json::to_value(&parsed.interactions).unwrap()["menu"][0]["clip"],
+        "walk"
+    );
+    manifest["interactions"]["menu"][0]["clip"] = json!("missing");
+    assert!(load_manifest(&manifest.to_string())
+        .unwrap_err()
+        .contains("menu.dance.clip"));
+    manifest["interactions"]["menu"][0]["clip"] = json!(null);
+    assert!(load_manifest(&manifest.to_string()).is_err());
+    manifest["interactions"]["menu"][0]["clip"] = json!("walk");
+    manifest["schema_version"] = json!("1.0");
+    manifest.as_object_mut().unwrap().remove("motion");
+    assert!(load_manifest(&manifest.to_string()).is_err());
+}

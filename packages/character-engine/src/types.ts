@@ -118,7 +118,7 @@ export interface Interactions {
   busy_click: string[];
   burst: string[];
   drag: string | null;
-  menu: { id: string; label: string; poses: string[]; effect?: Effect | null; growth?: MenuGrowth }[];
+  menu: { id: string; label: string; poses: string[]; effect?: Effect | null; growth?: MenuGrowth; clip?: string }[];
   idle: { pose: string; months: number[] }[];
   night: string[];
   calendar: { date: string; poses: string[] }[];

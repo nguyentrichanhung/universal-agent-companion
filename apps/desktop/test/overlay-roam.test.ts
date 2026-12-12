@@ -475,3 +475,62 @@ it('observes the off level once without stopping the pose ticker', async () => {
   tick();
   expect(director).toHaveBeenLastCalledWith(expect.objectContaining({ level: 'strong' }));
 });
+
+it('plays a menu clip once and interrupts it on click', async () => {
+  const menuPack: PackView = { ...walkPack, interactions: { ...base.interactions,
+    menu: [{ id: 'dance', label: 'Múa', poses: [], clip: 'walk' }] } };
+  const time = vi.spyOn(performance, 'now').mockReturnValue(1000);
+  const { root, emit, domListeners } = await setup(menuPack);
+  emit('pose-menu', 'dance');
+  await vi.waitFor(() => expect(root.dataset).toHaveProperty('menuClip', 'clip'));
+  const draw = vi.mocked(requestAnimationFrame).mock.calls.at(-1)![0];
+  time.mockReturnValue(1200);
+  draw(1200);
+  expect(root.dataset).not.toHaveProperty('menuClip');
+  emit('pose-menu', 'dance');
+  await vi.waitFor(() => expect(root.dataset).toHaveProperty('menuClip', 'clip'));
+  domListeners.get('pointerdown')!({ target: root, isTrusted: true, button: 0, isPrimary: true });
+  expect(root.dataset).not.toHaveProperty('menuClip');
+});
+
+it('allows busy menu clips, blocks proactive ticks, and cleans up on pagehide', async () => {
+  const menuPack: PackView = { ...walkPack, interactions: { ...base.interactions,
+    menu: [{ id: 'dance', label: 'Múa', poses: [], clip: 'walk' }] } };
+  const { root, emit, snapshot, director, pageEvents } = await setup(menuPack);
+  emit('snapshot', { ...snapshot, seq: 2, state: 'working' });
+  emit('pose-menu', 'dance');
+  await vi.waitFor(() => expect(root.dataset).toHaveProperty('menuClip', 'clip'));
+  director.mockClear();
+  tick();
+  expect(director).not.toHaveBeenCalled();
+  pageEvents.get('pagehide')!({ persisted: false });
+  expect(root.dataset).not.toHaveProperty('menuClip');
+});
+
+it('skips menu clips under reduced motion', async () => {
+  const menuPack: PackView = { ...walkPack, interactions: { ...base.interactions,
+    menu: [{ id: 'dance', label: 'Múa', poses: [], clip: 'walk' }] } };
+  const { root, emit, prefs } = await setup(menuPack);
+  emit('prefs', { ...prefs, reduced_motion: true });
+  emit('pose-menu', 'dance');
+  await Promise.resolve();
+  expect(root.dataset).not.toHaveProperty('menuClip');
+});
+
+it('cancels an active roam before presenting a menu clip', async () => {
+  const menuPack: PackView = { ...walkPack, interactions: { ...base.interactions,
+    menu: [{ id: 'dance', label: 'Múa', poses: [], clip: 'walk' }] } };
+  const { root, emit, roam, director } = await setup(menuPack);
+  tick();
+  director.mockReturnValueOnce({ kind: 'wander' });
+  roam.mockResolvedValueOnce(started(1));
+  tick();
+  await vi.waitFor(() => expect(root.dataset).toHaveProperty('walk', 'clip'));
+  vi.mocked(invoke).mockClear();
+  emit('pose-menu', 'dance');
+  expect(invoke).toHaveBeenCalledWith('cancel_roam');
+  expect(root.dataset).not.toHaveProperty('walk');
+  await vi.waitFor(() => expect(root.dataset).toHaveProperty('menuClip', 'clip'));
+  emit('roam-ended', { generation: 1, reason: 'cancelled' });
+  expect(root.dataset).toHaveProperty('menuClip', 'clip');
+});

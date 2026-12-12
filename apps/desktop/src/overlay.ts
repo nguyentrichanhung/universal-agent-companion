@@ -64,6 +64,9 @@ let fidgetFrame: number | undefined;
 let fidgetToken = 0;
 let fidgetPlaying = false;
 let fidgetLoading = false;
+let menuClipToken = 0;
+let menuClipActive = false;
+let menuClipFrame: number | undefined;
 let pointerInside = false;
 const extendedCues = new ExtendedCues(id => director.hasKeywordPose(id));
 let appPrefs: Prefs | undefined;
@@ -221,12 +224,58 @@ function stopFidget(redraw = true) {
   if (redraw) render();
 }
 
+function stopMenuClip(redraw = true) {
+  menuClipToken++;
+  if (menuClipFrame !== undefined) cancelAnimationFrame(menuClipFrame);
+  menuClipFrame = undefined;
+  if (!menuClipActive) return;
+  menuClipActive = false;
+  delete document.documentElement.dataset.menuClip;
+  rigRoot.style.removeProperty('background-image');
+  rigRoot.style.removeProperty('background-size');
+  rigRoot.style.removeProperty('background-position');
+  if (redraw) render();
+}
+
+function playMenuClip(id: string) {
+  stopMenuClip();
+  stopFidget();
+  if (pendingRoam) pendingRoam.present = false;
+  if (roaming || pendingRoam) void invoke('cancel_roam').catch(() => {});
+  suppressWalkPresentation();
+  const clip = pack?.motion?.clips[id];
+  if (!clip || reducedMotion || !visibleWindow()) return;
+  menuClipActive = true;
+  const token = ++menuClipToken;
+  void preload(clip.sheet).then(() => {
+    if (token !== menuClipToken) return;
+    stopRig();
+    document.documentElement.dataset.menuClip = 'clip';
+    rigRoot.style.setProperty('background-image', `url(${JSON.stringify(clip.sheet)})`);
+    rigRoot.style.setProperty('background-size', `${clip.columns * 100}% ${clip.columns * 100}%`);
+    const duration = clip.durations_ms.reduce((a, b) => a + b, 0);
+    const began = performance.now();
+    const step = 100 / Math.max(1, clip.columns - 1);
+    let lastFrame = -1;
+    const draw = (time: number) => {
+      if (time - began >= duration) { stopMenuClip(); return; }
+      const { index } = clipFrameAt({ ...clip, loop_mode: 'once' }, time - began);
+      if (index !== lastFrame) {
+        lastFrame = index;
+        rigRoot.style.setProperty('background-position', `${index % clip.columns * step}% ${Math.floor(index / clip.columns) * step}%`);
+      }
+      menuClipFrame = requestAnimationFrame(draw);
+    };
+    draw(began);
+  }).catch(() => { if (token === menuClipToken) stopMenuClip(); });
+}
+
 function syncFidget() {
   const motion = pack?.motion;
   const clip = motion?.fidget ? motion.clips[motion.fidget] : undefined;
   const eligible = fidgetEligible({ state: snapshot?.state, level: appPrefs?.proactive_level,
     clip: !!clip, visible: visibleWindow(), reduced: reducedMotion, docked: !!appPrefs?.docked || clickThrough,
-    walking: !!roaming || !!pendingRoam, interacting: dragging || !!press || pointerInside });
+    walking: !!roaming || !!pendingRoam, interacting: dragging || !!press || pointerInside || menuClipActive });
   if (!eligible) { stopFidget(); return; }
   if (fidgetPlaying || fidgetLoading || fidgetTimer !== undefined) return;
   const now = performance.now();
@@ -272,7 +321,7 @@ function observeProactive(snapshot: UiSnapshot, level: Prefs['proactive_level'])
 
 function tickProactive() {
   const level = appPrefs?.proactive_level;
-  if (!snapshot || !level || level === 'off' || pendingRoam || !roamListener?.unlisten) return;
+  if (!snapshot || !level || level === 'off' || menuClipActive || pendingRoam || !roamListener?.unlisten) return;
   const intent = observeProactive(snapshot, level);
   if (!intent) return;
   if (intent.kind === 'invite') {
@@ -290,6 +339,7 @@ function tickProactive() {
   void (cancelling ? cancelling.then(ok => ok && pendingRoam === request && request.present && walkAllowed() ? start() : undefined) : start()).then(started => {
     if (pendingRoam !== request) return;
     pendingRoam = undefined;
+    if (started && !request.present) void invoke('cancel_roam').catch(() => {});
     if (!started) return;
     const reason = request.ended.get(started.generation);
     if (reason) {
@@ -370,7 +420,7 @@ function rigPose(rigLayers: RigLayerView[], tMs = rigClock.elapsed()) {
 }
 
 function startRig(rigLayers: RigLayerView[]) {
-  if (rigRunning || document.documentElement.dataset.walk === 'clip' || fidgetPlaying) return;
+  if (rigRunning || document.documentElement.dataset.walk === 'clip' || fidgetPlaying || menuClipActive) return;
   rigRunning = true;
   const animate = !reducedMotion && rigLayers.some(({ role }) => role === 'body' || role === 'head' || role === 'tail');
   const draw = (maxStepMs?: number) => {
@@ -627,6 +677,7 @@ async function init() {
     updateMotion();
   });
   await watchPack((result) => {
+    stopMenuClip(false);
     stopFidget(false);
     suppressWalkPresentation();
     discardGrowth();
@@ -670,7 +721,9 @@ async function init() {
     menuOrigin = [0.5, 0.5];
     if (payload === 'praise') happyUntil = performance.now() + 10_000;
     showReaction(director.menu(payload, Date.now()), x, y);
-    const action = pack?.interactions.menu.find(({ id }) => id === payload)?.growth;
+    const item = pack?.interactions.menu.find(({ id }) => id === payload);
+    if (item?.clip) playMenuClip(item.clip);
+    const action = item?.growth;
     if (action && acceptsGrowthInput()) reportGrowth(`menu.${action}`);
     speech.update({ type: 'menu', id: payload });
     render();
@@ -691,6 +744,7 @@ function syncVisibility() {
   speech.update();
   if (!visible) {
     pointerInside = false;
+    stopMenuClip(false);
     stopFidget();
     suppressWalkPresentation();
     stopRig();
@@ -738,6 +792,7 @@ let dragged = false;
 let menuOrigin: [number, number] = [0.5, 0.5];
 
 function touchProactive() {
+  stopMenuClip();
   stopFidget();
   proactive.touched(performance.now());
   if (clearArrivalCompletion()) render();
@@ -802,6 +857,7 @@ document.addEventListener('pointerup', (event) => {
 document.addEventListener('pointercancel', cancelPress);
 document.addEventListener('click', (event) => {
   if (dragged || event.button > 0 || event.isTrusted === false) return;
+  stopMenuClip();
   stopFidget();
   // The square canvas fills the square window (object-fit: contain).
   pat(event.clientX / innerWidth, event.clientY / innerHeight);
@@ -1079,6 +1135,7 @@ function updateMotion() {
   const reduced = prefersReducedMotion || (systemMotion?.matches ?? false);
   if (reduced !== reducedMotion) stopRig();
   reducedMotion = reduced;
+  if (reducedMotion) stopMenuClip();
   document.documentElement.classList.toggle('reduced-motion', reducedMotion);
   if (!walkAllowed()) suppressWalkPresentation();
   if (reducedMotion) clearEffects();
