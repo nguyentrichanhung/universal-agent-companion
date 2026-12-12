@@ -86,6 +86,10 @@ def draw_frames():
     far[..., :3] *= [.92, .87, .85]
     upper = np.array([[.89, .024, 27], [0, .89, -4], [0, 0, 1]])
     frames = []
+    # Retouch five downsampled lace pixels where the pale hem meets dark shin ink.
+    hem_ink = {4: (123, 211, (219, 191, 185)), 5: (123, 211, (211, 184, 177)),
+               7: (151, 210, (225, 194, 189)), 13: (153, 210, (221, 189, 183)),
+               15: (157, 208, (218, 192, 188))}
     # Shift onto a straight supporting leg while the other bends, advances, and lowers.
     swing = [0, 4, 9, 13, 14, 11, 6, 2]
     stride = [0, -1, -1, 2, 5, 7, 5, 2]
@@ -110,7 +114,13 @@ def draw_frames():
         pose = over(pose, feet[0])
         pose = over(pose, warp(skirt, dress))
         pose = over(pose, warp(body, chest))
-        frames.append(rgba(pose).resize((256, 256), Image.Resampling.LANCZOS))
+        frame = rgba(pose).resize((256, 256), Image.Resampling.LANCZOS)
+        if i in hem_ink:
+            x, y, ink = hem_ink[i]
+            pixel = frame.getpixel((x, y))
+            assert isinstance(pixel, tuple)
+            frame.putpixel((x, y), (*ink, pixel[3]))
+        frames.append(frame)
     return frames
 
 

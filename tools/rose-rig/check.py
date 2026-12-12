@@ -60,16 +60,16 @@ def save(image, label, output):
 def check_join(frame, label):
     alpha = frame[..., 3]
     opaque = alpha >= 200
-    holes = np.asarray(binary_fill_holes(opaque)) & ~opaque
-    assert not holes.any(), f"{label}: transparent hole"
-
-    # A light fringe at a pale lace edge is legitimate; one next to dark ink is not.
+    # Diagnose a pale seam before treating it as an enclosed alpha hole.
     rgb = frame[..., :3].astype(int)
     floor = rgb.min(axis=2)
-    nearby_ink = cv2.dilate(np.where(opaque, floor, 0).astype(np.uint8), np.ones((3, 3), np.uint8))
+    # Ignore nonopaque neighbours when finding the darkest nearby ink.
+    nearby_ink = cv2.erode(np.where(opaque, floor, 255).astype(np.uint8), np.ones((3, 3), np.uint8))
     light = (floor >= 215) & (rgb.max(axis=2) - floor <= 15)
     halo = (alpha >= 64) & ~opaque & light & (floor - nearby_ink > 55)
     assert not halo.any(), f"{label}: light halo"
+    holes = np.asarray(binary_fill_holes(opaque)) & ~opaque
+    assert not holes.any(), f"{label}: transparent hole"
 
 
 def check_clip(name, clip, idle_baseline):

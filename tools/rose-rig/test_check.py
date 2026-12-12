@@ -14,11 +14,15 @@ class ClipDefectsTest(unittest.TestCase):
         clips = json.loads((check.PACK / "manifest.json").read_text())["motion"]["clips"]
         for name, sandal_x, rim_x in (("walk", 147, 144), ("fidget", 143, 139)):
             clip = clips[name]
-            # Coordinates are in frame 8 (both feet down), at the right sole, leg and cheek.
+            # Frame 8: the leg edge and hand/cheek seam have both pale and dark neighbours.
+            leg_x, leg_y = (123, 237) if name == "walk" else (100, 239)
+            halo = (255, 255, 255, 190)
             defects = ((sandal_x, 247, "legs/sandals: transparent hole", (0, 0, 0, 0)),
                        (111, 221, "legs/sandals: transparent hole", (0, 0, 0, 0)),
                        (116, 140, "hands/cheeks: transparent hole", (0, 0, 0, 0)),
-                       (rim_x, 251, "legs/sandals: light halo", (255, 255, 255, 190)))
+                       (rim_x, 251, "legs/sandals: light halo", halo),
+                       (leg_x, leg_y, "legs/sandals: light halo", halo),
+                       (116, 140, "hands/cheeks: light halo", halo))
             with Image.open(check.PACK / clip["sheet"]) as original:
                 for x, y, error, pixel in defects:
                     with self.subTest(clip=name, x=x, y=y), tempfile.TemporaryDirectory() as tmp:
