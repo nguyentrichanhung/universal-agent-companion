@@ -28,7 +28,8 @@ class CheckerTests(unittest.TestCase):
                 'lines': {key: [{'text': f'Câu số {key} {i}'} for i in range(n)] for key, n in self.counts.items()}}
 
     def test_required_counts(self):
-        self.assertEqual((self.counts['greet.noon'], self.counts['idle.chat'], self.counts['menu.feed'], self.counts['festival.festival-spring'], self.counts['invite.game'], len(self.counts), sum(self.counts.values())), (8, 80, 12, 5, 6, 42, 498))
+        self.assertEqual((self.counts['greet.noon'], self.counts['idle.chat'], self.counts['menu.feed'], self.counts['festival.festival-spring'], self.counts['invite.game'], len(self.counts), sum(self.counts.values())), (8, 80, 12, 5, 6, 43, 502))
+        self.assertEqual(self.counts['menu.lion-dance'], 4)
         m = copy.deepcopy(self.manifest)
         for name in ('zones', 'menu', 'calendar'):
             m['interactions'][name].append(copy.deepcopy(m['interactions'][name][0]))

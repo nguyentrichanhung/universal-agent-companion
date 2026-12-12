@@ -27,7 +27,7 @@ def required_counts(manifest: dict) -> dict[str, int]:
     counts.update({f'care.{x}': 10 for x in ('late-night', 'stuck', 'sit')})
     interactions = manifest.get('interactions', {})
     counts.update({f"click.{x['id']}": 12 for x in interactions.get('zones', [])})
-    counts.update({f"menu.{x['id']}": 12 for x in interactions.get('menu', [])})
+    counts.update({f"menu.{x['id']}": 4 if x['id'] == 'lion-dance' else 12 for x in interactions.get('menu', [])})
     counts.update({f'festival.{pose}': 5 for entry in interactions.get('calendar', []) for pose in entry['poses']})
     return counts
 

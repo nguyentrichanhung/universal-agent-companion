@@ -89,6 +89,15 @@ fn rose_motion_valid() {
     // validate_dir enforces the 64 MiB limit on the entire pack directory.
     let pack = validate_dir(&dir).expect("Rose pack must validate");
     assert_eq!(pack.manifest.schema_version, "1.1");
+    let menu_item = pack
+        .manifest
+        .interactions
+        .menu
+        .iter()
+        .find(|item| item.id == "lion-dance")
+        .expect("Rose must offer the lion dance");
+    assert!(menu_item.poses.is_empty());
+    assert_eq!(menu_item.clip.as_deref(), Some("lion-dance"));
     let motion = pack.manifest.motion.expect("Rose must ship motion");
     assert!(motion.idle_rig);
     assert_eq!(motion.rig.expect("Rose must ship a rig").layers.len(), 3);
@@ -108,4 +117,9 @@ fn rose_motion_valid() {
     assert_eq!((fidget.columns, fidget.frames), (4, 16));
     assert_eq!(fidget.durations_ms, vec![60; 16]);
     assert_eq!(fidget.loop_mode, LoopMode::Loop);
+    let lion = &motion.clips["lion-dance"];
+    assert_eq!(lion.sheet, "assets/clips/lion-dance.webp");
+    assert_eq!((lion.columns, lion.frames), (6, 32));
+    assert_eq!(lion.loop_mode, LoopMode::Once);
+    assert!((3500..=4500).contains(&lion.durations_ms.iter().sum::<u32>()));
 }

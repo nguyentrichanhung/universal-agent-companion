@@ -2321,6 +2321,12 @@
         }
       }
     ],
+    "menu.lion-dance": [
+      { "text": "{Goi} đánh trống nha, em cho lân nhún hai nhịp!" },
+      { "text": "Lân của em cúi chào {goi} một cái nè!" },
+      { "text": "Tùng, tùng, cắc! Đầu lân cười với {goi} kìa." },
+      { "text": "Em giữ đầu lân, {goi} vỗ tay theo nhịp nha!" }
+    ],
     "drag.start": [
       {
         "text": "Từ từ {goi} ơi, cho em ôm cái ghế theo với!",

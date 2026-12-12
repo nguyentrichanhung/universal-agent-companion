@@ -6,6 +6,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 import check
+import numpy as np
+from lion_dance import idle_frame
 from PIL import Image
 from walk_arms import upper_body
 from walk_standing import STRETCH, load, place_arm
@@ -43,6 +45,15 @@ class ClipDefectsTest(unittest.TestCase):
                         expected = f"{name} frame 8 {error}"
                         with patch.object(check, "PACK", Path(tmp)), self.assertRaisesRegex(AssertionError, expected):
                             check.check_clip(name, {**clip, "sheet": "defect.webp"}, 253)
+
+    def test_lion_head_rejects_a_hole_in_its_forehead_mirror(self):
+        clip = json.loads((check.PACK / "manifest.json").read_text())["motion"]["clips"]["lion-dance"]
+        with Image.open(check.PACK / clip["sheet"]) as original, tempfile.TemporaryDirectory() as tmp:
+            sheet = original.copy()
+            sheet.putpixel((2 * 256 + 128, 256 + 25), (0, 0, 0, 0))
+            sheet.save(Path(tmp) / "defect.webp", lossless=True)
+            with patch.object(check, "PACK", Path(tmp)), self.assertRaisesRegex(AssertionError, "frame 8 lion head: transparent hole"):
+                check.check_lion({**clip, "sheet": "defect.webp"}, np.asarray(idle_frame()))
 
     def test_walk_fist_matches_donor_scale(self):
         _, arms = upper_body(load(STRETCH))

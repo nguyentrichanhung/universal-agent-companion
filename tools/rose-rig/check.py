@@ -109,6 +109,39 @@ def check_clip(name, clip, idle_baseline):
     return rgba.nbytes
 
 
+LION_DANCE = range(8, 28)
+LION_HOPS = (11, 21)
+
+
+def check_lion(clip, idle):
+    assert (clip["columns"], clip["frames"]) == (6, 32), "lion dance: expected 32 frames in a 6 × 6 grid"
+    with Image.open(PACK / clip["sheet"]) as sheet:
+        assert sheet.mode == "RGBA" and sheet.size == (1536, 1536), "lion dance: wrong sheet format"
+        rgba = np.asarray(sheet)
+    baseline = np.flatnonzero(idle[..., 3].any(axis=1))[-1]
+    for i in range(32):
+        x, y = i % 6 * 256, i // 6 * 256
+        frame = rgba[y:y + 256, x:x + 256]
+        rows = np.flatnonzero(frame[..., 3].any(axis=1))
+        assert rows.size, f"lion dance frame {i}: empty frame"
+        if i in LION_HOPS:
+            assert 2 <= baseline - rows[-1] <= 8, f"lion dance frame {i}: incorrect hop"
+        else:
+            assert rows[-1] == baseline, f"lion dance frame {i}: planted baseline shifted"
+        if i in LION_DANCE:
+            check_join(frame[10:92, 46:210], f"lion dance frame {i} lion head")
+        elif i in (3, 4, 5, 6, 7, 28, 29):
+            # The prop is revealed at Rose's side, then passes in front of her face.
+            center_x, center_y = {3: (182, 116), 4: (166, 101), 5: (154, 87), 6: (135, 72),
+                                  7: (128, 58), 28: (154, 87), 29: (182, 116)}[i]
+            check_join(frame[center_y - 22:center_y + 25, center_x - 40:center_x + 40],
+                       f"lion dance frame {i} lion head")
+        if i in (0, 31):
+            assert np.array_equal(premultiplied(frame), premultiplied(idle)), f"lion dance frame {i}: idle handoff mismatch"
+    print(f"Lion dance: planted baseline {baseline}, two hops, exact idle handoff")
+    return rgba.nbytes
+
+
 def main(output):
     source = np.array(Image.open(SOURCE).convert("RGBA"))
     motion = json.loads((PACK / "manifest.json").read_text())["motion"]
@@ -124,13 +157,14 @@ def main(output):
             images[name] = np.asarray(image)
     output.mkdir(parents=True, exist_ok=True)
     neutral, _ = render(layers, images)
-    idle_alpha = Image.fromarray(neutral).resize((256, 256), Image.Resampling.LANCZOS).getchannel("A")
-    idle_baseline = int(np.flatnonzero(np.asarray(idle_alpha).any(axis=1))[-1])
+    idle = np.asarray(Image.fromarray(neutral).resize((256, 256), Image.Resampling.LANCZOS))
+    idle_baseline = int(np.flatnonzero(idle[..., 3].any(axis=1))[-1])
     decoded = sum(image.nbytes for image in images.values())
     for name in ("walk", "fidget"):
         decoded += check_clip(name, motion["clips"][name], idle_baseline)
-    assert decoded <= 24 * 1024**2, f"rig + walk + fidget: {decoded} bytes decoded"
-    print(f"Rig + walk + fidget: {decoded / 1024**2:g} MiB decoded")
+    decoded += check_lion(motion["clips"]["lion-dance"], idle)
+    assert decoded <= 24 * 1024**2, f"rig and clips: {decoded} bytes decoded"
+    print(f"Rig and clips: {decoded / 1024**2:g} MiB decoded")
     opaque = source[..., 3] == 255
     different = np.max(np.abs(neutral.astype(int) - source), axis=2) > 8
     mismatch = np.count_nonzero(different & opaque) / np.count_nonzero(opaque)
