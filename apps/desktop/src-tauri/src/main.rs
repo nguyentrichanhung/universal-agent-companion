@@ -2398,6 +2398,7 @@ fn main() -> tauri::Result<()> {
         std::env::set_var(name, value);
     }
     tauri::Builder::default()
+        .manage(notebook::PendingTab::default())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
@@ -2411,6 +2412,7 @@ fn main() -> tauri::Result<()> {
             roam,
             cancel_roam,
             open_games,
+            notebook::take_notebook_tab,
             drag_button,
             start_drag,
             dock_on_drop,

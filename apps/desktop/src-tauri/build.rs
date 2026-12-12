@@ -14,6 +14,7 @@ fn main() {
             "roam",
             "cancel_roam",
             "open_games",
+            "take_notebook_tab",
             "drag_button",
             "start_drag",
             "report_click",

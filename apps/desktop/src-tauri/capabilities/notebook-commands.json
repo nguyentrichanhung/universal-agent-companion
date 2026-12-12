@@ -6,6 +6,7 @@
   ],
   "permissions": [
     "allow-get-growth-notebook",
+    "allow-take-notebook-tab",
     "allow-get-prefs",
     "allow-set-extended-feature",
     "allow-search-weather-city",

@@ -87,6 +87,7 @@ fn app_commands_are_granted_only_to_their_actual_windows() {
             "notebook-commands",
             &[
                 "get_growth_notebook",
+                "take_notebook_tab",
                 "get_prefs",
                 "set_extended_feature",
                 "search_weather_city",
