@@ -122,6 +122,15 @@ def lion_review_frames():
     return [(joints, overlap) for _, joints, overlap in pose_frames()]
 
 
+def check_thickness(alpha, joints, source_widths):
+    # Require an inscribed disk, not just a wide bounding box along one axis.
+    for (x, y), width in zip(joints, source_widths, strict=True):
+        r = .85 * width / 2
+        xx, yy = np.arange(np.ceil(x-r), x+r, dtype=int), np.arange(np.ceil(y-r), y+r, dtype=int)
+        disk = (xx - x)**2 + (yy[:, None] - y)**2 <= r**2
+        assert np.all(alpha[np.ix_(yy, xx)][disk] >= .95), f"thin joint at {x:.1f},{y:.1f}"
+
+
 def check_joint_seam(patch, label):
     r, g, b = patch[..., :3].astype(int).transpose(2, 0, 1)
     opaque = patch[..., 3] >= 200
