@@ -800,12 +800,9 @@ fn avatar_origin(window: &tauri::Window) -> tauri::Result<(i32, i32)> {
     Ok((position.x, position.y))
 }
 
-fn save_avatar_position(shell: &Shell, (x, y): (i32, i32)) {
+fn save_avatar_position(shell: &Shell, position: (i32, i32), user_moved: bool) {
     let mut settings = shell.settings.lock().unwrap();
-    let prefs = &mut settings.prefs;
-    let in_points = cfg!(target_os = "macos");
-    if (prefs.x, prefs.y, prefs.position_in_points) != (Some(x), Some(y), in_points) {
-        (prefs.x, prefs.y, prefs.position_in_points) = (Some(x), Some(y), in_points);
+    if settings.prefs.record_avatar_position(position, user_moved) {
         settings.changed();
     }
 }
@@ -860,6 +857,7 @@ fn cancel_roam(window: WebviewWindow) -> Result<(), &'static str> {
 #[tauri::command]
 async fn open_games(window: WebviewWindow) -> Result<(), &'static str> {
     require_window(&window, "main")?;
+    require_agent_available(&window.state::<Shell>().presentation.lock().unwrap().1)?;
     notebook::open_notebook_at(window.app_handle(), Some("games"))
         .map_err(|_| "Không mở được Sổ tay")
 }
@@ -882,11 +880,15 @@ fn roam_policy(window: &WebviewWindow, shell: &Shell) -> Result<ProactiveLevel, 
         return Err("click-through");
     }
     FLING_GENERATION.check_roam()?;
-    let runtime = shell.presentation.lock().unwrap();
+    require_agent_available(&shell.presentation.lock().unwrap().1)?;
+    Ok(level)
+}
+
+fn require_agent_available(snapshot: &UiSnapshot) -> Result<(), &'static str> {
     use PresentationState::*;
-    if runtime.1.source == Source::Live
+    if snapshot.source == Source::Live
         && matches!(
-            runtime.1.state,
+            snapshot.state,
             Processing
                 | Planning
                 | Working
@@ -900,7 +902,7 @@ fn roam_policy(window: &WebviewWindow, shell: &Shell) -> Result<ProactiveLevel, 
     {
         return Err("busy");
     }
-    Ok(level)
+    Ok(())
 }
 
 #[tauri::command]
@@ -941,7 +943,7 @@ fn roam(
         None
     };
     let start = (win.x, win.y);
-    let home = shell.roam.home().unwrap_or(start);
+    let home = shell.settings.lock().unwrap().prefs.avatar_home(start);
     const ROLL_STEPS: u128 = 1 << 53;
     let roll = (uuid::Uuid::new_v4().as_u128() % ROLL_STEPS) as f64 / ROLL_STEPS as f64;
     let end = roam_target(level, kind, win, work, home, cursor, roll).ok_or("no-target")?;
@@ -1062,7 +1064,7 @@ fn play_roam_frame(window: &WebviewWindow, generation: u32, frame: RoamFrame) {
                 }
                 Arrival::Arrived(position) => {
                     if shell.roam.finish(generation) {
-                        save_avatar_position(&shell, position);
+                        save_avatar_position(&shell, position, false);
                         emit_roam_ended(window.app_handle(), generation, RoamEndReason::Arrived);
                     }
                 }
@@ -1177,12 +1179,11 @@ fn dock_on_drop(
             .set_position(avatar_position(x, y))
             .map_err(|_| "Không di chuyển được cửa sổ")?;
     }
-    shell
-        .roam
-        .user_moved(target.map_or((win.x, win.y), |(_, x, y)| (x, y)));
     let side = target.map(|(side, _, _)| side);
     let (updated, new_snap) = {
         let mut settings = shell.settings.lock().unwrap();
+        let position = target.map_or((win.x, win.y), |(_, x, y)| (x, y));
+        settings.prefs.record_avatar_position(position, true);
         let new_snap = side.is_some() && side != settings.prefs.docked;
         settings.prefs.docked = side;
         settings.changed();
@@ -1314,7 +1315,7 @@ fn complete_drag(window: &WebviewWindow, generation: u32, id: u32, flung: bool) 
         return;
     }
     if let Ok(position) = avatar_origin(&window.as_ref().window()) {
-        window.state::<Shell>().roam.user_moved(position);
+        save_avatar_position(&window.state::<Shell>(), position, true);
     }
     #[derive(Clone, Serialize)]
     struct Release {
@@ -2003,7 +2004,7 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
         resize_avatar(&main, size)?;
         // A hidden window can still have the initial monitor's backing scale here.
         main.set_position(avatar_position(position.x, position.y))?;
-        roam.user_moved((position.x, position.y));
+        settings.prefs.home.get_or_insert((position.x, position.y));
         #[cfg(target_os = "macos")]
         if settings.prefs.x.zip(settings.prefs.y).is_some() {
             settings.prefs.position_in_points = true;
@@ -2014,7 +2015,8 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
         resize_avatar(&main, LogicalSize::new(side, side))?;
         main.center()?;
         if let Ok(position) = avatar_origin(&main.as_ref().window()) {
-            roam.user_moved(position);
+            let home = settings.prefs.avatar_home(position);
+            settings.prefs.home.get_or_insert(home);
         }
     }
     if settings.prefs != old_prefs {
@@ -2485,7 +2487,7 @@ fn main() -> tauri::Result<()> {
                         {
                             // A queued Moved payload can precede the position already saved at arrival.
                             if let Ok(position) = avatar_origin(window) {
-                                save_avatar_position(&shell, position);
+                                save_avatar_position(&shell, position, false);
                             }
                         }
                         sync_notices(window.app_handle());

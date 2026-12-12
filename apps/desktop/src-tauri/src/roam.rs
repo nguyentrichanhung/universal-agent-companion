@@ -220,19 +220,10 @@ impl RoamGen {
 #[derive(Default)]
 pub struct RoamState {
     pub gen: RoamGen,
-    home: Mutex<Option<(i32, i32)>>,
     playback: Mutex<Option<(u32, mpsc::Sender<()>)>>,
 }
 
 impl RoamState {
-    pub fn user_moved(&self, position: (i32, i32)) {
-        *self.home.lock().unwrap() = Some(position);
-    }
-
-    pub fn home(&self) -> Option<(i32, i32)> {
-        *self.home.lock().unwrap()
-    }
-
     pub fn start(&self) -> (u32, mpsc::Receiver<()>) {
         let mut playback = self.playback.lock().unwrap();
         let generation = self.gen.start();
@@ -328,17 +319,23 @@ mod tests {
     }
 
     #[test]
-    fn home_after_user_move() {
-        let roam = RoamState::default();
-        roam.user_moved((55, 88));
-        let (generation, timer) = roam.start();
-        assert!(roam.acknowledge_frame(generation));
-        assert_eq!(timer.try_recv(), Ok(()));
-        assert!(roam.finish(generation));
-        assert_eq!(timer.try_recv(), Err(mpsc::TryRecvError::Disconnected));
-        assert_eq!(roam.home(), Some((55, 88)));
-        roam.user_moved((23, 40));
-        assert_eq!(roam.home(), Some((23, 40)));
+    fn home_survives_restart_after_roam_arrival() {
+        use crate::prefs::Prefs;
+        let mut prefs: Prefs = serde_json::from_str(r#"{"x":750,"y":400}"#).unwrap();
+        assert_eq!(prefs.avatar_home((0, 0)), (750, 400));
+        assert!(prefs.record_avatar_position((800, 400), true));
+        assert!(prefs.record_avatar_position((980, 400), false));
+        let restored: Prefs = serde_json::from_value(serde_json::to_value(prefs).unwrap()).unwrap();
+        assert_eq!(restored.x.zip(restored.y), Some((980, 400)));
+        let home = restored.avatar_home((980, 400));
+        assert_eq!(
+            roam_target(Light, RoamKind::Home, WIN, WORK, home, None, 0.5),
+            Some((800, 400))
+        );
+        assert_eq!(
+            roam_target(Light, RoamKind::Wander, WIN, WORK, home, None, 1.0),
+            roam_target(Light, RoamKind::Wander, WIN, WORK, (800, 400), None, 1.0)
+        );
     }
 
     #[test]

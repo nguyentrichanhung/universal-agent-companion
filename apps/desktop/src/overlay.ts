@@ -1,7 +1,7 @@
 import { followTheme } from './theme';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import { clipFrameAt, evaluateRig, MotionClock, nextBlinkEdge, ExtendedCues, weatherEffect, LruCache, MAX_PARTICLES, particleBurst, inSpeechQuietHours, PoseDirector, ProactiveDirector, SnapshotGate, SpeechDirector, speechBlocked, tiltFor, zoneAt } from '@u2ac/character-engine';
+import { clipFrameAt, evaluateRig, MotionClock, nextBlinkEdge, ExtendedCues, weatherEffect, LruCache, MAX_PARTICLES, particleBurst, inSpeechQuietHours, PoseDirector, ProactiveDirector, resolvePose, SnapshotGate, SpeechDirector, speechBlocked, tiltFor, zoneAt } from '@u2ac/character-engine';
 import type { ExtendedSpeechKey, GrowthSpeechKey, PackView, Reaction, RigLayerView, Shape, SpeechEvent, SpeechOffer, SpeechPrefs, UiSnapshot } from '@u2ac/character-engine';
 import { watchPack, watchPrefs, watchValue, watchWeather, type BubbleAck, type Feature, type Prefs, type WeatherView } from './ipc';
 import { growthEvent, watchGrowth } from './growth-ipc';
@@ -123,8 +123,10 @@ type WalkPresentation = 'clip' | 'rig-bob' | 'static-bob';
 
 type RoamStarted = { generation: number; facing: 'left' | 'right'; duration_ms: number };
 type RoamEnded = { generation: number; reason: 'arrived' | 'cancelled' };
-let roaming: RoamStarted | undefined;
-let pendingRoam: { ended: Set<number>; present: boolean } | undefined;
+let roaming: (RoamStarted & { completeOnArrival: boolean }) | undefined;
+let pendingRoam: { ended: Map<number, RoamEnded['reason']>; present: boolean; completeOnArrival: boolean } | undefined;
+let approachCancellation: Promise<boolean> | undefined;
+let arrivalCompletionUntil = -Infinity;
 let walkFrame: number | undefined;
 type RoamListener = { unlisten?: () => void };
 let roamListener: RoamListener | undefined;
@@ -213,30 +215,46 @@ function tickProactive() {
     return;
   }
   if (!walkAllowed()) return;
-  const request = { ended: new Set<number>(), present: true };
+  const request = { ended: new Map<number, RoamEnded['reason']>(), present: true,
+    completeOnArrival: intent.kind === 'approach' && snapshot.state === 'completed' };
   pendingRoam = request;
-  // Rust replaces the old generation only if it accepts the new approach.
-  void invoke<RoamStarted>('roam', { kind: intent.kind }).then(started => {
+  const cancelling = intent.kind === 'approach' ? approachCancellation : undefined;
+  approachCancellation = undefined;
+  const start = () => invoke<RoamStarted>('roam', { kind: intent.kind });
+  void (cancelling ? cancelling.then(ok => ok && pendingRoam === request && request.present && walkAllowed() ? start() : undefined) : start()).then(started => {
     if (pendingRoam !== request) return;
     pendingRoam = undefined;
-    if (request.ended.has(started.generation)) return;
+    if (!started) return;
+    const reason = request.ended.get(started.generation);
+    if (reason) {
+      if (reason === 'arrived' && request.completeOnArrival) showArrivalCompletion();
+      return;
+    }
     stopWalkPresentation();
-    roaming = started;
-    if (request.present && walkAllowed()) showWalk(started);
+    const walk = { ...started, completeOnArrival: request.completeOnArrival };
+    roaming = walk;
+    if (request.present && walkAllowed()) showWalk(walk);
   }, () => {
     if (pendingRoam === request) pendingRoam = undefined;
   }); // Rejection (e.g. native drag) creates no generation.
 }
 
-function onRoamEnded({ generation }: RoamEnded) {
+function showArrivalCompletion() {
+  arrivalCompletionUntil = performance.now() + 2000;
+  render();
+}
+
+function onRoamEnded({ generation, reason }: RoamEnded) {
   if (roaming?.generation !== generation) {
     // A very short native walk can end before its invoke response reaches the webview.
-    pendingRoam?.ended.add(generation);
+    pendingRoam?.ended.set(generation, reason);
     return;
   }
+  const completeOnArrival = roaming.completeOnArrival;
   roaming = undefined;
   stopWalkPresentation();
-  render();
+  if (reason === 'arrived' && completeOnArrival) showArrivalCompletion();
+  else render();
 }
 
 async function listenForRoamEnd() {
@@ -360,7 +378,11 @@ function render() {
     director.growthReaction(growthPoses[0], now.getTime(), true);
     awaitingGrowthPose = true;
   }
-  const pose = pack && visibleWindow() && snapshot ? director.pick(now, reducedMotion) : undefined;
+  const pose = pack && visibleWindow() && snapshot
+    ? performance.now() < arrivalCompletionUntil
+      ? { ...resolvePose({ ...snapshot, state: 'completed' }, pack, { reducedMotion }), reason: 'state' as const, inset: 0, dock: null, growthPose: undefined }
+      : director.pick(now, reducedMotion)
+    : undefined;
   const growthSwap = awaitingGrowthPose && pose?.growthPose
     ? JSON.stringify([pose.growthPose, pose.asset, pose.animation, pose.settle, pose.badge]) : undefined;
   // A tick must not restart an in-flight decode of the same celebration.
@@ -477,7 +499,18 @@ function update(next: UiSnapshot) {
     live.textContent = stateLabels[next.state];
   }
   snapshot = next;
-  if (!walkAllowed() || (next.state === 'waiting' && previous?.state !== 'waiting')) suppressWalkPresentation();
+  const approachEdge = (previous?.state !== next.state && (next.state === 'waiting' || next.state === 'completed')) ||
+    (previous !== undefined && next.pending_approvals > previous.pending_approvals);
+  if (approachEdge) {
+    // Stop the old walk even if the director or native pathfinder declines an approach.
+    approachCancellation = roaming || pendingRoam ? invoke('cancel_roam').then(() => true, () => false) : undefined;
+  }
+  if (!walkAllowed() || approachEdge) suppressWalkPresentation();
+  if (next.source !== 'live' || speechBlocked(next) || showBusyGlow(next.source, next.state)) {
+    if (pendingRoam) pendingRoam.completeOnArrival = false;
+    if (roaming) roaming.completeOnArrival = false;
+    arrivalCompletionUntil = -Infinity;
+  }
   director.setSnapshot(speechSnapshot(next), Date.now());
   const keyword = extendedCues.keyword(next.context?.keyword_cue,
     enabled('prompt_topics') && !!pack && weather?.visible !== false && growthIsSafe(), performance.now());
@@ -602,6 +635,8 @@ globalThis.addEventListener?.('pagehide', () => {
   registration?.unlisten?.();
   pendingRoam = undefined;
   roaming = undefined;
+  approachCancellation = undefined;
+  arrivalCompletionUntil = -Infinity;
   syncVisibility();
   speech.stopVoice();
 });
@@ -1056,6 +1091,11 @@ function createSpeechWiring() {
   const readyBursts: SpeechEvent[] = [];
   let queued: SpeechEvent | undefined;
   let inviteUntil = -Infinity;
+  let inviteRevision = 0;
+
+  function inviteAllowed() {
+    return !!snapshot && growthIsSafe() && !showBusyGlow(snapshot.source, snapshot.state);
+  }
   let probing = false;
   let nextProbeAt = 0;
   let motionReady = false;
@@ -1136,11 +1176,13 @@ function createSpeechWiring() {
   }
 
   async function show(offer: SpeechOffer, growth?: GrowthIntent) {
-    if (!growthIsSafe() || !cueEnabled(offer.key)) {
+    const invite = offer.key === 'invite.game';
+    if (!growthIsSafe() || !cueEnabled(offer.key) || (invite && !inviteAllowed())) {
       selector.settle(offer.offerId, null);
       return;
     }
     const requested = revision;
+    const inviteRequested = inviteRevision;
     showInFlight = true;
     growthDisplay = growth?.key;
     inFlightKey = offer.key;
@@ -1154,8 +1196,9 @@ function createSpeechWiring() {
     const voiceCurrent = voiceId !== undefined && pendingVoiceId === voiceId;
     pendingVoiceId = undefined;
     const displayedAt = ack?.displayed === true ? performance.now() : null;
-    if (requested === revision && growthIsSafe() && selector.settle(offer.offerId, displayedAt)) {
-      if (offer.key === 'invite.game' && displayedAt !== null) inviteUntil = displayedAt + 20_000;
+    const settled = requested === revision && growthIsSafe() && selector.settle(offer.offerId, displayedAt);
+    if (settled && (!invite || (inviteRequested === inviteRevision && inviteAllowed()))) {
+      if (invite && displayedAt !== null) inviteUntil = displayedAt + 20_000;
       stopVoice(); // A replacement needs to stop the previous line even if the new one has no clip.
       if (ack?.voiceAuthorized === true && voiceCurrent && offer.audioUrl && voiceAllowed()) {
         voicePlayer ??= createVoicePlayer(new Audio(), () => console.error('Không phát được giọng đọc Rose'));
@@ -1221,6 +1264,12 @@ function createSpeechWiring() {
 
   function update(event?: SpeechEvent, idleSampleMs?: number | null, hungryTick = false, cue?: ExtendedSpeechKey) {
     if (!voiceAllowed()) stopVoice();
+    if (!inviteAllowed()) {
+      if (queued?.type === 'invite.game') queued = undefined;
+      if (event?.type === 'invite.game') event = undefined;
+      ++inviteRevision;
+      inviteUntil = -Infinity;
+    }
     if (inFlightKey && !cueEnabled(inFlightKey) && active) invalidate();
     const snap = snapshot && speechSnapshot(snapshot);
     if (!snap || !canPresentGrowth(snap, visibleWindow(), clickThrough)) {
@@ -1255,7 +1304,7 @@ function createSpeechWiring() {
   return {
     update,
     takeInvite() {
-      const open = performance.now() < inviteUntil && growthIsSafe();
+      const open = performance.now() < inviteUntil && inviteAllowed();
       inviteUntil = -Infinity;
       return open;
     },

@@ -66,6 +66,8 @@ impl FeatureFlags {
 pub struct Prefs {
     pub x: Option<i32>,
     pub y: Option<i32>,
+    // Same native coordinate space as x/y; independent of the displayed position.
+    pub home: Option<(i32, i32)>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub position_in_points: bool,
     pub click_through: bool,
@@ -84,11 +86,31 @@ pub struct Prefs {
     pub voice_volume: u8,
 }
 
+impl Prefs {
+    pub fn avatar_home(&self, fallback: (i32, i32)) -> (i32, i32) {
+        self.home.or(self.x.zip(self.y)).unwrap_or(fallback)
+    }
+
+    pub fn record_avatar_position(&mut self, (x, y): (i32, i32), user_moved: bool) -> bool {
+        let in_points = cfg!(target_os = "macos");
+        let home = Some(if user_moved {
+            (x, y)
+        } else {
+            self.avatar_home((x, y))
+        });
+        let changed = (self.x, self.y, self.position_in_points, self.home)
+            != (Some(x), Some(y), in_points, home);
+        (self.x, self.y, self.position_in_points, self.home) = (Some(x), Some(y), in_points, home);
+        changed
+    }
+}
+
 impl Default for Prefs {
     fn default() -> Self {
         Self {
             x: None,
             y: None,
+            home: None,
             position_in_points: false,
             click_through: false,
             reduced_motion: false,

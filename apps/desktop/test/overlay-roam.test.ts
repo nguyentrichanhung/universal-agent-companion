@@ -87,7 +87,7 @@ async function setup(pack = base, firstRoamListen?: Promise<void>, speechMode = 
   await import('../src/overlay');
   hidePage = () => pageEvents.get('pagehide')?.({ persisted: false });
   if (!firstRoamListen) await vi.waitFor(() => expect(!rig.hidden || layers.some(layer => !layer.hidden)).toBe(true));
-  return { emit, roam, showBubble, root, rig, badge, snapshot, prefs, director, domListeners, pageEvents, listenRoam, unlistenRoam };
+  return { emit, roam, showBubble, root, rig, layers, badge, snapshot, prefs, director, domListeners, pageEvents, listenRoam, unlistenRoam };
 }
 
 const started = (generation: number) => ({ generation, facing: 'left' as const, duration_ms: 1000 });
@@ -96,13 +96,18 @@ it.each([
   { displayed: true, delay: 19_999, opens: true },
   { displayed: true, delay: 20_000, opens: false },
   { displayed: false, delay: 1, opens: false },
-])('opens Games only on a timely click after a displayed invite ($displayed, $delay ms)', async ({ displayed, delay, opens }) => {
+  { displayed: true, delay: 1, opens: false, busy: 'before-ack' },
+  { displayed: true, delay: 1, opens: false, busy: 'at-click' },
+  { displayed: true, delay: 1, opens: false, busy: 'before-recovery' },
+])('opens Games only for a current displayed invite ($displayed, $delay ms, $busy)', async ({ displayed, delay, opens, busy }) => {
   vi.spyOn(Date.prototype, 'getHours').mockReturnValue(12);
   const pack: PackView = { ...base, dialogue: {
     schema_version: '1.0', address: { default: 'anh', choices: ['anh', 'chị'] },
     lines: { 'invite.game': [{ text: 'Chơi với em một ván không?' }] },
   } };
-  const { director, showBubble, domListeners, root } = await setup(pack, undefined, 'quiet');
+  const { director, showBubble, domListeners, root, emit, snapshot } = await setup(pack, undefined, 'quiet');
+  const work = () => emit('snapshot', { ...snapshot, seq: 2, state: 'working' });
+  const recover = () => emit('snapshot', { ...snapshot, seq: 3 });
   const time = vi.spyOn(performance, 'now').mockReturnValue(1000);
   let ack!: (value: { displayed: boolean }) => void;
   showBubble.mockImplementationOnce(() => new Promise(resolve => { ack = resolve; }));
@@ -118,8 +123,11 @@ it.each([
   expect(invoke).not.toHaveBeenCalledWith('open_games');
 
   time.mockReturnValue(2000);
+  if (busy === 'before-ack') { work(); recover(); }
   ack({ displayed });
   await new Promise(resolve => setTimeout(resolve, 0));
+  if (busy === 'at-click' || busy === 'before-recovery') work();
+  if (busy === 'before-recovery') recover();
   expect(invoke).not.toHaveBeenCalledWith('open_games');
   time.mockReturnValue(2000 + delay);
   vi.mocked(invoke).mockClear();
@@ -165,14 +173,65 @@ it('lets approach replace the current roam without letting a stale end clear the
   expect(root.style.setProperty).toHaveBeenCalledWith('--walk-facing', '-1');
   emit('snapshot', { ...snapshot, seq: 2, state: 'waiting', pending_approvals: 1 });
   tick();
-  expect(vi.mocked(invoke)).toHaveBeenCalledWith('roam', { kind: 'approach' });
+  expect(invoke).toHaveBeenCalledWith('cancel_roam');
+  expect(invoke).not.toHaveBeenCalledWith('roam', { kind: 'approach' });
   emit('roam-ended', { generation: 1, reason: 'cancelled' });
+  await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith('roam', { kind: 'approach' }));
   await vi.waitFor(() => expect(root.dataset).toMatchObject({ walk: 'static-bob' }));
   emit('roam-ended', { generation: 1, reason: 'cancelled' });
   expect(root.dataset).toMatchObject({ walk: 'static-bob' });
   emit('roam-ended', { generation: 2, reason: 'arrived' });
   expect(root.dataset).not.toHaveProperty('walk');
   expect(badge).toMatchObject({ hidden: false, dataset: { kind: 'waiting' } });
+});
+
+it.each(['waiting', 'completed'] as const)('cancels the old native walk even if the %s approach has no path', async state => {
+  const { emit, roam, root, snapshot, director } = await setup();
+  tick();
+  director.mockReturnValueOnce({ kind: 'wander' });
+  roam.mockResolvedValueOnce(started(1)).mockRejectedValueOnce('no-path');
+  tick();
+  await vi.waitFor(() => expect(root.dataset).toHaveProperty('walk'));
+  const cancelled = Promise.withResolvers<void>();
+  vi.mocked(invoke).mockClear().mockReturnValueOnce(cancelled.promise);
+  emit('snapshot', { ...snapshot, seq: 2, state, pending_approvals: state === 'waiting' ? 1 : 0 });
+  tick();
+  expect(invoke).toHaveBeenCalledWith('cancel_roam');
+  expect(invoke).not.toHaveBeenCalledWith('roam', { kind: 'approach' });
+  emit('roam-ended', { generation: 1, reason: 'cancelled' });
+  cancelled.resolve();
+  await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith('roam', { kind: 'approach' }));
+  expect(root.dataset).not.toHaveProperty('walk');
+});
+
+it.each([undefined, 'waiting', 'working', 'error'] as const)('plays the expired completed pose on rig-bob arrival unless interrupted (%s)', async interrupt => {
+  const rigPack: PackView = { ...base, motion: { ...motion, idle_rig: true, rig: { layers: [
+    { id: 'body', role: 'body', asset: 'body.png', parent: null, z: 0, pivot: [0.5, 0.9], variants: {} },
+  ] } } };
+  const clock = vi.spyOn(performance, 'now').mockReturnValue(1000);
+  const { emit, roam, root, layers, rig, snapshot } = await setup(rigPack);
+  tick();
+  roam.mockResolvedValueOnce(started(1));
+  emit('snapshot', { ...snapshot, seq: 2, state: 'completed' });
+  tick();
+  await vi.waitFor(() => expect(root.dataset).toMatchObject({ walk: 'rig-bob' }));
+  clock.mockReturnValue(4000);
+  if (interrupt) emit('snapshot', { ...snapshot, seq: 3, state: interrupt });
+  emit('snapshot', { ...snapshot, seq: 4 });
+  emit('roam-ended', { generation: 1, reason: 'arrived' });
+  const completed = () => layers.some(layer => !layer.hidden && layer.src === base.states.completed.asset_url);
+  if (interrupt) {
+    // Allow an erroneous arrival swap enough time to land before asserting its absence.
+    await new Promise(resolve => setTimeout(resolve, 150));
+    expect(rig.hidden).toBe(false);
+    expect(completed()).toBe(false);
+  } else {
+    await vi.waitFor(() => expect(completed()).toBe(true));
+    clock.mockReturnValue(6000);
+    tick();
+    await vi.waitFor(() => expect(rig.hidden).toBe(false));
+    expect(completed()).toBe(false);
+  }
 });
 
 it('stops clip frames on pack changes and ignores an end that arrives before the IPC reply', async () => {
