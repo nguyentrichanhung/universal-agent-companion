@@ -135,6 +135,7 @@
     },
     "idle_rig": true,
     "walk": "walk",
+    "walk_transition": "stand",
     "fidget": "fidget",
     "state_clips": {}
   },
