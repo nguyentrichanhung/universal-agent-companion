@@ -139,8 +139,8 @@ type WalkPresentation = 'clip' | 'rig-bob' | 'static-bob';
 
 type RoamStarted = { generation: number; facing: 'left' | 'right'; duration_ms: number };
 type RoamEnded = { generation: number; reason: 'arrived' | 'cancelled' };
-let roaming: (RoamStarted & { completeOnArrival: boolean; completedApproach: boolean; pointerCancelled?: boolean; transition?: ClipView }) | undefined;
-type PendingRoam = { ended: Map<number, RoamEnded['reason']>; present: boolean; completeOnArrival: boolean; completedApproach: boolean; menuCancels?: boolean; cancel?: () => void; done?: Promise<RoamStarted | undefined> };
+let roaming: (RoamStarted & { completeOnArrival: boolean; isApproach: boolean; pointerCancelled?: boolean; transition?: ClipView }) | undefined;
+type PendingRoam = { ended: Map<number, RoamEnded['reason']>; present: boolean; completeOnArrival: boolean; isApproach: boolean; menuCancels?: boolean; cancel?: () => void; done?: Promise<RoamStarted | undefined> };
 let pendingRoam: PendingRoam | undefined;
 let pageRoamCancellation: Promise<void> | undefined;
 let approachCancellation: Promise<boolean> | undefined;
@@ -455,9 +455,9 @@ function tickProactive() {
     return;
   }
   if (!walkAllowed()) return;
-  const completedApproach = intent.kind === 'approach' && snapshot.state === 'completed';
+  const isApproach = intent.kind === 'approach';
   const request: PendingRoam = { ended: new Map<number, RoamEnded['reason']>(), present: true,
-    completeOnArrival: completedApproach, completedApproach };
+    completeOnArrival: isApproach && snapshot.state === 'completed', isApproach };
   pendingRoam = request;
   stopFidget();
   const cancelling = intent.kind === 'approach' ? approachCancellation : undefined;
@@ -506,13 +506,13 @@ function tickProactive() {
     const reason = request.ended.get(started.generation);
     if (reason) {
       if (request.present) {
-        roaming = { ...started, completeOnArrival: request.completeOnArrival, completedApproach: request.completedApproach, transition: usedTransition ? transition : undefined };
+        roaming = { ...started, completeOnArrival: request.completeOnArrival, isApproach: request.isApproach, transition: usedTransition ? transition : undefined };
         onRoamEnded({ generation: started.generation, reason });
       }
       return started;
     }
     if (!usedTransition) stopWalkPresentation();
-    const walk = { ...started, completeOnArrival: request.completeOnArrival, completedApproach: request.completedApproach, transition: usedTransition ? transition : undefined };
+    const walk = { ...started, completeOnArrival: request.completeOnArrival, isApproach: request.isApproach, transition: usedTransition ? transition : undefined };
     roaming = walk;
     if (request.present && walkAllowed()) showWalk(walk);
     return started;
@@ -542,7 +542,7 @@ function onRoamEnded({ generation, reason }: RoamEnded) {
     pendingRoam?.ended.set(generation, reason);
     return;
   }
-  const { completeOnArrival, completedApproach, pointerCancelled, transition, facing } = roaming;
+  const { completeOnArrival, isApproach, pointerCancelled, transition, facing } = roaming;
   roaming = undefined;
   stopWalkPresentation();
   if (transition && snapshot?.state === 'idle' && walkAllowed() && !menuClipActive && !dragging && buttonId === undefined) {
@@ -552,14 +552,16 @@ function onRoamEnded({ generation, reason }: RoamEnded) {
       if (completeOnArrival) showArrivalCompletion();
       else render();
     });
-  } else if ((reason === 'arrived' && completeOnArrival) ||
-      (reason === 'cancelled' && completedApproach && pointerCancelled && (snapshot?.state === 'idle' || snapshot?.state === 'completed') && walkAllowed() && !dragging && !menuClipActive && buttonId === undefined)) {
+  } else {
+    const sits = isApproach && snapshot?.state === 'idle' &&
+      (reason === 'arrived' || (reason === 'cancelled' && pointerCancelled)) &&
+      walkAllowed() && !dragging && !menuClipActive && buttonId === undefined;
     const motion = pack?.motion;
-    const clip = motion?.walk_transition ? motion.clips[motion.walk_transition] : undefined;
+    const clip = sits && motion?.walk_transition ? motion.clips[motion.walk_transition] : undefined;
     if (clip && !reducedMotion) approachSit = { clip, facing, loading: false };
-    if (reason === 'arrived') showArrivalCompletion();
+    if (reason === 'arrived' && completeOnArrival) showArrivalCompletion();
     else render();
-  } else render();
+  }
 }
 
 async function listenForRoamEnd() {
@@ -1037,7 +1039,7 @@ document.addEventListener('pointerenter', (event) => {
   if (event.target !== document.documentElement || event.isTrusted === false || clickThrough || !visibleWindow()) return;
   pointerInside = true;
   touchProactive();
-  if (roaming?.completedApproach && (snapshot?.state === 'idle' || snapshot?.state === 'completed')) roaming.pointerCancelled = true;
+  if (roaming?.isApproach) roaming.pointerCancelled = true;
   if (pendingRoam || transitionPlaying) { suppressWalkPresentation(); render(); }
   void invoke('cancel_roam').catch(() => {});
 }, true);

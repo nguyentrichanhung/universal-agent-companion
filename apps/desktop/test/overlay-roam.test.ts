@@ -1131,7 +1131,7 @@ it('skips approach sit-down when reduced motion becomes enabled', async () => {
   expect(root.dataset).not.toHaveProperty('walk');
 });
 
-it('waits for completed art to change to idle before sitting down', async () => {
+it('keeps completed state art at arrival without a delayed sit-down', async () => {
   const time = vi.spyOn(performance, 'now').mockReturnValue(1000);
   const { root, rig, emit, snapshot, director, roam } = await setup(approachTransitionPack);
   emit('snapshot', { ...snapshot, seq: 2, state: 'completed' });
@@ -1141,7 +1141,8 @@ it('waits for completed art to change to idle before sitting down', async () => 
   time.mockReturnValue(4000); tick();
   expect(rig.style.setProperty).not.toHaveBeenCalledWith('background-image', 'url("stand.png")');
   emit('snapshot', { ...snapshot, seq: 3, state: 'idle' });
-  await vi.waitFor(() => expect(rig.style.setProperty).toHaveBeenCalledWith('background-image', 'url("stand.png")'));
+  await new Promise(resolve => setTimeout(resolve, 0));
+  expect(rig.style.setProperty).not.toHaveBeenCalledWith('background-image', 'url("stand.png")');
 });
 
 it.each(['busy', 'drag', 'menu', 'hide', 'reduced'] as const)('immediately cancels an approach sit-down on %s', async interrupt => {
@@ -1212,6 +1213,47 @@ it.each(['waiting', 'drag'] as const)('does not sit after a pointer-cancelled co
     domListeners.get('pointermove')!({ target: root, isTrusted: true, buttons: 1, screenX: 10, screenY: 0, clientX: 10 });
   }
   emit('roam-ended', { generation: 107, reason: 'cancelled' });
+  await new Promise(resolve => setTimeout(resolve, 0));
+  expect(rig.style.setProperty).not.toHaveBeenCalledWith('background-image', 'url("stand.png")');
+});
+
+it.each(['arrived', 'pointer-cancelled'] as const)('sits after a waiting approach ends idle (%s)', async ending => {
+  const time = vi.spyOn(performance, 'now').mockReturnValue(1000);
+  const { root, rig, emit, snapshot, director, roam, domListeners } = await setup(approachTransitionPack);
+  emit('snapshot', { ...snapshot, seq: 2, state: 'waiting', pending_approvals: 1 });
+  director.mockReturnValueOnce({ kind: 'approach' }); roam.mockResolvedValueOnce(started(108)); tick();
+  await vi.waitFor(() => expect(root.dataset).toHaveProperty('walk', 'static-bob'));
+  expect(invoke).not.toHaveBeenCalledWith('prepare_roam', expect.anything());
+  emit('snapshot', { ...snapshot, seq: 3, state: 'idle' });
+  if (ending === 'pointer-cancelled') domListeners.get('pointerenter')!({ target: root, isTrusted: true });
+  emit('roam-ended', { generation: 108, reason: ending === 'arrived' ? 'arrived' : 'cancelled' });
+  await vi.waitFor(() => expect(rig.style.setProperty).toHaveBeenCalledWith('background-image', 'url("stand.png")'));
+  expect(rig.style.setProperty).toHaveBeenLastCalledWith('background-position', '100% 0%');
+  time.mockReturnValue(1100); vi.mocked(requestAnimationFrame).mock.calls.at(-1)![0](1100);
+  expect(rig.style.setProperty).toHaveBeenLastCalledWith('background-position', '0% 0%');
+  time.mockReturnValue(1200); vi.mocked(requestAnimationFrame).mock.calls.at(-1)![0](1200);
+  await vi.waitFor(() => expect(root.dataset).not.toHaveProperty('walk'));
+});
+
+it('sits when pointer entry cancels a waiting approach that becomes idle before the native end', async () => {
+  const { root, rig, emit, snapshot, director, roam, domListeners } = await setup(approachTransitionPack);
+  emit('snapshot', { ...snapshot, seq: 2, state: 'waiting', pending_approvals: 1 });
+  director.mockReturnValueOnce({ kind: 'approach' }); roam.mockResolvedValueOnce(started(109)); tick();
+  await vi.waitFor(() => expect(root.dataset).toHaveProperty('walk'));
+  domListeners.get('pointerenter')!({ target: root, isTrusted: true });
+  emit('snapshot', { ...snapshot, seq: 3, state: 'idle' });
+  emit('roam-ended', { generation: 109, reason: 'cancelled' });
+  await vi.waitFor(() => expect(rig.style.setProperty).toHaveBeenCalledWith('background-image', 'url("stand.png")'));
+});
+
+it('does not sit when pointer cancellation ends a waiting approach on waiting art', async () => {
+  const { root, rig, emit, snapshot, director, roam, domListeners } = await setup(approachTransitionPack);
+  emit('snapshot', { ...snapshot, seq: 2, state: 'waiting', pending_approvals: 1 });
+  director.mockReturnValueOnce({ kind: 'approach' }); roam.mockResolvedValueOnce(started(110)); tick();
+  await vi.waitFor(() => expect(root.dataset).toHaveProperty('walk'));
+  domListeners.get('pointerenter')!({ target: root, isTrusted: true });
+  emit('roam-ended', { generation: 110, reason: 'cancelled' });
+  emit('snapshot', { ...snapshot, seq: 3, state: 'idle' });
   await new Promise(resolve => setTimeout(resolve, 0));
   expect(rig.style.setProperty).not.toHaveBeenCalledWith('background-image', 'url("stand.png")');
 });
