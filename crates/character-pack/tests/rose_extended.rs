@@ -113,10 +113,20 @@ fn rose_motion_valid() {
     assert_eq!(walk.loop_mode, LoopMode::Loop);
     let stand = &motion.clips["stand"];
     assert_eq!(stand.sheet, "assets/clips/stand.webp");
-    assert_eq!((stand.columns, stand.frames), (4, 7));
-    assert_eq!(stand.durations_ms, vec![83; 7]);
+    assert_eq!((stand.columns, stand.frames), (4, 16));
+    assert_eq!(stand.durations_ms, vec![65; 16]);
     assert_eq!(stand.loop_mode, LoopMode::Once);
     assert_eq!(stand.anchor, walk.anchor);
+    let typing = &motion.clips["typing"];
+    assert_eq!(typing.sheet, "assets/clips/typing.webp");
+    assert_eq!((typing.columns, typing.frames), (4, 16));
+    assert_eq!(typing.durations_ms, vec![100; 16]);
+    assert_eq!(typing.loop_mode, LoopMode::Loop);
+    assert_eq!(typing.anchor, walk.anchor);
+    assert_eq!(motion.state_clips.len(), 2);
+    for state in ["coding", "working"] {
+        assert_eq!(motion.state_clips[state], "typing");
+    }
     let fidget = motion
         .clips
         .get("fidget")

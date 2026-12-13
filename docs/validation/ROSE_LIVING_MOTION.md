@@ -1,6 +1,6 @@
 # Kiểm chứng: Rose sống động và chủ động (12/12/2026)
 
-Cập nhật 13/12/2026: Rose thở bằng hình lớp và đi bộ bằng chuỗi 16 khung hình (960 ms/vòng) đã được chủ dự án duyệt và bật. Chuỗi gõ phím chưa có. Hình lớp vẫn chờ duyệt; chưa kiểm tra chuỗi đi bộ mới trên máy thật. Các kết quả X11 bên dưới ghi nhận bản trước khi bật chuỗi đi bộ.
+Cập nhật 13/12/2026: Rose thở bằng hình lớp và đi bộ bằng chuỗi 16 khung hình (960 ms/vòng) đã được chủ dự án duyệt và bật. Rose đứng dậy trước khi đi và ngồi lại sau khi dừng (16 khung, 1.040 ms mỗi lượt). Khi viết mã hoặc làm việc, Rose có thể gõ phím trên laptop (16 khung, 1.600 ms/vòng). Hình lớp vẫn chờ duyệt; chưa kiểm tra chuỗi đi bộ mới trên máy thật. Các kết quả X11 bên dưới ghi nhận bản trước khi bật chuỗi đi bộ.
 
 Đợt này chạy bản release trên Linux X11 ảo, dùng hồ sơ và socket riêng, không dùng phiên ứng dụng của người dùng. Ở mức Mạnh, trong trạng thái rảnh đã thấy vị trí cửa sổ tự thay đổi nhiều lần; phép đo vị trí không xác nhận được hình vẽ hay loại ý định. Đây không phải kiểm bằng mắt trên màn hình vật lý.
 

@@ -91,6 +91,33 @@ def lion_scale(number):
     return seated + (dance-seated) * t*t*(3-2*t)
 
 
+def remove_speckles(frame):
+    # Reject isolated fog, not low-alpha pixels connected to curls or doodles.
+    alpha = frame[..., 3]
+    count, labels, stats, _ = cv2.connectedComponentsWithStats((alpha > 0).astype(np.uint8))
+    peaks = np.zeros(count, np.uint8)
+    np.maximum.at(peaks, labels, alpha)
+    noise = (peaks < 64) | ((peaks < 128) & (stats[:, cv2.CC_STAT_AREA] <= 3))
+    frame[noise[labels]] = 0
+
+
+def horizontal_position(frame, name, number, scale):
+    h = len(frame)
+    if name == 'typing':
+        # The white heart on the laptop stays fixed even when the sandals shift.
+        r, g, b, a = frame[201:228, 174:207].transpose(2, 0, 1)
+        heart = (r > 230) & (g > 200) & (b > 192) & (a > 200)
+        return round(165 - (174 + np.nonzero(heart)[1].mean())*scale)
+    # Register the upper head for a step, the sandals for a sway.
+    strip = frame[-4:] if name == 'lion' else frame[h//5:2*h//5]
+    center = np.mean(np.percentile(np.where(strip[..., 3] >= 128)[1], [5, 95]))
+    x = round(128-center*scale)
+    if name == 'stand':
+        # The head turns right; ease the eye midpoint toward the first step.
+        x += (-3, -2, 0, 1, 2, 2, 3, 4, 3, 0, -4, -6, -7, -8)[number-2]
+    return x
+
+
 def normalize(frames, name, placements=None):
     walk = name in WALKS
     source = check.SOURCE.with_name('dsh-whale-state-work-meeting.webp') if walk else check.SOURCE
@@ -100,24 +127,28 @@ def normalize(frames, name, placements=None):
         scale = min(242 / np.median([len(f) for f in frames]), 252 / max(map(len, frames)))
         scales = [scale] * len(frames)
     elif name == 'stand':
-        # Calibrated to the walk's 242 px height, including rounding in reverse.
-        scales = [1.229, 1.208, 1.186, 1.165, 1.144]
+        # Ease from the seated eye line to the first walk contact, about the feet.
+        t = np.linspace(0, 1, len(frames))
+        scales = .82 + (.784-.82)*t*t*(3-2*t)
+    elif name == 'typing':
+        scales = [.805] * len(frames)
     else:
         scales = [lion_scale(number) for number in range(2, 63)]
     output = []
-    for number, (frame, scale) in enumerate(zip(frames, scales, strict=True), 1 if walk else 2):
+    first = 2 if name in ('stand', 'lion') else 1
+    for number, (frame, scale) in enumerate(zip(frames, scales, strict=True), first):
         logging.info(f'{name} {number}: scale {scale:.5f}')
+        if name == 'stand' and number == 3:
+            # Small translucent pinhole under the right lens, inside the hair.
+            frame[63:66, 204:207, 3] = 250
         clean(frame, target, f'{name} {number}')
         h, w = frame.shape[:2]
-        # The upper head is insensitive to trailing hair. For the dance, lock the
-        # sandals rather than the head so the painted sway survives registration.
-        strip = frame[h//5:2*h//5] if walk else frame[-4:]
-        xs = np.where(strip[..., 3] >= 128)[1]
-        center = np.mean(np.percentile(xs, [5, 95]))
         size = round(w*scale), round(h*scale)
         resized = Image.fromarray(frame).resize(size, Image.Resampling.LANCZOS)
         rgba = np.array(resized)
         rgba[rgba[..., 3] < 8] = 0
+        if name in ('stand', 'typing'):
+            remove_speckles(rgba)
         # Register the sole, not a stray resampling speck below it.
         alpha = rgba[..., 3]
         last = min(np.nonzero(alpha)[0].max(), np.nonzero(alpha >= 128)[0].max()+1)
@@ -127,10 +158,7 @@ def normalize(frames, name, placements=None):
         if halo.any():
             ink = cv2.erode(np.where(rgba[..., 3:] >= 200, rgba[..., :3], 255), np.ones((3, 3), np.uint8))
             rgba[halo, :3] = ink[halo]
-        x = round(128-center*scale)
-        if name == 'stand':
-            # Ease the weight toward the leading sandal as Rose straightens.
-            x += (0, 0, 1, 5, 10)[number-2]
+        x = horizontal_position(frame, name, number, scale)
         y = 254-len(rgba) - (10 if name == 'lion' and number == 31 else 0)
         assert x >= 2 and x + size[0] <= 254 and y >= 2, (name, number, x, y, size)
         if placements is not None:
@@ -195,8 +223,7 @@ def face_preview(original, fixed, output):
 
 
 def stand_frames(idle, first_step, placements=None):
-    # Frame 7 already shows the red lion cloth. End on the actual walk contact.
-    rising = normalize(read('lion-1')[1:6], 'stand', placements)
+    rising = normalize(read('stand')[1:-1], 'stand', placements)
     return [idle, *rising, first_step]
 
 
@@ -223,17 +250,26 @@ def gif(frames, color, duration, path):
     images[0].save(path, save_all=True, append_images=images[1:], duration=np.diff(times).tolist(), loop=0)
 
 
-def stand_previews(stand, walk, output):
+def round_two_previews(stand, typing, walk, lion, output):
     dark = '#302933'
-    save_sheet(stand, check.PACK / 'assets/clips/stand.webp')
-    for label, color in [('light', '#f7f6f2'), ('dark', dark)]:
-        gif(stand, color, 83, output / f'task-19-stand-{label}.gif')
-    for label, frames, side in [('frames', stand, 256),
-                                ('strip', stand + walk[:4] + stand[::-1], 128)]:
-        strip = Image.new('RGB', (side*len(frames), side), dark)
-        for i, frame in enumerate(frames):
-            strip.paste(backdrop(frame, dark).resize((side, side)), (i*side, 0))
-        strip.save(output / f'task-19-stand-{label}.png')
+    for name, frames, ms in [('stand', stand, 65), ('typing', typing, 100)]:
+        sheet = save_sheet(frames, check.PACK / f'assets/clips/{name}.webp')
+        backdrop(sheet, dark).save(output / f'task-20-{name}-frames.png')
+        for label, color in [('light', '#f7f6f2'), ('dark', dark)]:
+            gif(frames, color, ms, output / f'task-20-{name}-{label}.gif')
+    strip = Image.new('RGB', (18*128, 256), dark)
+    for i, frame in enumerate(stand + walk[:4] + stand[::-1]):
+        strip.paste(backdrop(frame, dark).resize((128, 128)), (i%18*128, i//18*128))
+    strip.save(output / 'task-20-stand-strip.png')
+    faces = Image.new('RGB', (4*324, 8*240), dark)
+    for i, frame in enumerate(stand + typing):
+        crop = frame.crop((90, 69, 198, 149))
+        faces.paste(backdrop(crop, dark).resize((324, 240)), (i%4*324, i//4*240))
+    faces.save(output / 'task-20-faces-3x.png')
+    ends = Image.new('RGB', (8*256, 512), dark)
+    for i, frame in enumerate(lion[:8] + lion[-8:]):
+        ends.paste(frame, (i%8*256, i//8*256), frame)
+    ends.save(output / 'task-20-lion-start-end.png')
 
 
 def walk_metrics(frames):
@@ -259,8 +295,10 @@ def main(output):
             strips.paste(backdrop(frame, dark).resize((128, 128)), (100+128*i, 128*row))
     strips.save(output / 'task-18-walk-candidates.png')
     idle = idle_frame()
-    stand_previews(stand_frames(idle, walk[0]), walk, output)
     lion = lion_frames(idle, output=output)
+    stand = stand_frames(idle, walk[0])
+    typing = normalize(read('typing'), 'typing')
+    round_two_previews(stand, typing, walk, lion, output)
     for label, clip, frames, ms in [('walk', 'walk', walk, 60), ('lion', 'lion-dance', lion, 83)]:
         sheet = save_sheet(frames, check.PACK / f'assets/clips/{clip}.webp')
         backdrop(sheet, dark).save(output / f'task-18-{label}-frames.png')

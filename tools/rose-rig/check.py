@@ -123,6 +123,11 @@ def check_import_frame(name, index, frame, endpoint, expected):
     assert xs.min() >= 2 and xs.max() < 254, f"{label}: clipped side"
     baseline = 243 if name == "lion-dance" and index == 30 else 253
     assert ys.max() == baseline, f"{label}: incorrect baseline"
+    if name in ('stand', 'typing') and endpoint is None:
+        count, labels, stats, _ = cv2.connectedComponentsWithStats((alpha > 0).astype(np.uint8))
+        for i in range(1, count):
+            peak = alpha[labels == i].max()
+            assert peak >= 64 and (peak >= 128 or stats[i, cv2.CC_STAT_AREA] > 3), f"{label}: speckle"
     halo = halo_pixels(frame)
     if endpoint is not None:
         target = "walk" if name == "stand" and index else "idle"
@@ -134,10 +139,15 @@ def check_import_frame(name, index, frame, endpoint, expected):
     assert core.min() >= 250 and np.all(alpha[expected >= 250] >= 250), f"{label}: semi-transparent core"
 
 
+def check_typing_seam(first, last):
+    delta = np.abs(premultiplied(first) - premultiplied(last)).mean()
+    assert delta < 10/255, f"typing: loop seam {delta:.2%}"
+
+
 def check_import(name, clip, idle):
     import import_sheets
 
-    columns, count, ms = {"walk": (4, 16, 60), "stand": (4, 7, 83), "lion-dance": (8, 64, 83)}[name]
+    columns, count, ms = {"walk": (4, 16, 60), "stand": (4, 16, 65), "typing": (4, 16, 100), "lion-dance": (8, 64, 83)}[name]
     assert (clip["columns"], clip["frames"]) == (columns, count), f"{name}: wrong grid"
     assert clip["durations_ms"] == [ms] * count, f"{name}: wrong playback timing"
     path = PACK / clip["sheet"]
@@ -147,15 +157,15 @@ def check_import(name, clip, idle):
     placements = {}
     endpoints = {}
     substitutions = {}
-    if name == "walk":
-        candidate = import_sheets.DEFAULT_WALK
+    if name in ("walk", "typing"):
+        candidate = import_sheets.DEFAULT_WALK if name == "walk" else name
         frames = import_sheets.normalize(import_sheets.read(candidate), candidate, placements)
         sources = import_sheets.read(candidate)
     elif name == "stand":
         with Image.open(PACK / 'assets/clips/walk.webp') as walk:
             first_step = walk.crop((0, 0, 256, 256))
         frames = import_sheets.stand_frames(Image.fromarray(idle), first_step, placements)
-        sources = import_sheets.read('lion-1')[:count]
+        sources = import_sheets.read('stand')
         endpoints = {1: idle, count: np.asarray(first_step)}
     else:
         frames = import_sheets.lion_frames(Image.fromarray(idle), placements)
@@ -171,6 +181,8 @@ def check_import(name, clip, idle):
                     else source_coverage(sources[number-1], placements[number]))
         expected = np.maximum(np.asarray(reference)[..., 3], coverage)
         check_import_frame(name, index, rgba[y:y+256, x:x+256], endpoint, expected)
+    if name == 'typing':
+        check_typing_seam(rgba[:256, :256], rgba[-256:, -256:])
     with tempfile.TemporaryDirectory() as tmp:
         rebuilt = Path(tmp) / "sheet.webp"
         import_sheets.save_sheet(frames, rebuilt)
@@ -180,15 +192,15 @@ def check_import(name, clip, idle):
 
 
 def check_decoded_budget(steady, lion):
-    assert steady <= 24 * 1024**2, f"steady rig + walk/fidget/stand: {steady} bytes decoded"
+    assert steady <= 24 * 1024**2, f"steady rig + walk/fidget/stand/typing: {steady} bytes decoded"
     assert lion <= 16 * 1024**2, f"transient lion sheet: {lion} bytes decoded"
-    print(f"Steady rig + walk/fidget/stand: {steady / 1024**2:g} MiB; transient lion sheet: {lion / 1024**2:g} MiB decoded")
+    print(f"Steady rig + walk/fidget/stand/typing: {steady / 1024**2:g} MiB; transient lion sheet: {lion / 1024**2:g} MiB decoded")
 
 
 def main(output):
     source = np.array(Image.open(SOURCE).convert("RGBA"))
     motion = json.loads((PACK / "manifest.json").read_text())["motion"]
-    assert {"walk", "stand", "fidget", "lion-dance"} <= motion["clips"].keys(), "Rose must ship all four clips"
+    assert {"walk", "stand", "typing", "fidget", "lion-dance"} <= motion["clips"].keys(), "Rose must ship all five clips"
     layers = motion["rig"]["layers"]
     paths = {layer["id"]: layer["asset"] for layer in layers if layer["id"] != "eyes"}
     eye_layer = next(layer for layer in layers if layer["id"] == "eyes")
@@ -204,7 +216,7 @@ def main(output):
     idle_baseline = int(np.flatnonzero(idle[..., 3].any(axis=1))[-1])
     decoded = sum(image.nbytes for image in images.values())
     decoded += check_fidget(motion["clips"]["fidget"], idle_baseline)
-    for name in ("walk", "stand"):
+    for name in ("walk", "stand", "typing"):
         decoded += check_import(name, motion["clips"][name], idle)
     check_decoded_budget(decoded, check_import("lion-dance", motion["clips"]["lion-dance"], idle))
     opaque = source[..., 3] == 255

@@ -74,15 +74,36 @@ class SheetTest(unittest.TestCase):
         walk = sheets.normalize(sheets.read(sheets.DEFAULT_WALK), sheets.DEFAULT_WALK)
         placements = {}
         stand = sheets.stand_frames(idle, walk[0], placements=placements)
-        self.assertEqual(len(stand), 7)
+        self.assertEqual(len(stand), 16)
         self.assertEqual(stand[0].tobytes(), idle.tobytes())
         self.assertEqual(stand[-1].tobytes(), walk[0].tobytes())
         self.assertTrue(all(frame.getbbox()[3] == 254 for frame in stand))
-        shapes = np.array([f.shape[:2][::-1] for f in sheets.read('lion-1')[1:6]])
-        sizes = np.array([placements[n][2] for n in range(2, 7)])
+        shapes = np.array([f.shape[:2][::-1] for f in sheets.read('stand')[1:-1]])
+        sizes = np.array([placements[n][2] for n in range(2, 16)])
         zoom = sizes / shapes
         for order in (zoom, zoom[::-1]):
             self.assertLessEqual(abs(np.diff(order, axis=0)/order[:-1]).max(), .02)
+
+    def test_speckle_cleanup_keeps_strands_and_sparks(self):
+        frame = np.zeros((48, 48, 4), np.uint8)
+        frame[12:36, 12:36, 3] = 255
+        frame[4:12, 20, 3] = 50
+        frame[4:9, 36:40, 3] = 210
+        frame[42, 12:14, 3] = 80
+        frame[44:46, 30:32, 3] = 32
+        sheets.remove_speckles(frame)
+        self.assertTrue(np.all(frame[12:36, 12:36, 3] == 255))
+        self.assertTrue(np.all(frame[4:12, 20, 3] == 50))
+        self.assertTrue(np.all(frame[4:9, 36:40, 3] == 210))
+        self.assertFalse(frame[40:].any())
+
+    def test_typing_keeps_aha_marks(self):
+        frames = sheets.normalize(sheets.read('typing'), 'typing')
+        self.assertEqual(len(frames), 16)
+        for i in (6, 10):
+            r, g, b, a = np.asarray(frames[i]).transpose(2, 0, 1)
+            gold = (a > 160) & (r > 210) & (g > 135) & (b < 100)
+            self.assertGreater(np.count_nonzero(gold[:110, 180:]), 75)
 
     def test_all_walk_candidates_keep_the_same_baseline(self):
         for name in sheets.WALKS:

@@ -36,7 +36,7 @@ class ClipDefectsTest(unittest.TestCase):
                         check.check_fidget({**clip, "sheet": "defect.webp"}, 253)
 
     def test_imports_reject_wrong_grid_timing_or_format(self):
-        for name in ("walk", "stand", "lion-dance"):
+        for name in ("walk", "stand", "typing", "lion-dance"):
             clip = self.clips[name]
             for override, error in (({"columns": 9}, "grid"), ({"frames": 65}, "grid"),
                                     ({"durations_ms": [20]*clip["frames"]}, "playback timing")):
@@ -48,7 +48,7 @@ class ClipDefectsTest(unittest.TestCase):
                     check.check_import(name, {**clip, "sheet": "wrong.webp"}, self.idle)
 
     def test_imports_reject_damaged_frames(self):
-        for name in ("walk", "stand", "lion-dance"):
+        for name in ("walk", "stand", "typing", "lion-dance"):
             with Image.open(check.PACK / self.clips[name]["sheet"]) as sheet:
                 original = np.array(sheet.crop((256, 0, 512, 256)))
             for x, y, pixel, error in ((128, 130, (0, 0, 0, 0), "transparent hole"),
@@ -101,7 +101,7 @@ class ClipDefectsTest(unittest.TestCase):
         clip = self.clips["stand"]
         with Image.open(check.PACK / clip["sheet"]) as original, tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "stand.webp"
-            for x, y, target in ((128, 100, "idle"), (640, 356, "walk")):
+            for x, y, target in ((128, 100, "idle"), (896, 868, "walk")):
                 sheet = original.copy()
                 sheet.putpixel((x, y), (10, 20, 30, 255))
                 sheet.save(path, lossless=True)
@@ -114,6 +114,16 @@ class ClipDefectsTest(unittest.TestCase):
             path.write_bytes((check.PACK / self.clips["walk"]["sheet"]).read_bytes() + b"extra")
             with self.assertRaisesRegex(AssertionError, "regeneration"):
                 check.check_import("walk", {**self.clips["walk"], "sheet": str(path)}, self.idle)
+
+    def test_typing_rejects_speckles_and_loop_jump(self):
+        with Image.open(check.PACK / self.clips['typing']['sheet']) as sheet:
+            first = np.array(sheet.crop((0, 0, 256, 256)))
+        check.check_typing_seam(first, first)
+        with self.assertRaisesRegex(AssertionError, 'loop seam'):
+            check.check_typing_seam(first, np.roll(first, 20, axis=1))
+        first[28, 8] = (255, 185, 0, 58)
+        with self.assertRaisesRegex(AssertionError, 'speckle'):
+            check.check_import_frame('typing', 0, first, None, first[..., 3])
 
     def test_lion_memory_is_separate_and_bounded(self):
         mib = 1024 ** 2

@@ -33,7 +33,7 @@ tính, dựng hai góc ±6° với tỉ lệ thở `sy = 1.015`, hợp hai mặt
 rồi kiểm alpha ảnh ghép. Nó kiểm thêm vùng khớp và cả hai miếng mắt. Kết quả PNG được ghi
 vào `captures/` của Task 4 (hoặc truyền thư mục đích làm đối số).
 
-## Nhập ảnh đi bộ và múa lân
+## Nhập ảnh đi bộ, đứng dậy, gõ phím và múa lân
 
 Dùng các bản gốc WebP lossless trong [source/chatgpt](source/chatgpt/PROVENANCE.md),
 không cần thư mục `art-request/`. Môi trường đã kiểm tra: Pillow 13.0.0
@@ -46,7 +46,7 @@ python3 tools/rose-rig/check.py
 python3 -m unittest discover -s tools/rose-rig -p 'test_*.py'
 ```
 
-`import_sheets.py` ghi đè ba WebP trong `characters/rose-chibi/assets/clips/`.
+`import_sheets.py` ghi đè bốn WebP trong `characters/rose-chibi/assets/clips/`.
 Bảng khung, GIF nền sáng/tối, năm phương án đi bộ và ảnh mép 3× ghi vào
 `captures/` như trên (đối số thư mục chỉ đổi đích ảnh xem trước).
 
@@ -57,10 +57,13 @@ Bảng khung, GIF nền sáng/tối, năm phương án đi bộ và ảnh mép 3
 - Đi bộ: `DEFAULT_WALK` chọn bản `walk`, căn theo tâm đầu. Lưới 4 × 4 ô 256 px,
   16 khung × 60 ms. Chủ dự án đã duyệt G-R2 ngày 13/12/2026; manifest bật
   chuỗi này bằng `motion.walk: "walk"`.
-- Đứng dậy: `stand.webp` dùng ảnh nghỉ, khung 2–6 của tấm lân đầu tiên
-  (khung 7 đã lộ vải đỏ), rồi khung đầu đi bộ. Phát một lượt 7 × 83 ms,
-  đọc ngược để ngồi xuống. Đáy chân giữ ở hàng 253, tỉ lệ thay đổi dưới 2%
-  mỗi bước. Xem `task-19-stand-frames.png`, `task-19-stand-strip.png` và hai GIF.
+- Đứng dậy: `stand.webp` dùng ảnh nghỉ, khung 2–15 của tấm đứng dậy, rồi
+  đúng khung đầu đi bộ. Phát một lượt 16 × 65 ms, đọc ngược để ngồi xuống.
+  Đáy chân ở hàng 253, tỉ lệ thay đổi dưới 2% mỗi bước. Xem các ảnh
+  `task-20-stand-*` và `task-20-faces-3x.png` (nửa trên).
+- Gõ phím: `typing.webp` lặp 16 × 100 ms khi viết mã hoặc làm việc. Canh theo
+  hình tim trên laptop để tránh rung. Giữ nét tóc mảnh và dấu vàng ở khung 7, 11;
+  chỉ bỏ các đốm mờ tách rời. Xem `task-20-typing-*` và nửa dưới bảng khuôn mặt.
 - Múa lân: nối bốn tấm theo thứ tự hàng, căn theo dép; lưới 8 × 8 ô 256 px,
   64 khung × 83 ms. Từ khung 2–10, thu nhỏ dần quanh chân theo đường cong
   `smoothstep` để chừa khoảng cho sừng và cú nhảy khung 31. Giữ nguyên tỉ lệ
@@ -69,10 +72,11 @@ Bảng khung, GIF nền sáng/tối, năm phương án đi bộ và ảnh mép 3
   Khung 21, 26, 27 và 28 dùng lại tư thế có mắt rõ. Với miệng bị chồng nét,
   lấy nụ cười ở khung 17, 41 hoặc 42 theo hướng nghiêng đầu, chỉ dịch chuyển
   và làm mềm mép. Xem `task-18b-faces-3x.png` (A: trước, B: sau).
-- `fidget.py` vẫn dựng cử động chân khi ngồi từ rig, độc lập với ba chuỗi trên.
+- `fidget.py` vẫn dựng cử động chân khi ngồi từ rig, độc lập với bốn chuỗi trên.
   Chạy `python3 tools/rose-rig/fidget.py` khi cần tạo lại chuỗi này.
 
 `check.py` kiểm lỗ, độ đục, quầng sáng, hàng chân trụ 253 (243 khi nhảy),
-khoảng trống mép, khớp ảnh nghỉ và bước đầu, thời lượng và tái tạo ba WebP giống từng byte.
-Rig + đi bộ + đứng dậy + cử động chân chiếm 17 MiB giải nén (giới hạn 24 MiB).
+khoảng trống mép, khớp ảnh nghỉ và bước đầu, thời lượng, đốm nhiễu, điểm lặp
+của chuỗi gõ phím và tái tạo bốn WebP giống từng byte.
+Rig + đi bộ + đứng dậy + gõ phím + cử động chân chiếm 21 MiB giải nén (giới hạn 24 MiB).
 Sheet lân chiếm riêng 16 MiB khi phát.

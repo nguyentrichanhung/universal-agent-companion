@@ -111,9 +111,17 @@
       "stand": {
         "sheet": "assets/clips/stand.webp",
         "columns": 4,
-        "frames": 7,
-        "durations_ms": [83, 83, 83, 83, 83, 83, 83],
+        "frames": 16,
+        "durations_ms": [65, 65, 65, 65, 65, 65, 65, 65, 65, 65, 65, 65, 65, 65, 65, 65],
         "loop_mode": "once",
+        "anchor": [0.5, 0.98]
+      },
+      "typing": {
+        "sheet": "assets/clips/typing.webp",
+        "columns": 4,
+        "frames": 16,
+        "durations_ms": [100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100, 100],
+        "loop_mode": "loop",
         "anchor": [0.5, 0.98]
       },
       "lion-dance": {
@@ -137,7 +145,10 @@
     "walk": "walk",
     "walk_transition": "stand",
     "fidget": "fidget",
-    "state_clips": {}
+    "state_clips": {
+      "coding": "typing",
+      "working": "typing"
+    }
   },
   "poses": {
     "abstract": {
