@@ -38,9 +38,9 @@
 
 | Việc | Trạng thái | Bằng chứng và giới hạn |
 |---|---|---|
-| Hình lớp, chuyển động nghỉ và đi dạo chủ động | Đã thực hiện; chưa nghiệm thu toàn bộ | Có các mức chủ động, đi dạo bằng nhún và đến gần; kiểm máy thật còn thiếu. Hình lớp chờ chủ dự án duyệt. [Kết quả kiểm](docs/validation/ROSE_LIVING_MOTION.md). |
-| Chuỗi đi bộ | Chưa có | Chờ tạo và chủ dự án duyệt trên máy thật; hiện dùng tư thế có sẵn và nhún. |
-| Chuỗi gõ phím | Chưa có | Chỉ thực hiện sau khi chuỗi đi bộ đạt cổng chất lượng. |
+| Hình lớp, chuyển động nghỉ và đi dạo chủ động | Đã thực hiện; chưa nghiệm thu toàn bộ | Có các mức chủ động, đi dạo, đến gần và múa lân từ menu; chủ dự án đã duyệt hình ngày 13/12; kiểm máy thật còn thiếu. [Kết quả kiểm](docs/validation/ROSE_LIVING_MOTION.md). |
+| Chuỗi đi bộ, đứng dậy và ngồi xuống | Đã thực hiện; chủ dự án duyệt 13/12 | Hình chủ dự án tạo bằng ChatGPT Image; quay X11 ảo thấy đủ cả hai hướng; chưa kiểm máy thật. |
+| Chuỗi gõ phím | Đã thực hiện; chủ dự án duyệt 13/12 | Chạy khi viết mã hoặc làm việc; giảm chuyển động dùng ảnh tĩnh; chưa kiểm máy thật. |
 | Hiệu năng khi nghỉ | Đã đo, chấp nhận ngoại lệ CPU | PSS quan sát tăng trong mức cho phép nhưng chưa xác nhận đạt ngân sách; CPU tăng lên khoảng 11–12% một nhân trên Linux X11, chủ dự án đã chấp nhận. [Đo hiệu năng](docs/validation/PERFORMANCE.md). |
 
 ## Sổ rủi ro
