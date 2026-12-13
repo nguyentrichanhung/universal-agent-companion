@@ -1073,3 +1073,145 @@ it.each(['busy', 'drag', 'menu', 'hide', 'reduced'] as const)('skips sit-down wh
   emit('roam-ended', { generation: 94, reason: 'cancelled' });
   expect(rig.style.setProperty).not.toHaveBeenCalledWith('background-image', 'url("stand.png")');
 });
+
+const approachTransitionPack: PackView = { ...transitionPack, motion: { ...transitionPack.motion!, idle_rig: true, rig: { layers: [
+  { id: 'body', role: 'body', asset: 'body.png', parent: null, z: 0, pivot: [0.5, 0.9], variants: {} },
+] } } };
+
+it('replays completion then sits down before the idle rig after a completed approach', async () => {
+  const time = vi.spyOn(performance, 'now').mockReturnValue(1000);
+  const { root, rig, layers, emit, snapshot, director, roam } = await setup(approachTransitionPack);
+  emit('snapshot', { ...snapshot, seq: 2, state: 'completed' });
+  director.mockReturnValueOnce({ kind: 'approach' });
+  roam.mockResolvedValueOnce(started(100)); tick();
+  await vi.waitFor(() => expect(root.dataset).toHaveProperty('walk', 'clip'));
+  expect(invoke).not.toHaveBeenCalledWith('prepare_roam', expect.anything());
+  emit('snapshot', { ...snapshot, seq: 3, state: 'idle' });
+  emit('roam-ended', { generation: 100, reason: 'arrived' });
+  await vi.waitFor(() => expect(layers.some(layer => !layer.hidden && layer.src === base.states.completed.asset_url)).toBe(true));
+  time.mockReturnValue(3000); tick();
+  await vi.waitFor(() => expect(rig.style.setProperty).toHaveBeenCalledWith('background-image', 'url("stand.png")'));
+  expect(root.dataset).toHaveProperty('walk', 'clip');
+  expect(rig.style.setProperty).toHaveBeenLastCalledWith('background-position', '100% 0%');
+  time.mockReturnValue(3100); vi.mocked(requestAnimationFrame).mock.calls.at(-1)![0](3100);
+  expect(rig.style.setProperty).toHaveBeenLastCalledWith('background-position', '0% 0%');
+  time.mockReturnValue(3200); vi.mocked(requestAnimationFrame).mock.calls.at(-1)![0](3200);
+  await vi.waitFor(() => expect(root.dataset).not.toHaveProperty('walk'));
+  await vi.waitFor(() => expect(rig.hidden).toBe(false));
+});
+
+it('keeps waiting art without a sit-down on a waiting approach arrival', async () => {
+  const { root, rig, emit, snapshot, director, roam, badge } = await setup(approachTransitionPack);
+  emit('snapshot', { ...snapshot, seq: 2, state: 'waiting', pending_approvals: 1 });
+  director.mockReturnValueOnce({ kind: 'approach' }); roam.mockResolvedValueOnce(started(101)); tick();
+  await vi.waitFor(() => expect(root.dataset).toHaveProperty('walk'));
+  expect(invoke).not.toHaveBeenCalledWith('prepare_roam', expect.anything());
+  emit('roam-ended', { generation: 101, reason: 'arrived' });
+  await new Promise(resolve => setTimeout(resolve, 0));
+  expect(root.dataset).not.toHaveProperty('walk');
+  expect(rig.style.setProperty).not.toHaveBeenCalledWith('background-image', 'url("stand.png")');
+  expect(badge).toMatchObject({ hidden: false, dataset: { kind: 'waiting' } });
+  emit('snapshot', { ...snapshot, seq: 3, state: 'idle' });
+  await new Promise(resolve => setTimeout(resolve, 0));
+  expect(rig.style.setProperty).not.toHaveBeenCalledWith('background-image', 'url("stand.png")');
+});
+
+it('skips approach sit-down when reduced motion becomes enabled', async () => {
+  const time = vi.spyOn(performance, 'now').mockReturnValue(1000);
+  const { root, rig, emit, snapshot, prefs, director, roam } = await setup(approachTransitionPack);
+  emit('snapshot', { ...snapshot, seq: 2, state: 'completed' });
+  director.mockReturnValueOnce({ kind: 'approach' }); roam.mockResolvedValueOnce(started(102)); tick();
+  await vi.waitFor(() => expect(root.dataset).toHaveProperty('walk'));
+  emit('snapshot', { ...snapshot, seq: 3, state: 'idle' });
+  emit('roam-ended', { generation: 102, reason: 'arrived' });
+  emit('prefs', { ...prefs, reduced_motion: true });
+  time.mockReturnValue(4000); tick();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  expect(rig.style.setProperty).not.toHaveBeenCalledWith('background-image', 'url("stand.png")');
+  expect(root.dataset).not.toHaveProperty('walk');
+});
+
+it('waits for completed art to change to idle before sitting down', async () => {
+  const time = vi.spyOn(performance, 'now').mockReturnValue(1000);
+  const { root, rig, emit, snapshot, director, roam } = await setup(approachTransitionPack);
+  emit('snapshot', { ...snapshot, seq: 2, state: 'completed' });
+  director.mockReturnValueOnce({ kind: 'approach' }); roam.mockResolvedValueOnce(started(103)); tick();
+  await vi.waitFor(() => expect(root.dataset).toHaveProperty('walk'));
+  emit('roam-ended', { generation: 103, reason: 'arrived' });
+  time.mockReturnValue(4000); tick();
+  expect(rig.style.setProperty).not.toHaveBeenCalledWith('background-image', 'url("stand.png")');
+  emit('snapshot', { ...snapshot, seq: 3, state: 'idle' });
+  await vi.waitFor(() => expect(rig.style.setProperty).toHaveBeenCalledWith('background-image', 'url("stand.png")'));
+});
+
+it.each(['busy', 'drag', 'menu', 'hide', 'reduced'] as const)('immediately cancels an approach sit-down on %s', async interrupt => {
+  const time = vi.spyOn(performance, 'now').mockReturnValue(1000);
+  const pack: PackView = { ...approachTransitionPack, motion: { ...approachTransitionPack.motion!, clips: {
+    ...approachTransitionPack.motion!.clips, menu: { ...approachTransitionPack.motion!.clips.stand, sheet: 'menu.png' },
+  } }, interactions: { ...base.interactions, menu: [{ id: 'test', label: 'Thử', poses: [], clip: 'menu' }] } };
+  const { root, rig, emit, snapshot, prefs, director, roam, domListeners } = await setup(pack);
+  emit('snapshot', { ...snapshot, seq: 2, state: 'completed' });
+  director.mockReturnValueOnce({ kind: 'approach' }); roam.mockResolvedValueOnce(started(104)); tick();
+  await vi.waitFor(() => expect(root.dataset).toHaveProperty('walk'));
+  emit('snapshot', { ...snapshot, seq: 3, state: 'idle' });
+  emit('roam-ended', { generation: 104, reason: 'arrived' });
+  time.mockReturnValue(3000); tick();
+  await vi.waitFor(() => expect(rig.style.setProperty).toHaveBeenCalledWith('background-image', 'url("stand.png")'));
+  if (interrupt === 'busy') emit('snapshot', { ...snapshot, seq: 4, state: 'working' });
+  else if (interrupt === 'drag') {
+    vi.stubGlobal('innerWidth', 512);
+    domListeners.get('pointerdown')!({ target: root, isTrusted: true, button: 0, screenX: 0, screenY: 0 });
+    domListeners.get('pointermove')!({ target: root, isTrusted: true, buttons: 1, screenX: 10, screenY: 0, clientX: 10 });
+  } else if (interrupt === 'menu') emit('pose-menu', 'test');
+  else if (interrupt === 'hide') emit('avatar-visible', false);
+  else emit('prefs', { ...prefs, reduced_motion: true });
+  expect(root.dataset).not.toHaveProperty('walk');
+  expect(cancelAnimationFrame).toHaveBeenCalled();
+});
+
+it('falls back to idle if the approach sit-down sheet cannot decode', async () => {
+  const time = vi.spyOn(performance, 'now').mockReturnValue(1000);
+  const { root, rig, emit, snapshot, director, roam } = await setup(approachTransitionPack, undefined, 'silent', src => src === 'stand.png' ? Promise.reject(new Error('bad sheet')) : Promise.resolve());
+  emit('snapshot', { ...snapshot, seq: 2, state: 'completed' });
+  director.mockReturnValueOnce({ kind: 'approach' }); roam.mockResolvedValueOnce(started(105)); tick();
+  await vi.waitFor(() => expect(root.dataset).toHaveProperty('walk'));
+  emit('snapshot', { ...snapshot, seq: 3, state: 'idle' });
+  emit('roam-ended', { generation: 105, reason: 'arrived' });
+  time.mockReturnValue(3000); tick();
+  await vi.waitFor(() => expect(rig.hidden).toBe(false));
+  expect(root.dataset).not.toHaveProperty('walk');
+});
+
+it('sits down when the pointer cancels a completed approach after the state returns to idle', async () => {
+  const time = vi.spyOn(performance, 'now').mockReturnValue(1000);
+  const { root, rig, emit, snapshot, director, roam, domListeners } = await setup(approachTransitionPack);
+  emit('snapshot', { ...snapshot, seq: 2, state: 'completed' });
+  director.mockReturnValueOnce({ kind: 'approach' }); roam.mockResolvedValueOnce(started(106)); tick();
+  await vi.waitFor(() => expect(root.dataset).toHaveProperty('walk', 'clip'));
+  emit('snapshot', { ...snapshot, seq: 3, state: 'idle' });
+  domListeners.get('pointerenter')!({ target: root, isTrusted: true });
+  emit('roam-ended', { generation: 106, reason: 'cancelled' });
+  await vi.waitFor(() => expect(rig.style.setProperty).toHaveBeenCalledWith('background-image', 'url("stand.png")'));
+  expect(rig.style.setProperty).toHaveBeenLastCalledWith('background-position', '100% 0%');
+  time.mockReturnValue(1200); vi.mocked(requestAnimationFrame).mock.calls.at(-1)![0](1200);
+  await vi.waitFor(() => expect(root.dataset).not.toHaveProperty('walk'));
+});
+
+it.each(['waiting', 'drag'] as const)('does not sit after a pointer-cancelled completed approach is interrupted by %s', async interrupt => {
+  vi.spyOn(performance, 'now').mockReturnValue(1000);
+  const { root, rig, emit, snapshot, director, roam, domListeners } = await setup(approachTransitionPack);
+  emit('snapshot', { ...snapshot, seq: 2, state: 'completed' });
+  director.mockReturnValueOnce({ kind: 'approach' }); roam.mockResolvedValueOnce(started(107)); tick();
+  await vi.waitFor(() => expect(root.dataset).toHaveProperty('walk'));
+  emit('snapshot', { ...snapshot, seq: 3, state: 'idle' });
+  domListeners.get('pointerenter')!({ target: root, isTrusted: true });
+  if (interrupt === 'waiting') emit('snapshot', { ...snapshot, seq: 4, state: 'waiting', pending_approvals: 1 });
+  else {
+    vi.stubGlobal('innerWidth', 512);
+    domListeners.get('pointerdown')!({ target: root, isTrusted: true, button: 0, screenX: 0, screenY: 0 });
+    domListeners.get('pointermove')!({ target: root, isTrusted: true, buttons: 1, screenX: 10, screenY: 0, clientX: 10 });
+  }
+  emit('roam-ended', { generation: 107, reason: 'cancelled' });
+  await new Promise(resolve => setTimeout(resolve, 0));
+  expect(rig.style.setProperty).not.toHaveBeenCalledWith('background-image', 'url("stand.png")');
+});

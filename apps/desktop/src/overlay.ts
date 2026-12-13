@@ -139,12 +139,13 @@ type WalkPresentation = 'clip' | 'rig-bob' | 'static-bob';
 
 type RoamStarted = { generation: number; facing: 'left' | 'right'; duration_ms: number };
 type RoamEnded = { generation: number; reason: 'arrived' | 'cancelled' };
-let roaming: (RoamStarted & { completeOnArrival: boolean; transition?: ClipView }) | undefined;
-type PendingRoam = { ended: Map<number, RoamEnded['reason']>; present: boolean; completeOnArrival: boolean; menuCancels?: boolean; cancel?: () => void; done?: Promise<RoamStarted | undefined> };
+let roaming: (RoamStarted & { completeOnArrival: boolean; completedApproach: boolean; pointerCancelled?: boolean; transition?: ClipView }) | undefined;
+type PendingRoam = { ended: Map<number, RoamEnded['reason']>; present: boolean; completeOnArrival: boolean; completedApproach: boolean; menuCancels?: boolean; cancel?: () => void; done?: Promise<RoamStarted | undefined> };
 let pendingRoam: PendingRoam | undefined;
 let pageRoamCancellation: Promise<void> | undefined;
 let approachCancellation: Promise<boolean> | undefined;
 let arrivalCompletionUntil = -Infinity;
+let approachSit: { clip: ClipView; facing: 'left' | 'right'; loading: boolean } | undefined;
 let walkFrame: number | undefined;
 let transitionResolve: ((completed: boolean) => void) | undefined;
 let transitionPlaying = false;
@@ -165,6 +166,7 @@ function walkAllowed() {
 }
 
 function suppressWalkPresentation() {
+  approachSit = undefined;
   if (pendingRoam) { pendingRoam.present = false; pendingRoam.cancel?.(); }
   stopWalkPresentation();
 }
@@ -366,7 +368,8 @@ function playMenuClip(id: string) {
   stopStateClip();
   const token = ++menuClipToken;
   // Keep one-shot images separate from the shared walk and fidget cache.
-  const image = menuClipImage = new Image();
+  const image = new Image();
+  menuClipImage = image;
   image.src = clip.sheet;
   void Promise.all([image.decode(), cancelled]).then(([, clipFacing]) => {
     if (token !== menuClipToken) return;
@@ -397,7 +400,7 @@ function syncFidget() {
   const clip = motion?.fidget ? motion.clips[motion.fidget] : undefined;
   const eligible = fidgetEligible({ state: snapshot?.state, level: appPrefs?.proactive_level,
     clip: !!clip, visible: visibleWindow(), reduced: reducedMotion, docked: !!appPrefs?.docked || clickThrough,
-    walking: !!roaming || !!pendingRoam, interacting: dragging || !!press || pointerInside || menuClipActive });
+    walking: !!roaming || !!pendingRoam || !!approachSit || transitionPlaying, interacting: dragging || !!press || pointerInside || menuClipActive });
   if (!eligible) { stopFidget(); return; }
   if (fidgetPlaying || fidgetLoading || fidgetTimer !== undefined) return;
   const now = performance.now();
@@ -444,7 +447,7 @@ function observeProactive(snapshot: UiSnapshot, level: Prefs['proactive_level'])
 
 function tickProactive() {
   const level = appPrefs?.proactive_level;
-  if (!snapshot || !level || level === 'off' || menuClipActive || pendingRoam || pageRoamCancellation || transitionPlaying || !roamListener?.unlisten) return;
+  if (!snapshot || !level || level === 'off' || menuClipActive || pendingRoam || approachSit || pageRoamCancellation || transitionPlaying || !roamListener?.unlisten) return;
   const intent = observeProactive(snapshot, level);
   if (!intent) return;
   if (intent.kind === 'invite') {
@@ -452,8 +455,9 @@ function tickProactive() {
     return;
   }
   if (!walkAllowed()) return;
+  const completedApproach = intent.kind === 'approach' && snapshot.state === 'completed';
   const request: PendingRoam = { ended: new Map<number, RoamEnded['reason']>(), present: true,
-    completeOnArrival: intent.kind === 'approach' && snapshot.state === 'completed' };
+    completeOnArrival: completedApproach, completedApproach };
   pendingRoam = request;
   stopFidget();
   const cancelling = intent.kind === 'approach' ? approachCancellation : undefined;
@@ -501,14 +505,14 @@ function tickProactive() {
     if (!started) return undefined;
     const reason = request.ended.get(started.generation);
     if (reason) {
-      if (usedTransition && request.present) {
-        roaming = { ...started, completeOnArrival: request.completeOnArrival, transition };
+      if (request.present) {
+        roaming = { ...started, completeOnArrival: request.completeOnArrival, completedApproach: request.completedApproach, transition: usedTransition ? transition : undefined };
         onRoamEnded({ generation: started.generation, reason });
-      } else if (reason === 'arrived' && request.completeOnArrival) showArrivalCompletion();
+      }
       return started;
     }
     if (!usedTransition) stopWalkPresentation();
-    const walk = { ...started, completeOnArrival: request.completeOnArrival, transition: usedTransition ? transition : undefined };
+    const walk = { ...started, completeOnArrival: request.completeOnArrival, completedApproach: request.completedApproach, transition: usedTransition ? transition : undefined };
     roaming = walk;
     if (request.present && walkAllowed()) showWalk(walk);
     return started;
@@ -524,8 +528,9 @@ function showArrivalCompletion() {
 }
 
 function clearArrivalCompletion() {
+  approachSit = undefined;
   if (pendingRoam) pendingRoam.completeOnArrival = false;
-  if (roaming) roaming.completeOnArrival = false;
+  if (roaming) { roaming.completeOnArrival = false; roaming.pointerCancelled = false; }
   const hadReplay = arrivalCompletionUntil !== -Infinity;
   arrivalCompletionUntil = -Infinity;
   return hadReplay;
@@ -537,7 +542,7 @@ function onRoamEnded({ generation, reason }: RoamEnded) {
     pendingRoam?.ended.set(generation, reason);
     return;
   }
-  const { completeOnArrival, transition, facing } = roaming;
+  const { completeOnArrival, completedApproach, pointerCancelled, transition, facing } = roaming;
   roaming = undefined;
   stopWalkPresentation();
   if (transition && snapshot?.state === 'idle' && walkAllowed() && !menuClipActive && !dragging && buttonId === undefined) {
@@ -547,8 +552,14 @@ function onRoamEnded({ generation, reason }: RoamEnded) {
       if (completeOnArrival) showArrivalCompletion();
       else render();
     });
-  } else if (reason === 'arrived' && completeOnArrival) showArrivalCompletion();
-  else render();
+  } else if ((reason === 'arrived' && completeOnArrival) ||
+      (reason === 'cancelled' && completedApproach && pointerCancelled && (snapshot?.state === 'idle' || snapshot?.state === 'completed') && walkAllowed() && !dragging && !menuClipActive && buttonId === undefined)) {
+    const motion = pack?.motion;
+    const clip = motion?.walk_transition ? motion.clips[motion.walk_transition] : undefined;
+    if (clip && !reducedMotion) approachSit = { clip, facing, loading: false };
+    if (reason === 'arrived') showArrivalCompletion();
+    else render();
+  } else render();
 }
 
 async function listenForRoamEnd() {
@@ -673,11 +684,12 @@ function render() {
     director.growthReaction(growthPoses[0], now.getTime(), true);
     awaitingGrowthPose = true;
   }
-  const pose = pack && visibleWindow() && snapshot
-    ? performance.now() < arrivalCompletionUntil
-      ? { ...resolvePose({ ...snapshot, state: 'completed' }, pack, { reducedMotion }), reason: 'state' as const, inset: 0, dock: null, growthPose: undefined }
-      : director.pick(now, reducedMotion)
-    : undefined;
+  let pose: ReturnType<typeof director.pick>;
+  if (pack && visibleWindow() && snapshot) {
+    if (performance.now() < arrivalCompletionUntil) {
+      pose = { ...resolvePose({ ...snapshot, state: 'completed' }, pack, { reducedMotion }), reason: 'state', inset: 0, dock: null, growthPose: undefined };
+    } else pose = director.pick(now, reducedMotion);
+  }
   const clipState = pose && !dragging && !roaming && !pendingRoam && !menuClipActive && !fidgetPlaying && usesClip(pack, pose, reducedMotion)
     ? pose.state : undefined;
   syncStateClip(clipState ? pack?.motion?.state_clips[clipState] : undefined, clipState);
@@ -715,6 +727,32 @@ function render() {
       root.style.setProperty('--inset', String(pose.inset));
     } else delete root.dataset.dock;
   };
+  if (approachSit && snapshot.state === 'idle' && performance.now() >= arrivalCompletionUntil &&
+      (!usesRig(pack, pose, reducedMotion) || retiringRig || rigUnavailable)) approachSit = undefined;
+  if (approachSit && snapshot.state === 'idle' && usesRig(pack, pose, reducedMotion) && !retiringRig && !rigUnavailable && !dragging && !menuClipActive && buttonId === undefined) {
+    const sit = approachSit;
+    if (!sit.loading) {
+      sit.loading = true;
+      void preload(sit.clip.sheet).then(() => {
+        if (approachSit !== sit) return;
+        const nextPose = director.pick(new Date(), reducedMotion);
+        if (!snapshot || snapshot.state !== 'idle' || !visibleWindow() || !nextPose || !usesRig(pack, nextPose, reducedMotion) || !walkAllowed() || dragging || menuClipActive || buttonId !== undefined) {
+          approachSit = undefined;
+          render();
+          return;
+        }
+        approachSit = undefined;
+        void playWalkTransition(sit.clip, sit.facing, true).then(completed => {
+          if (!completed) return;
+          stopWalkPresentation();
+          render();
+        });
+      }).catch(() => { if (approachSit === sit) { approachSit = undefined; render(); } });
+    }
+    place();
+    showBadge(pose.badge);
+    return;
+  }
   if (clipState && !stateClipFailed && !document.documentElement.dataset.stateClip && !current.hidden) {
     place();
     showBadge(pose.badge);
@@ -999,6 +1037,7 @@ document.addEventListener('pointerenter', (event) => {
   if (event.target !== document.documentElement || event.isTrusted === false || clickThrough || !visibleWindow()) return;
   pointerInside = true;
   touchProactive();
+  if (roaming?.completedApproach && (snapshot?.state === 'idle' || snapshot?.state === 'completed')) roaming.pointerCancelled = true;
   if (pendingRoam || transitionPlaying) { suppressWalkPresentation(); render(); }
   void invoke('cancel_roam').catch(() => {});
 }, true);
@@ -1015,7 +1054,8 @@ document.addEventListener('pointermove', (event) => {
   if (press && buttonId !== undefined && buttonDown && Math.hypot(event.screenX - press[0], event.screenY - press[1]) >= 4) {
     press = undefined;
     dragged = true;
-    const id = lastStartedDragId = buttonId;
+    const id = buttonId;
+    lastStartedDragId = id;
     clearNativeDrag();
     const drag: NativeDrag = {
       id, revision: speech.revision(),
@@ -1124,7 +1164,8 @@ globalThis.addEventListener?.('blur', cancelPress);
 function sendButtonEdge(id: number, pressed: boolean) {
   const send = () => invoke<void>('drag_button', { id, pressed });
   // Tauri's fetch-based IPC is asynchronous; deliver edges in DOM order.
-  const edge = buttonEdge = buttonEdge ? buttonEdge.then(send, send) : send();
+  const edge = buttonEdge ? buttonEdge.then(send, send) : send();
+  buttonEdge = edge;
   const settled = () => {
     if (buttonEdge !== edge) return;
     buttonEdge = undefined;
@@ -1601,7 +1642,8 @@ function createSpeechWiring() {
     return true;
   }
 
-  function update(event?: SpeechEvent, idleSampleMs?: number | null, hungryTick = false, cue?: ExtendedSpeechKey) {
+  function update(eventInput?: SpeechEvent, idleSampleMs?: number | null, hungryTick = false, cue?: ExtendedSpeechKey) {
+    let event = eventInput;
     if (!voiceAllowed()) stopVoice();
     if (!inviteAllowed()) {
       if (queued?.type === 'invite.game') queued = undefined;
