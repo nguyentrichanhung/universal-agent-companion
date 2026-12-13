@@ -321,6 +321,25 @@ impl RoamState {
         self.stop(None)
     }
 
+    pub fn cancel_generation(&self, generation: u32) -> Option<u32> {
+        let mut playback = self.playback.lock().unwrap();
+        if !self.gen.is_current(generation) {
+            return None;
+        }
+        playback.prepared = None;
+        let active = playback.active.take().map(|(id, _)| id);
+        self.gen.cancel();
+        active
+    }
+
+    pub fn invalidate_preparation(&self) {
+        let mut playback = self.playback.lock().unwrap();
+        if playback.active.is_none() {
+            playback.prepared = None;
+            self.gen.cancel();
+        }
+    }
+
     fn stop(&self, generation: Option<u32>) -> Option<u32> {
         let mut playback = self.playback.lock().unwrap();
         if generation.is_none() {
@@ -730,6 +749,25 @@ mod tests {
         let (reserved, _) = state.reserve_preparation();
         state.cancel();
         assert!(!state.prepare(reserved, (10, 20), vec![(12, 20)], (12, 20), Strong, now));
+    }
+
+    #[test]
+    fn scoped_cancel_and_level_change_leave_new_or_active_roams_alone() {
+        let state = RoamState::default();
+        let now = Instant::now();
+        let (old, _) = state.reserve_preparation();
+        assert!(state.prepare(old, (0, 0), vec![(1, 0)], (1, 0), Strong, now));
+        let (new, _) = state.reserve_preparation();
+        assert!(state.prepare(new, (0, 0), vec![(1, 0)], (1, 0), Strong, now));
+        assert_eq!(state.cancel_generation(old), None);
+        assert!(state.activate(new, (0, 0), Strong, now).is_some());
+        state.invalidate_preparation();
+        assert!(state.is_playing());
+        assert_eq!(state.cancel_generation(old), None);
+        assert_eq!(state.cancel_generation(new), Some(new));
+        let (pending, _) = state.reserve_preparation();
+        state.invalidate_preparation();
+        assert!(!state.prepare(pending, (0, 0), vec![(1, 0)], (1, 0), Strong, now));
     }
 
     #[test]

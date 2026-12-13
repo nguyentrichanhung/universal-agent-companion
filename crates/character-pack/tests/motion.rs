@@ -64,11 +64,16 @@ fn walk_transition_requires_an_existing_once_clip() {
         .unwrap_err()
         .contains("motion.walk_transition"));
     manifest["motion"]["clips"]["walk"]["loop_mode"] = json!("once");
+    manifest["motion"]["clips"]["walk"]["durations_ms"] = json!([833, 833, 833]);
     let parsed = load_manifest(&manifest.to_string()).unwrap();
     assert_eq!(
         parsed.motion.unwrap().walk_transition.as_deref(),
         Some("walk")
     );
+    manifest["motion"]["clips"]["walk"]["durations_ms"] = json!([833, 833, 834]);
+    assert!(load_manifest(&manifest.to_string())
+        .unwrap_err()
+        .contains("motion.walk_transition"));
     manifest["motion"]["walk_transition"] = json!("missing");
     assert!(load_manifest(&manifest.to_string())
         .unwrap_err()

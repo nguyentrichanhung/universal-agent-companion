@@ -142,6 +142,7 @@ type RoamEnded = { generation: number; reason: 'arrived' | 'cancelled' };
 let roaming: (RoamStarted & { completeOnArrival: boolean; transition?: ClipView }) | undefined;
 type PendingRoam = { ended: Map<number, RoamEnded['reason']>; present: boolean; completeOnArrival: boolean; menuCancels?: boolean; cancel?: () => void; done?: Promise<RoamStarted | undefined> };
 let pendingRoam: PendingRoam | undefined;
+let pageRoamCancellation: Promise<void> | undefined;
 let approachCancellation: Promise<boolean> | undefined;
 let arrivalCompletionUntil = -Infinity;
 let walkFrame: number | undefined;
@@ -352,7 +353,7 @@ function playMenuClip(id: string) {
   const pendingCancellation = (async () => {
     const started = await pending?.done;
     await cancelActive;
-    if (started) await invoke('cancel_roam');
+    if (started) await invoke('cancel_roam', { generation: started.generation });
     return started;
   })();
   const cancelled = Promise.all([cancelActive.then(ok => {
@@ -443,7 +444,7 @@ function observeProactive(snapshot: UiSnapshot, level: Prefs['proactive_level'])
 
 function tickProactive() {
   const level = appPrefs?.proactive_level;
-  if (!snapshot || !level || level === 'off' || menuClipActive || pendingRoam || transitionPlaying || !roamListener?.unlisten) return;
+  if (!snapshot || !level || level === 'off' || menuClipActive || pendingRoam || pageRoamCancellation || transitionPlaying || !roamListener?.unlisten) return;
   const intent = observeProactive(snapshot, level);
   if (!intent) return;
   if (intent.kind === 'invite') {
@@ -478,12 +479,12 @@ function tickProactive() {
     if (!decoded) return start();
     const prepared = await invoke<RoamStarted>('prepare_roam', { kind: intent.kind });
     if (pendingRoam !== request || !request.present || !walkAllowed()) {
-      await invoke('cancel_roam').catch(() => {});
+      await invoke('cancel_roam', { generation: prepared.generation }).catch(() => {});
       return undefined;
     }
     const completed = await playWalkTransition(transition, prepared.facing, false);
     if (!completed || pendingRoam !== request || !request.present || !walkAllowed()) {
-      await invoke('cancel_roam').catch(() => {});
+      await invoke('cancel_roam', { generation: prepared.generation }).catch(() => {});
       return undefined;
     }
     await invoke('start_prepared_roam', { generation: prepared.generation });
@@ -491,9 +492,12 @@ function tickProactive() {
     return prepared;
   };
   request.done = (cancelling ? cancelling.then(ok => ok && pendingRoam === request && request.present && walkAllowed() ? begin() : undefined) : begin()).then(started => {
-    if (pendingRoam !== request) return request.menuCancels ? started : undefined;
+    if (pendingRoam !== request) {
+      if (started) void invoke('cancel_roam', { generation: started.generation }).catch(() => {});
+      return request.menuCancels ? started : undefined;
+    }
     pendingRoam = undefined;
-    if (started && !request.present && !request.menuCancels) void invoke('cancel_roam').catch(() => {});
+    if (started && !request.present && !request.menuCancels) void invoke('cancel_roam', { generation: started.generation }).catch(() => {});
     if (!started) return undefined;
     const reason = request.ended.get(started.generation);
     if (reason) {
@@ -536,7 +540,7 @@ function onRoamEnded({ generation, reason }: RoamEnded) {
   const { completeOnArrival, transition, facing } = roaming;
   roaming = undefined;
   stopWalkPresentation();
-  if (reason === 'arrived' && transition && snapshot?.state === 'idle' && walkAllowed() && !menuClipActive && !dragging) {
+  if (transition && snapshot?.state === 'idle' && walkAllowed() && !menuClipActive && !dragging && buttonId === undefined) {
     void playWalkTransition(transition, facing, true).then(completed => {
       if (!completed) return;
       stopWalkPresentation();
@@ -936,6 +940,12 @@ function syncVisibility() {
 document.addEventListener('visibilitychange', syncVisibility);
 globalThis.addEventListener?.('pagehide', () => {
   pageSuspended = true;
+  if (pendingRoam || roaming) {
+    const cancellation = invoke<void>('cancel_roam').catch(() => {});
+    pageRoamCancellation = cancellation;
+    void cancellation.finally(() => { if (pageRoamCancellation === cancellation) pageRoamCancellation = undefined; });
+  }
+  suppressWalkPresentation();
   const registration = roamListener;
   roamListener = undefined;
   registration?.unlisten?.();

@@ -848,9 +848,15 @@ fn cancel_active_roam(app: &AppHandle) {
 }
 
 #[tauri::command]
-fn cancel_roam(window: WebviewWindow) -> Result<(), &'static str> {
+fn cancel_roam(window: WebviewWindow, generation: Option<u32>) -> Result<(), &'static str> {
     require_window(&window, "main")?;
-    cancel_active_roam(window.app_handle());
+    if let Some(generation) = generation {
+        if let Some(cancelled) = window.state::<Shell>().roam.cancel_generation(generation) {
+            emit_roam_ended(window.app_handle(), cancelled, RoamEndReason::Cancelled);
+        }
+    } else {
+        cancel_active_roam(window.app_handle());
+    }
     Ok(())
 }
 
@@ -2284,16 +2290,19 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
                     .prefs
                     .proactive_level;
                 proactive_tray::ProactiveTray::handle_event(app, id);
-                if app
+                let current = app
                     .state::<Shell>()
                     .settings
                     .lock()
                     .unwrap()
                     .prefs
-                    .proactive_level
-                    != previous
-                {
-                    cancel_active_roam(app);
+                    .proactive_level;
+                if current != previous {
+                    if current == ProactiveLevel::Off {
+                        cancel_active_roam(app);
+                    } else {
+                        app.state::<Shell>().roam.invalidate_preparation();
+                    }
                 }
             }
             id if extended_desktop::tray_event(app, id) => (),

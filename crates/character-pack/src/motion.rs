@@ -151,11 +151,17 @@ pub fn validate_motion(m: &Motion) -> Result<(), String> {
         return Err("motion.walk: clip không tồn tại".into());
     }
     if m.walk_transition.as_ref().is_some_and(|id| {
-        !m.clips
-            .get(id)
-            .is_some_and(|clip| clip.loop_mode == LoopMode::Once)
+        !m.clips.get(id).is_some_and(|clip| {
+            clip.loop_mode == LoopMode::Once
+                && clip
+                    .durations_ms
+                    .iter()
+                    .map(|&ms| u64::from(ms))
+                    .sum::<u64>()
+                    < 2500
+        })
     }) {
-        return Err("motion.walk_transition: clip một lần không tồn tại".into());
+        return Err("motion.walk_transition: cần clip một lần ngắn hơn 2500 ms".into());
     }
     if m.fidget
         .as_ref()

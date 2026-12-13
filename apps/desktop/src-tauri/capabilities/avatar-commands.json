@@ -10,6 +10,8 @@
     "allow-get-pack-view",
     "allow-get-prefs",
     "allow-roam",
+    "allow-prepare-roam",
+    "allow-start-prepared-roam",
     "allow-cancel-roam",
     "allow-open-games",
     "allow-drag-button",

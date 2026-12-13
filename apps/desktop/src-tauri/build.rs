@@ -12,6 +12,8 @@ fn main() {
             "get_pack_view",
             "get_prefs",
             "roam",
+            "prepare_roam",
+            "start_prepared_roam",
             "cancel_roam",
             "open_games",
             "take_notebook_tab",

@@ -51,6 +51,8 @@ fn app_commands_are_granted_only_to_their_actual_windows() {
                 "get_pack_view",
                 "get_prefs",
                 "roam",
+                "prepare_roam",
+                "start_prepared_roam",
                 "cancel_roam",
                 "open_games",
                 "drag_button",
