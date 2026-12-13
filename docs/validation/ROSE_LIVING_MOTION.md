@@ -18,6 +18,11 @@ Cập nhật 13/12/2026: Rose thở bằng hình lớp và đi bộ bằng chu�
 | macOS | Chưa kiểm các trường hợp trên máy thật. |
 | Hình ảnh từng khung khi chớp mắt, đi và chuyển tư thế | Chưa kiểm bằng chuỗi ảnh 60 Hz; chủ dự án đã duyệt các chuỗi hình ngày 13/12. Còn thấy hai chỗ đổi dáng tay: đầu/cuối múa lân và lúc bắt đầu bước sau khi đứng dậy. |
 
+## Máy thật (13/12/2026)
+
+- **Linux X11, màn hình của chủ dự án:** đã cài bản `.deb` từ `main` và mở lại app của chủ dự án; app chạy, cửa sổ hiện ở chỗ cũ (đang nép mép phải nên dùng ảnh nép, CPU khoảng 0,8%). Thử bằng một phiên thứ hai có hồ sơ riêng trên cùng màn hình: thở và chớp mắt; đứng dậy → đi sang trái → ngồi xuống; múa lân từ menu chuột phải; gõ phím khi viết mã và không đi dạo; xong việc thì đến gần rồi ngồi xuống; kéo giữa lúc đi thì dừng. CPU khi nghỉ khoảng 7% một nhân. Đã sửa một khung trống lúc đến nơi (chuyển từ dáng đi sang ảnh báo xong); kiểm lại 3 lượt không còn khung trống. Chưa thấy lượt đi sang phải. Sau múa lân 40 giây, bộ nhớ vẫn cao hơn trước khoảng 15 MiB; chưa xác định là bộ đệm WebKit hay ảnh chưa được giải phóng.
+- **macOS 15.7.7 (Apple M1), máy của chủ dự án:** đã cài `U2AC.app` dựng từ `main` (ký tạm, chưa công chứng). Chỉ quan sát app của chủ dự án qua SSH, không gửi thao tác: có một lượt tự đi rồi quay về; CPU khi nghỉ khoảng 1,6% cho app và 2,6% cho WebKit; nhật ký không có lệnh bị từ chối. Không chụp được hình qua SSH nên chưa kiểm bằng mắt: đứng dậy/ngồi xuống, gõ phím, múa lân, kéo.
+
 ## Hiệu năng và giới hạn
 
 Đo Linux X11 trước đó cho thấy CPU khi nghỉ tăng từ khoảng 1,4% lên 11–12% của một nhân khi dùng hình lớp thở liên tục. Chủ dự án đã chấp nhận mức CPU này sau ba lượt đo; không thêm nhịp vẽ nền liên tục ngoài nhịp thở hiện có. PSS quan sát tăng trong mức cho phép, nhưng chưa xác nhận đạt ngân sách vì có thể chia sẻ bộ nhớ với tiến trình khác. Chi tiết phương pháp và số đo ở [PERFORMANCE.md](PERFORMANCE.md); chưa đo lại trong đợt kiểm này.
