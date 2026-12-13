@@ -41,6 +41,8 @@ const badgeText = {
   disconnected: ['•', 'Mất kết nối'],
 };
 let cache = new LruCache<Promise<HTMLImageElement> | undefined>(2);
+const layerDecodes = new WeakMap<HTMLImageElement, { asset: string; ready: Promise<void> }>();
+let heldClipImage: HTMLImageElement | undefined;
 const gate = new SnapshotGate();
 let active = 0;
 let generation = 0;
@@ -122,13 +124,29 @@ let lastMove: { x: number; time: number } | undefined;
 let tilt = 0;
 let tiltIdle: ReturnType<typeof setTimeout> | undefined;
 
+function withDecodeTimeout<T>(ready: Promise<T>): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const timeout = setTimeout(() => reject(new Error('image decode timeout')), 1600);
+    ready.then(value => { clearTimeout(timeout); resolve(value); }, error => { clearTimeout(timeout); reject(error); });
+  });
+}
+
+function decodeLayer(image: HTMLImageElement, asset: string): Promise<void> {
+  const current = layerDecodes.get(image);
+  if (current?.asset === asset) return current.ready;
+  const ready = withDecodeTimeout(image.decode());
+  layerDecodes.set(image, { asset, ready });
+  void ready.catch(() => { if (layerDecodes.get(image)?.ready === ready) layerDecodes.delete(image); });
+  return ready;
+}
+
 function preload(asset: string): Promise<HTMLImageElement> {
   const currentCache = cache;
   const cached = currentCache.get(asset);
   if (cached) return cached;
   const image = new Image();
   image.src = asset;
-  const ready = image.decode().then(() => image);
+  const ready = withDecodeTimeout(image.decode()).then(() => image);
   currentCache.set(asset, ready);
   // A failed preload must not poison later foreground decode attempts.
   void ready.catch(() => { if (currentCache.get(asset) === ready) currentCache.set(asset, undefined); });
@@ -171,6 +189,25 @@ function suppressWalkPresentation() {
   stopWalkPresentation();
 }
 
+function holdClip(kind: 'walk' | 'menu' | 'other', image?: HTMLImageElement) {
+  document.documentElement.dataset.heldClip = kind;
+  if (heldClipImage && heldClipImage !== image) heldClipImage.src = '';
+  heldClipImage = image;
+}
+
+function releaseHeldClip() {
+  const root = document.documentElement;
+  if (!root.dataset.heldClip) return;
+  delete root.dataset.heldClip;
+  root.style.removeProperty('--walk-facing');
+  root.style.removeProperty('--menu-facing');
+  rigRoot.style.removeProperty('background-image');
+  rigRoot.style.removeProperty('background-size');
+  rigRoot.style.removeProperty('background-position');
+  if (heldClipImage) heldClipImage.src = '';
+  heldClipImage = undefined;
+}
+
 function stopWalkPresentation() {
   const resolve = transitionResolve;
   transitionResolve = undefined;
@@ -180,18 +217,17 @@ function stopWalkPresentation() {
   walkFrame = undefined;
   const root = document.documentElement;
   if (!root.dataset.walk) return;
+  if (root.dataset.walk === 'clip') holdClip('walk');
+  else if (!root.dataset.heldClip) root.style.removeProperty('--walk-facing');
   delete root.dataset.walk;
   root.classList.remove('anim-walk-bob');
-  root.style.removeProperty('--walk-facing');
-  rigRoot.style.removeProperty('background-image');
-  rigRoot.style.removeProperty('background-size');
-  rigRoot.style.removeProperty('background-position');
 }
 
 function playWalkTransition(clip: ClipView, facing: 'left' | 'right', reverse: boolean): Promise<boolean> {
   transitionPlaying = true;
   stopRig();
   const root = document.documentElement;
+  releaseHeldClip();
   root.dataset.walk = 'clip';
   root.classList.remove('anim-walk-bob');
   root.style.setProperty('--walk-facing', facing === 'left' ? '-1' : '1');
@@ -241,6 +277,7 @@ function showWalk(started: RoamStarted) {
   void preload(clip.sheet).then(() => {
     if (roaming !== started || !root.dataset.walk) return;
     stopRig();
+    releaseHeldClip();
     root.dataset.walk = 'clip';
     root.classList.remove('anim-walk-bob');
     rigRoot.style.setProperty('background-image', `url(${JSON.stringify(clip.sheet)})`);
@@ -274,10 +311,8 @@ function stopStateClip() {
   if (stateClipFrame !== undefined) cancelAnimationFrame(stateClipFrame);
   stateClipFrame = undefined;
   if (!document.documentElement.dataset.stateClip) return;
+  holdClip('other');
   delete document.documentElement.dataset.stateClip;
-  rigRoot.style.removeProperty('background-image');
-  rigRoot.style.removeProperty('background-size');
-  rigRoot.style.removeProperty('background-position');
 }
 
 function syncStateClip(id: string | undefined, state: UiSnapshot['state'] | undefined) {
@@ -291,6 +326,7 @@ function syncStateClip(id: string | undefined, state: UiSnapshot['state'] | unde
   void preload(clip.sheet).then(() => {
     if (token !== stateClipToken) return;
     stopRig();
+    releaseHeldClip();
     document.documentElement.dataset.stateClip = 'clip';
     rigRoot.style.setProperty('background-image', `url(${JSON.stringify(clip.sheet)})`);
     rigRoot.style.setProperty('background-size', `${clip.columns * 100}% ${clip.columns * 100}%`);
@@ -321,10 +357,8 @@ function stopFidget(redraw = true) {
   fidgetFrame = undefined;
   if (!fidgetPlaying) return;
   fidgetPlaying = false;
+  holdClip('other');
   delete document.documentElement.dataset.fidget;
-  rigRoot.style.removeProperty('background-image');
-  rigRoot.style.removeProperty('background-size');
-  rigRoot.style.removeProperty('background-position');
   if (redraw) render();
 }
 
@@ -334,12 +368,9 @@ function stopMenuClip(redraw = true) {
   menuClipFrame = undefined;
   if (!menuClipActive) return;
   menuClipActive = false;
+  if (document.documentElement.dataset.menuClip) holdClip('menu', menuClipImage);
+  else if (menuClipImage) menuClipImage.src = '';
   delete document.documentElement.dataset.menuClip;
-  document.documentElement.style.removeProperty('--menu-facing');
-  rigRoot.style.removeProperty('background-image');
-  rigRoot.style.removeProperty('background-size');
-  rigRoot.style.removeProperty('background-position');
-  if (menuClipImage) menuClipImage.src = '';
   menuClipImage = undefined;
   if (redraw) render();
 }
@@ -371,10 +402,11 @@ function playMenuClip(id: string) {
   const image = new Image();
   menuClipImage = image;
   image.src = clip.sheet;
-  void Promise.all([image.decode(), cancelled]).then(([, clipFacing]) => {
+  void Promise.all([withDecodeTimeout(image.decode()), cancelled]).then(([, clipFacing]) => {
     if (token !== menuClipToken) return;
-    if (clipFacing) document.documentElement.style.setProperty('--menu-facing', clipFacing === 'left' ? '-1' : '1');
     stopRig();
+    releaseHeldClip();
+    if (clipFacing) document.documentElement.style.setProperty('--menu-facing', clipFacing === 'left' ? '-1' : '1');
     document.documentElement.dataset.menuClip = 'clip';
     rigRoot.style.setProperty('background-image', `url(${JSON.stringify(clip.sheet)})`);
     rigRoot.style.setProperty('background-size', `${clip.columns * 100}% ${clip.columns * 100}%`);
@@ -415,6 +447,7 @@ function syncFidget() {
       fidgetLoading = false;
       stopStateClip();
       stopRig();
+      releaseHeldClip();
       fidgetPlaying = true;
       document.documentElement.dataset.fidget = 'clip';
       rigRoot.style.setProperty('background-image', `url(${JSON.stringify(clip!.sheet)})`);
@@ -580,7 +613,7 @@ async function listenForRoamEnd() {
 }
 
 function visibleArt(): HTMLElement {
-  return rig.visible() ? rigRoot : layers[active];
+  return rig.visible() || document.documentElement.dataset.heldClip ? rigRoot : layers[active];
 }
 
 function stopRig() {
@@ -603,7 +636,7 @@ function rigPose(rigLayers: RigLayerView[], tMs = rigClock.elapsed()) {
 }
 
 function startRig(rigLayers: RigLayerView[]) {
-  if (rigRunning || document.documentElement.dataset.walk === 'clip' || fidgetPlaying || menuClipActive || document.documentElement.dataset.stateClip) return;
+  if (rigRunning || document.documentElement.dataset.walk === 'clip' || fidgetPlaying || document.documentElement.dataset.menuClip || document.documentElement.dataset.stateClip) return;
   rigRunning = true;
   const animate = !reducedMotion && rigLayers.some(({ role }) => role === 'body' || role === 'head' || role === 'tail');
   const draw = (maxStepMs?: number) => {
@@ -639,13 +672,14 @@ function requestArtSwap(from: HTMLElement, to: HTMLElement, animation: string, l
 function renderRig(rigLayers: RigLayerView[], current: HTMLElement, place: () => void, badgeKind: Parameters<typeof showBadge>[0], request: number) {
   if (rig.visible()) {
     startRig(rigLayers);
+    releaseHeldClip();
     place();
     showBadge(badgeKind);
     return;
   }
   // Validate later variants as well as the actual images in the hidden rig.
   rigReady ??= Promise.all([
-    rig.prepare(rigPose(rigLayers)),
+    withDecodeTimeout(rig.prepare(rigPose(rigLayers))),
     ...rigLayers.flatMap(layer => Object.values(layer.variants)).map(preload),
   ]).then(() => true, () => false);
   void rigReady.then(ready => {
@@ -663,7 +697,8 @@ function renderRig(rigLayers: RigLayerView[], current: HTMLElement, place: () =>
       rigRoot.className = '';
       rigRoot.style.setProperty('--tilt', `${tilt}deg`);
       startRig(rigLayers);
-      current.hidden = true;
+      if (current !== rigRoot) current.hidden = true;
+      releaseHeldClip();
       status.hidden = true;
       showBadge(badgeKind);
       syncBodyEffect(rigRoot);
@@ -788,8 +823,11 @@ function render() {
   const next = layers[1 - active];
   void preload(pose.asset).catch(() => {}).then(async () => {
     if (generation !== request) return;
-    next.src = pose.asset;
-    await next.decode();
+    if (next.getAttribute('src') !== pose.asset) {
+      layerDecodes.delete(next);
+      next.src = pose.asset;
+    }
+    await decodeLayer(next, pose.asset);
     if (generation !== request) return;
     const land = () => {
       if (generation !== request) return;
@@ -797,6 +835,7 @@ function render() {
       next.className = animation;
       currentAnimation = animation;
       next.hidden = false;
+      releaseHeldClip();
       if (current === rigRoot) clearRig();
       else visible.hidden = true;
       showBadge(pose.badge);
@@ -967,6 +1006,7 @@ function syncVisibility() {
     stopMenuClip(false);
     stopFidget();
     suppressWalkPresentation();
+    releaseHeldClip();
     stopRig();
     rigClock.reset();
     lookX = null;

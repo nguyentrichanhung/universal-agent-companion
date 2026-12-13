@@ -494,14 +494,14 @@ it('plays a menu clip once and interrupts it on click', async () => {
   time.mockReturnValue(1200);
   draw(1200);
   expect(root.dataset).not.toHaveProperty('menuClip');
-  expect(first.src).toBe('');
+  await vi.waitFor(() => expect(first.src).toBe(''));
   emit('pose-menu', 'dance');
   await vi.waitFor(() => expect(root.dataset).toHaveProperty('menuClip', 'clip'));
   const second = images.find(image => image.src === 'walk.png')!;
   expect(second).not.toBe(first);
   domListeners.get('pointerdown')!({ target: root, isTrusted: true, button: 0, isPrimary: true });
   expect(root.dataset).not.toHaveProperty('menuClip');
-  expect(second.src).toBe('');
+  await vi.waitFor(() => expect(second.src).toBe(''));
 });
 
 it('allows busy menu clips, blocks proactive ticks, and cleans up on pagehide', async () => {
@@ -1374,4 +1374,195 @@ it.each([{ key: 'ContextMenu', shiftKey: false }, { key: 'F10', shiftKey: true }
   expect(cancelAnimationFrame).toHaveBeenCalledWith(ctx.sitFrame);
   expect(ctx.frames.size).toBe(0);
   expect(stoppedBeforeOpen).toBe(true);
+});
+
+it('keeps the last walk frame visible while completion art decodes at approach arrival', async () => {
+  const { root, rig, layers, emit, snapshot, director, roam } = await setup(walkPack);
+  emit('snapshot', { ...snapshot, seq: 2, state: 'completed' });
+  director.mockReturnValueOnce({ kind: 'approach' }); roam.mockResolvedValueOnce(started(130)); tick();
+  await vi.waitFor(() => expect(root.dataset).toHaveProperty('walk', 'clip'));
+  const gate = Promise.withResolvers<void>();
+  for (const layer of layers) layer.decode = () => gate.promise;
+  emit('snapshot', { ...snapshot, seq: 3, state: 'idle' });
+  emit('roam-ended', { generation: 130, reason: 'arrived' });
+  expect(cancelAnimationFrame).toHaveBeenCalled();
+  expect(root.dataset).toHaveProperty('heldClip', 'walk');
+  expect(rig.style.removeProperty).not.toHaveBeenCalledWith('background-image');
+  await vi.waitFor(() => expect(layers.some(layer => layer.src === base.states.completed.asset_url)).toBe(true));
+  expect(root.dataset).toHaveProperty('heldClip', 'walk');
+  gate.resolve();
+  await vi.waitFor(() => expect(layers.some(layer => !layer.hidden && layer.src === base.states.completed.asset_url)).toBe(true));
+  expect(root.dataset).not.toHaveProperty('heldClip');
+});
+
+it('keeps the sit-down frame visible until the idle rig images decode', async () => {
+  const time = vi.spyOn(performance, 'now').mockReturnValue(1000);
+  const { root, rig, layers, emit, snapshot, director, roam } = await setup(approachTransitionPack);
+  emit('snapshot', { ...snapshot, seq: 2, state: 'completed' });
+  director.mockReturnValueOnce({ kind: 'approach' }); roam.mockResolvedValueOnce(started(133)); tick();
+  await vi.waitFor(() => expect(root.dataset).toHaveProperty('walk', 'clip'));
+  emit('snapshot', { ...snapshot, seq: 3, state: 'idle' });
+  emit('roam-ended', { generation: 133, reason: 'arrived' });
+  await vi.waitFor(() => expect(layers.some(layer => !layer.hidden && layer.src === base.states.completed.asset_url)).toBe(true));
+  expect(rig.hidden).toBe(true);
+  const gate = Promise.withResolvers<void>();
+  const create = rig.ownerDocument.createElement;
+  rig.ownerDocument.createElement = () => ({ ...create(), decode: () => gate.promise });
+  rig.append.mockClear();
+  time.mockReturnValue(3000); tick();
+  await vi.waitFor(() => expect(root.dataset).toHaveProperty('walk', 'clip'));
+  time.mockReturnValue(3200); vi.mocked(requestAnimationFrame).mock.calls.at(-1)![0](3200);
+  await vi.waitFor(() => expect(root.dataset).toHaveProperty('heldClip', 'walk'));
+  await vi.waitFor(() => expect(rig.append).toHaveBeenCalled());
+  expect(rig.hidden).toBe(true);
+  gate.resolve();
+  await vi.waitFor(() => expect(root.dataset).not.toHaveProperty('heldClip'));
+  expect(rig.hidden).toBe(false);
+});
+
+it('keeps a completed menu frame until the next static image decodes, then releases it', async () => {
+  const menuPack: PackView = { ...walkPack, interactions: { ...base.interactions,
+    menu: [{ id: 'dance', label: 'Múa', poses: [], clip: 'walk' }] } };
+  const time = vi.spyOn(performance, 'now').mockReturnValue(1000);
+  const { root, layers, emit, images } = await setup(menuPack);
+  emit('pose-menu', 'dance');
+  await vi.waitFor(() => expect(root.dataset).toHaveProperty('menuClip', 'clip'));
+  const menuImage = images.find(image => image.src === 'walk.png')!;
+  const gate = Promise.withResolvers<void>();
+  for (const layer of layers) layer.decode = () => gate.promise;
+  time.mockReturnValue(1200); vi.mocked(requestAnimationFrame).mock.calls.at(-1)![0](1200);
+  expect(root.dataset).toHaveProperty('heldClip', 'menu');
+  expect(menuImage.src).toBe('walk.png');
+  await new Promise(resolve => setTimeout(resolve, 0));
+  expect(root.dataset).toHaveProperty('heldClip', 'menu');
+  gate.resolve();
+  await vi.waitFor(() => expect(root.dataset).not.toHaveProperty('heldClip'));
+  expect(menuImage.src).toBe('');
+});
+
+it('keeps the typing frame while the next state image decodes', async () => {
+  const pack: PackView = { ...base, motion: { ...motion, clips: { typing: {
+    sheet: 'typing.png', columns: 2, frames: 2, durations_ms: [100, 100], loop_mode: 'loop', anchor: [0, 0], locks: [],
+  } }, state_clips: { coding: 'typing' } } };
+  const { root, layers, emit, snapshot } = await setup(pack);
+  emit('snapshot', { ...snapshot, seq: 2, state: 'coding' });
+  await vi.waitFor(() => expect(root.dataset).toHaveProperty('stateClip', 'clip'));
+  const gate = Promise.withResolvers<void>();
+  for (const layer of layers) layer.decode = () => gate.promise;
+  emit('snapshot', { ...snapshot, seq: 3, state: 'waiting', pending_approvals: 1 });
+  expect(root.dataset).toHaveProperty('heldClip', 'other');
+  await vi.waitFor(() => expect(layers.some(layer => layer.src === base.states.waiting.asset_url)).toBe(true));
+  expect(root.dataset).toHaveProperty('heldClip', 'other');
+  gate.resolve();
+  await vi.waitFor(() => expect(root.dataset).not.toHaveProperty('heldClip'));
+  expect(layers.some(layer => !layer.hidden && layer.src === base.states.waiting.asset_url)).toBe(true);
+});
+
+it('keeps static art visible while the walk sheet decodes', async () => {
+  const gate = Promise.withResolvers<void>();
+  const { root, layers, director, roam } = await setup(walkPack, undefined, 'silent', src => src === 'walk.png' ? gate.promise : Promise.resolve());
+  director.mockReturnValueOnce({ kind: 'wander' }); roam.mockResolvedValueOnce(started(131)); tick();
+  await vi.waitFor(() => expect(root.dataset).toHaveProperty('walk', 'static-bob'));
+  expect(layers.some(layer => !layer.hidden)).toBe(true);
+  gate.resolve();
+  await vi.waitFor(() => expect(root.dataset).toHaveProperty('walk', 'clip'));
+});
+
+it('keeps a static or rig pose visible while the menu sheet decodes', async () => {
+  const menuPack: PackView = { ...approachTransitionPack, interactions: { ...base.interactions,
+    menu: [{ id: 'dance', label: 'Múa', poses: [], clip: 'stand' }] } };
+  const gate = Promise.withResolvers<void>();
+  const { root, rig, layers, emit } = await setup(menuPack, undefined, 'silent', src => src === 'stand.png' ? gate.promise : Promise.resolve());
+  emit('pose-menu', 'dance');
+  await new Promise(resolve => setTimeout(resolve, 120));
+  expect(root.dataset).not.toHaveProperty('menuClip');
+  expect(!rig.hidden || layers.some(layer => !layer.hidden)).toBe(true);
+  gate.resolve();
+  await vi.waitFor(() => expect(root.dataset).toHaveProperty('menuClip', 'clip'));
+});
+
+it('bounds a stuck static decode and keeps the held walk frame as an error fallback', async () => {
+  const { root, layers, emit, snapshot, director, roam } = await setup(walkPack);
+  const realTimeout = globalThis.setTimeout;
+  const deadlines: (() => void)[] = [];
+  vi.spyOn(globalThis, 'setTimeout').mockImplementation(((fn: () => void, delay?: number) => {
+    if (delay === 1600) deadlines.push(fn);
+    return realTimeout(fn, delay);
+  }) as typeof setTimeout);
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  emit('snapshot', { ...snapshot, seq: 2, state: 'completed' });
+  director.mockReturnValueOnce({ kind: 'approach' }); roam.mockResolvedValueOnce(started(132)); tick();
+  await vi.waitFor(() => expect(root.dataset).toHaveProperty('walk', 'clip'));
+  const gate = Promise.withResolvers<void>();
+  const stalled = vi.fn(() => gate.promise);
+  for (const layer of layers) { layer.src = 'older.png'; layer.decode = stalled; }
+  emit('snapshot', { ...snapshot, seq: 3, state: 'idle' });
+  emit('roam-ended', { generation: 132, reason: 'arrived' });
+  await vi.waitFor(() => expect(stalled).toHaveBeenCalled());
+  const attempts = stalled.mock.calls.length;
+  tick();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  expect(stalled).toHaveBeenCalledTimes(attempts);
+  deadlines.at(-1)!();
+  await vi.waitFor(() => expect(console.error).toHaveBeenCalled());
+  expect(root.dataset).toHaveProperty('heldClip', 'walk');
+  gate.resolve();
+});
+
+it('keeps the previous state clip until the replacement clip or state art is ready', async () => {
+  const gateClip = Promise.withResolvers<void>();
+  const pack: PackView = { ...base, motion: { ...motion, clips: {
+    typing: { sheet: 'typing.png', columns: 2, frames: 2, durations_ms: [100, 100], loop_mode: 'loop', anchor: [0, 0], locks: [] },
+    work: { sheet: 'work.png', columns: 2, frames: 2, durations_ms: [100, 100], loop_mode: 'loop', anchor: [0, 0], locks: [] },
+  }, state_clips: { coding: 'typing', working: 'work' } } };
+  const { root, layers, emit, snapshot } = await setup(pack, undefined, 'silent', src => src === 'work.png' ? gateClip.promise : Promise.resolve());
+  emit('snapshot', { ...snapshot, seq: 2, state: 'coding' });
+  await vi.waitFor(() => expect(root.dataset).toHaveProperty('stateClip', 'clip'));
+  const gateStatic = Promise.withResolvers<void>();
+  for (const layer of layers) layer.decode = () => gateStatic.promise;
+  emit('snapshot', { ...snapshot, seq: 3, state: 'working' });
+  expect(root.dataset).toHaveProperty('heldClip', 'other');
+  expect(root.dataset).not.toHaveProperty('stateClip');
+  gateClip.resolve();
+  await vi.waitFor(() => expect(root.dataset).toHaveProperty('stateClip', 'clip'));
+  expect(root.dataset).not.toHaveProperty('heldClip');
+  gateStatic.resolve();
+});
+
+it('releases a held menu image on pagehide while the next art is still decoding', async () => {
+  const menuPack: PackView = { ...walkPack, interactions: { ...base.interactions,
+    menu: [{ id: 'dance', label: 'Múa', poses: [], clip: 'walk' }] } };
+  const time = vi.spyOn(performance, 'now').mockReturnValue(1000);
+  const { root, layers, emit, images, pageEvents } = await setup(menuPack);
+  emit('pose-menu', 'dance');
+  await vi.waitFor(() => expect(root.dataset).toHaveProperty('menuClip', 'clip'));
+  const image = images.find(item => item.src === 'walk.png')!;
+  const gate = Promise.withResolvers<void>();
+  for (const layer of layers) layer.decode = () => gate.promise;
+  time.mockReturnValue(1200); vi.mocked(requestAnimationFrame).mock.calls.at(-1)![0](1200);
+  expect(root.dataset).toHaveProperty('heldClip', 'menu');
+  pageEvents.get('pagehide')!({ persisted: false });
+  expect(root.dataset).not.toHaveProperty('heldClip');
+  expect(image.src).toBe('');
+  gate.resolve();
+});
+
+it('holds the last fidget frame while idle art decodes', async () => {
+  vi.spyOn(Math, 'random').mockReturnValue(0);
+  const time = vi.spyOn(performance, 'now').mockReturnValue(1000);
+  const realTimeout = globalThis.setTimeout;
+  let trigger: (() => void) | undefined;
+  vi.spyOn(globalThis, 'setTimeout').mockImplementation(((fn: () => void, delay?: number) => {
+    if (delay === 40000) trigger = fn;
+    return realTimeout(fn, delay);
+  }) as typeof setTimeout);
+  const { root, layers } = await setup(fidgetPack);
+  time.mockReturnValue(41000); trigger!();
+  await vi.waitFor(() => expect(root.dataset).toHaveProperty('fidget', 'clip'));
+  const gate = Promise.withResolvers<void>();
+  for (const layer of layers) layer.decode = () => gate.promise;
+  time.mockReturnValue(41400); vi.mocked(requestAnimationFrame).mock.calls.at(-1)![0](41400);
+  expect(root.dataset).toHaveProperty('heldClip', 'other');
+  gate.resolve();
+  await vi.waitFor(() => expect(root.dataset).not.toHaveProperty('heldClip'));
 });
