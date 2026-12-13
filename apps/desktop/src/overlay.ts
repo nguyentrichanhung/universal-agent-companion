@@ -936,6 +936,7 @@ async function init() {
   });
   await listen<string>('u2ac://pose-menu', ({ payload }) => {
     clearArrivalCompletion();
+    if (transitionPlaying) suppressWalkPresentation();
     const [x, y] = menuOrigin;
     menuOrigin = [0.5, 0.5];
     if (payload === 'praise') happyUntil = performance.now() + 10_000;
@@ -1154,8 +1155,13 @@ function pat(x: number, y: number) {
 }
 document.addEventListener('contextmenu', (event) => {
   event.preventDefault();
-  if (event.isTrusted) { stopMenuClip(); stopFidget(); }
-  if (event.isTrusted && clearArrivalCompletion()) render();
+  if (event.isTrusted) {
+    stopMenuClip();
+    stopFidget();
+    const stopped = transitionPlaying;
+    if (stopped) suppressWalkPresentation();
+    if (clearArrivalCompletion() || stopped) render();
+  }
   if (Number.isFinite(event.clientX) && Number.isFinite(event.clientY)) {
     menuOrigin = [event.clientX / innerWidth, event.clientY / innerHeight];
   }

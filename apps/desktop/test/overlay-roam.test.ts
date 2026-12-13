@@ -1257,3 +1257,102 @@ it('does not sit when pointer cancellation ends a waiting approach on waiting ar
   await new Promise(resolve => setTimeout(resolve, 0));
   expect(rig.style.setProperty).not.toHaveBeenCalledWith('background-image', 'url("stand.png")');
 });
+
+async function postApproachSit(pack = approachTransitionPack, decode?: (src: string) => Promise<void>) {
+  vi.spyOn(performance, 'now').mockReturnValue(1000);
+  const ctx = await setup(pack, undefined, 'silent', decode);
+  const frames = new Map<number, FrameRequestCallback>();
+  let id = 100;
+  vi.mocked(requestAnimationFrame).mockImplementation(fn => { frames.set(++id, fn); return id; });
+  vi.mocked(cancelAnimationFrame).mockImplementation(frame => { frames.delete(frame); });
+  ctx.emit('snapshot', { ...ctx.snapshot, seq: 2, state: 'waiting', pending_approvals: 1 });
+  ctx.director.mockReturnValueOnce({ kind: 'approach' }); ctx.roam.mockResolvedValueOnce(started(120)); tick();
+  await vi.waitFor(() => expect(ctx.root.dataset).toHaveProperty('walk', 'static-bob'));
+  ctx.emit('snapshot', { ...ctx.snapshot, seq: 3, state: 'idle' });
+  ctx.emit('roam-ended', { generation: 120, reason: 'arrived' });
+  await vi.waitFor(() => expect(ctx.rig.style.setProperty).toHaveBeenCalledWith('background-image', 'url("stand.png")'));
+  expect(ctx.root.dataset).toHaveProperty('walk', 'clip');
+  expect(frames.size).toBe(1);
+  return { ...ctx, frames, sitFrame: id };
+}
+
+it.each(['coding', 'waiting'] as const)('stops post-approach sit-down on %s without exposing the idle rig while state art decodes', async state => {
+  const ctx = await postApproachSit();
+  const gate = Promise.withResolvers<void>();
+  for (const layer of ctx.layers) layer.decode = () => gate.promise;
+  ctx.emit('snapshot', { ...ctx.snapshot, seq: 4, state, pending_approvals: state === 'waiting' ? 1 : 0 });
+  expect(ctx.frames.has(ctx.sitFrame)).toBe(false);
+  expect(ctx.frames.size).toBe(0);
+  expect(cancelAnimationFrame).toHaveBeenCalledWith(ctx.sitFrame);
+  expect(ctx.root.dataset).not.toHaveProperty('walk');
+  // The idle rig must not become visible before the incoming state image is ready.
+  await vi.waitFor(() => expect(ctx.layers.some(layer => layer.src === base.states[state].asset_url)).toBe(true));
+  expect(ctx.rig.hidden).toBe(true);
+  gate.resolve();
+  await vi.waitFor(() => expect(ctx.layers.some(layer => !layer.hidden && layer.src === base.states[state].asset_url)).toBe(true));
+  if (state === 'waiting') expect(ctx.badge).toMatchObject({ hidden: false, dataset: { kind: 'waiting' } });
+  expect(ctx.frames.size).toBe(0);
+});
+
+it.each(['drag', 'menu', 'pagehide'] as const)('stops the post-approach sit-down RAF immediately on %s', async interrupt => {
+  const pack: PackView = { ...approachTransitionPack, motion: { ...approachTransitionPack.motion!, clips: {
+    ...approachTransitionPack.motion!.clips, menu: { ...approachTransitionPack.motion!.clips.stand, sheet: 'menu.png' },
+  } }, interactions: { ...base.interactions, menu: [{ id: 'test', label: 'Thử', poses: [], clip: 'menu' }] } };
+  const ctx = await postApproachSit(pack);
+  if (interrupt === 'drag') {
+    vi.stubGlobal('innerWidth', 512);
+    ctx.domListeners.get('pointerdown')!({ target: ctx.root, isTrusted: true, button: 0, screenX: 0, screenY: 0 });
+    ctx.domListeners.get('pointermove')!({ target: ctx.root, isTrusted: true, buttons: 1, screenX: 10, screenY: 0, clientX: 10 });
+  } else if (interrupt === 'menu') ctx.emit('pose-menu', 'test');
+  else ctx.pageEvents.get('pagehide')!({ persisted: false });
+  expect(ctx.frames.has(ctx.sitFrame)).toBe(false);
+  expect(cancelAnimationFrame).toHaveBeenCalledWith(ctx.sitFrame);
+  expect(ctx.root.dataset).not.toHaveProperty('walk');
+  if (interrupt !== 'menu') expect(ctx.frames.size).toBe(0);
+  else {
+    await vi.waitFor(() => expect(ctx.root.dataset).toHaveProperty('menuClip', 'clip'));
+    expect(ctx.frames.has(ctx.sitFrame)).toBe(false);
+    expect(ctx.frames.size).toBe(1); // The menu clip owns its separate frame.
+  }
+});
+
+it('replaces the cancelled post-approach sit-down RAF with the coding clip RAF', async () => {
+  const gate = Promise.withResolvers<void>();
+  const pack: PackView = { ...approachTransitionPack, motion: { ...approachTransitionPack.motion!, clips: {
+    ...approachTransitionPack.motion!.clips, typing: { sheet: 'typing.png', columns: 2, frames: 2,
+      durations_ms: [100, 100], loop_mode: 'loop', anchor: [0, 0], locks: [] },
+  }, state_clips: { coding: 'typing' } } };
+  const ctx = await postApproachSit(pack, src => src === 'typing.png' ? gate.promise : Promise.resolve());
+  ctx.emit('snapshot', { ...ctx.snapshot, seq: 4, state: 'coding' });
+  expect(cancelAnimationFrame).toHaveBeenCalledWith(ctx.sitFrame);
+  expect(ctx.frames.size).toBe(0);
+  expect(ctx.rig.hidden).toBe(true);
+  gate.resolve();
+  await vi.waitFor(() => expect(ctx.root.dataset).toHaveProperty('stateClip', 'clip'));
+  expect(ctx.rig.style.setProperty).toHaveBeenCalledWith('background-image', 'url("typing.png")');
+  expect(ctx.frames.has(ctx.sitFrame)).toBe(false);
+  expect(ctx.frames.size).toBe(1);
+});
+
+it('stops the post-approach sit-down RAF for a menu action without a clip', async () => {
+  const pack: PackView = { ...approachTransitionPack, interactions: { ...base.interactions,
+    menu: [{ id: 'test', label: 'Thử', poses: [] }] } };
+  const ctx = await postApproachSit(pack);
+  ctx.emit('pose-menu', 'test');
+  expect(ctx.frames.has(ctx.sitFrame)).toBe(false);
+  expect(cancelAnimationFrame).toHaveBeenCalledWith(ctx.sitFrame);
+  expect(ctx.frames.size).toBe(0);
+  expect(ctx.root.dataset).not.toHaveProperty('walk');
+});
+
+it('stops the post-approach sit-down RAF when opening the interaction menu', async () => {
+  const ctx = await postApproachSit();
+  vi.stubGlobal('innerWidth', 512);
+  vi.stubGlobal('innerHeight', 512);
+  ctx.domListeners.get('contextmenu')!({ target: ctx.root, isTrusted: true, clientX: 10, clientY: 10, preventDefault: vi.fn() });
+  expect(ctx.frames.has(ctx.sitFrame)).toBe(false);
+  expect(cancelAnimationFrame).toHaveBeenCalledWith(ctx.sitFrame);
+  expect(ctx.frames.size).toBe(0);
+  expect(ctx.root.dataset).not.toHaveProperty('walk');
+  expect(invoke).toHaveBeenCalledWith('show_pose_menu');
+});
