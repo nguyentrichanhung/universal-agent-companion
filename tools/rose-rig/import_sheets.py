@@ -135,10 +135,57 @@ def normalize(frames, name, placements=None):
     return output
 
 
-def lion_frames(idle, placements=None):
+# One-based owner frames. Reuse clean poses for ghosted eyes; 26 and 28
+# inherit their neighbours' repaired smiles. Other poses keep their own eyes.
+LION_SUBSTITUTIONS = {21: 19, 26: 25, 27: 19, 28: 29}
+SMILES = {17: (133, 133), 41: (131, 133), 42: (134, 133)}
+# Mouth centre in the registered 256 px cell, then the donor with matching tilt.
+MOUTHS = {
+    22: (133, 133, 17), 23: (133, 134, 17), 24: (135, 135, 17), 25: (133, 134, 17),
+    29: (131, 133, 41), 30: (133, 136, 17), 31: (134, 122, 17), 32: (133, 134, 17),
+    33: (131, 130, 41), 34: (129, 127, 41), 35: (131, 133, 41), 36: (132, 137, 42),
+    37: (133, 131, 42), 38: (134, 128, 42), 39: (133, 134, 42), 40: (132, 133, 42),
+    45: (134, 135, 42), 46: (132, 136, 42), 47: (133, 134, 42), 48: (132, 133, 42),
+}
+
+
+def repair_lion_faces(original):
+    frames = original.copy()
+    y, x = np.ogrid[-10:11, -10:11]
+    weight = np.clip((10-np.hypot(x, y))/2, 0, 1)[..., None]
+    for number, (cx, cy, donor) in MOUTHS.items():
+        sx, sy = SMILES[donor]
+        src = np.asarray(original[donor-1])[sy-10:sy+11, sx-10:sx+11, :3]
+        frame = np.array(original[number-1])
+        dst = frame[cy-10:cy+11, cx-10:cx+11, :3]
+        dst[:] = np.rint(dst*(1-weight) + src*weight)
+        frames[number-1] = Image.fromarray(frame)
+    for number, donor in LION_SUBSTITUTIONS.items():
+        frames[number-1] = frames[donor-1]
+    return frames
+
+
+def lion_frames(idle, placements=None, output=None):
     frames = [f for i in range(1, 5) for f in read(f'lion-{i}')]
     # Frames 1, 63, 64 are the seated reference with a baked white sticker backing.
-    return [idle, *normalize(frames[1:-2], 'lion', placements), idle, idle]
+    original = [idle, *normalize(frames[1:-2], 'lion', placements), idle, idle]
+    fixed = repair_lion_faces(original)
+    if output is not None:
+        face_preview(original, fixed, output)
+    return fixed
+
+
+def face_preview(original, fixed, output):
+    numbers = sorted(MOUTHS.keys() | LION_SUBSTITUTIONS.keys())
+    strip = Image.new('RGB', (4*504, ((len(numbers)+3)//4)*200), '#302933')
+    draw = ImageDraw.Draw(strip)
+    for i, number in enumerate(numbers):
+        x, y = i%4*504, i//4*200
+        for offset, label, frames in ((0, 'A', original), (249, 'B', fixed)):
+            crop = frames[number-1].crop((89, 99, 171, 155))
+            strip.paste(backdrop(crop, '#302933').resize((246, 168)), (x+offset, y+24))
+            draw.text((x+offset+5, y+4), f'{number} · {label}', fill='white', font_size=14)
+    strip.save(output / 'task-18b-faces-3x.png')
 
 
 def save_sheet(frames, path):
@@ -186,7 +233,7 @@ def main(output):
         for i, frame in enumerate(frames):
             strips.paste(backdrop(frame, dark).resize((128, 128)), (100+128*i, 128*row))
     strips.save(output / 'task-18-walk-candidates.png')
-    lion = lion_frames(idle_frame())
+    lion = lion_frames(idle_frame(), output=output)
     for label, clip, frames, ms in [('walk', 'walk', walk, 60), ('lion', 'lion-dance', lion, 83)]:
         sheet = save_sheet(frames, check.PACK / f'assets/clips/{clip}.webp')
         backdrop(sheet, dark).save(output / f'task-18-{label}-frames.png')

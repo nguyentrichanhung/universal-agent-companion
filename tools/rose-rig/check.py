@@ -152,10 +152,12 @@ def check_import(name, clip, idle):
     else:
         frames = import_sheets.lion_frames(Image.fromarray(idle), placements)
         sources = [f for i in range(1, 5) for f in import_sheets.read(f'lion-{i}')]
-    for index, (reference, source) in enumerate(zip(frames, sources, strict=True)):
+    assert len(frames) == len(sources) == count, f"{name}: wrong frame count"
+    for index, reference in enumerate(frames):
         x, y = index % columns * 256, index // columns * 256
+        number = index+1 if walk else import_sheets.LION_SUBSTITUTIONS.get(index+1, index+1)
         coverage = (idle[..., 3] if not walk and index in (0, 62, 63)
-                    else source_coverage(source, placements[index+1]))
+                    else source_coverage(sources[number-1], placements[number]))
         expected = np.maximum(np.asarray(reference)[..., 3], coverage)
         check_import_frame(name, index, rgba[y:y+256, x:x+256], idle, expected)
     with tempfile.TemporaryDirectory() as tmp:

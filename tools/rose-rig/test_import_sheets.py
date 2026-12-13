@@ -23,7 +23,21 @@ class SheetTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'cell 1'):
             sheets.split(sheet)
 
-    def test_imports_all_owner_cells_and_preserves_hop(self):
+    def test_lion_repairs_blended_eyes_and_double_mouths(self):
+        frames = sheets.lion_frames(sheets.idle_frame())
+        for number, donor in ((21, 19), (26, 25), (27, 19), (28, 29)):
+            with self.subTest(frame=number):
+                self.assertEqual(frames[number-1].tobytes(), frames[donor-1].tobytes())
+        patched = set(range(22, 27)) | set(range(28, 41)) | set(range(45, 49))
+        self.assertEqual(set(sheets.MOUTHS), patched - {26, 28})
+        for number, (x, y, donor) in sheets.MOUTHS.items():
+            with self.subTest(frame=number):
+                sx, sy = sheets.SMILES[donor]
+                mouth = frames[number-1].crop((x-5, y-5, x+6, y+6)).convert('RGB')
+                clean = frames[donor-1].crop((sx-5, sy-5, sx+6, sy+6)).convert('RGB')
+                self.assertEqual(mouth.tobytes(), clean.tobytes())
+
+    def test_lion_keeps_idle_handoff_and_hop(self):
         frames = sheets.lion_frames(sheets.idle_frame())
         self.assertEqual(len(frames), 64)
         self.assertEqual(np.flatnonzero(np.asarray(frames[30])[..., 3].any(axis=1))[-1], 243)
