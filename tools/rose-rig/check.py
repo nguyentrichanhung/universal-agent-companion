@@ -2,7 +2,7 @@
 """Check the shipped rig and save owner-review PNGs."""
 import json
 import sys
-from functools import lru_cache
+import tempfile
 from pathlib import Path
 
 import cv2
@@ -77,161 +77,79 @@ def check_join(frame, label):
     assert not holes.any(), f"{label}: transparent hole"
 
 
-def check_clip(name, clip, idle_baseline):
+def check_fidget(clip, idle_baseline):
     columns, frames = clip["columns"], clip["frames"]
-    assert (columns, frames) == (4, 16), f"{name}: expected a full 4 × 4 grid"
-    size = 256
+    assert (columns, frames) == (4, 16), "fidget: expected a full 4 × 4 grid"
     with Image.open(PACK / clip["sheet"]) as sheet:
-        assert sheet.mode == "RGBA" and sheet.size == (columns * size,) * 2, f"{name}: wrong sheet format"
+        assert sheet.mode == "RGBA" and sheet.size == (1024, 1024), "fidget: wrong sheet format"
         rgba = np.asarray(sheet)
     baselines = []
-    # Keep the intentional gaps between curls and between the legs outside the checked joins.
     joins = {
         "dress": (slice(149, 208), slice(96, 163)),
-        "legs/sandals": (slice(205 if name == "walk" else 200, 256), slice(92, 164)),
+        "legs/sandals": (slice(200, 256), slice(92, 164)),
+        "hands/cheeks": (slice(122, 173), slice(94, 168)),
     }
-    if name == "walk":
-        joins = {
-            "cheeks/jaw": (slice(122, 145), slice(113, 153)),
-            "left shoulder/arm": (slice(133, 204), slice(79, 127)),
-            "right shoulder/arm": (slice(133, 204), slice(137, 187)),
-            **joins,
-        }
-    else:
-        joins["hands/cheeks"] = (slice(122, 173), slice(94, 168))
     for index in range(frames):
-        x, y = index % columns * size, index // columns * size
-        frame = rgba[y:y + size, x:x + size]
+        x, y = index % columns * 256, index // columns * 256
+        frame = rgba[y:y + 256, x:x + 256]
         rows = np.flatnonzero(frame[..., 3].any(axis=1))
-        assert rows.size, f"{name}: empty frame {index}"
+        assert rows.size, f"fidget: empty frame {index}"
         baselines.append(int(rows[-1]))
         for label, region in joins.items():
-            check_join(frame[region], f"{name} frame {index} {label}")
-    if name == 'walk':
-        from walk_standing import draw_frames
-
-        # Exercise isolated joint and arm opacity checks as well as the flattened WebP.
-        for index, (_, joints) in enumerate(draw_frames()):
-            x, y = index % columns * size, index // columns * size
-            check_shipped_joints(rgba[y:y + size, x:x + size, 3], joints)
-        assert set(baselines) == {253}, 'walk: planted baseline shifted'
+            check_join(frame[region], f"fidget frame {index} {label}")
     low, high = min(baselines), max(baselines)
-    assert high - low <= 2, f"{name}: planted foot varies by {high - low} px"
-    assert max(abs(low - idle_baseline), abs(high - idle_baseline)) <= 2, f"{name}: foot jumps from idle"
-    print(f"{name.title()} baseline: rows {low}–{high} (idle: {idle_baseline})")
+    assert high - low <= 2, f"fidget: planted foot varies by {high - low} px"
+    assert max(abs(low - idle_baseline), abs(high - idle_baseline)) <= 2, "fidget: foot jumps from idle"
+    print(f"Fidget baseline: rows {low}–{high} (idle: {idle_baseline})")
     return rgba.nbytes
 
 
-@lru_cache(maxsize=1)
-def lion_review_frames():
-    from lion_dance import pose_frames
-
-    # Only use the posed geometry; generated RGBA cannot define its own expected opacity.
-    return [(joints, overlap) for _, joints, overlap in pose_frames()]
-
-
-def check_thickness(alpha, joints, source_widths):
-    # Require an inscribed disk, not just a wide bounding box along one axis.
-    for (x, y), width in zip(joints, source_widths, strict=True):
-        r = .85 * width / 2
-        xx, yy = np.arange(np.ceil(x-r), x+r, dtype=int), np.arange(np.ceil(y-r), y+r, dtype=int)
-        disk = (xx - x)**2 + (yy[:, None] - y)**2 <= r**2
-        assert np.all(alpha[np.ix_(yy, xx)][disk] >= .95), f"thin joint at {x:.1f},{y:.1f}"
-
-
-def check_shipped_joints(alpha, joints):
-    # Anchors are halved from 512 coordinates; align pixel centres after downsampling.
-    names = ('shoulder', 'elbow', 'wrist', 'hip', 'knee', 'ankle')
-    for side in range(2):
-        points = np.array([joints[f'{name} {side}'] for name in names]) - .25
-        check_thickness(alpha / 255., points, (10, 10, 10, 20, 18, 15))
-
-
-def check_joint_seam(patch, label):
-    r, g, b = patch[..., :3].astype(int).transpose(2, 0, 1)
-    opaque = patch[..., 3] >= 200
-    skin = opaque & (r >= 182) & (g >= 113) & (r - g < 85) & (g - b < 62)
-    ink = opaque & (r <= 156) & (g <= 116) & (b <= 117)
-    # Outline is legal along a silhouette, not with solid skin on both sides.
-    crossing = np.zeros((3, 3), dtype=bool)
-    for dy, dx in ((0, 1), (1, 0), (1, 1), (1, -1)):
-        crossing |= skin[2 + dy:5 + dy, 2 + dx:5 + dx] & skin[2 - dy:5 - dy, 2 - dx:5 - dx]
-    assert np.count_nonzero(ink[2:5, 2:5] & crossing) < 3, f"{label}: joint seam"
-
-
-def check_arm_clearance(overlap, label):
-    assert not overlap, f"{label}: arm overlaps face ({overlap} pixels)"
-
-
-def check_lion_opacity(alpha, cloud, core, label):
-    assert np.all(alpha[core] >= 200), f"{label}: transparent hole"
-    assert np.all(alpha[core & (cloud == 0)] >= 250), f"{label}: semi-transparent core"
-    assert np.all(alpha[cloud >= 250] >= 250), f"{label}: semi-transparent poof"
-
-
-def check_lion_frame(frame, index, idle, review):
-    from lion_dance import (
-        BASELINE,
-        FPS,
-        FRAMES,
-        PUFF_SCALE,
-        TRANSITION_HOP,
-        hop_height,
-        poof,
-    )
-
-    label = f"lion dance frame {index}"
-    joints, overlap = review
-    if overlap is not None:
-        check_arm_clearance(overlap, label)
-    ys, xs = np.nonzero(frame[..., 3])
-    assert ys.size, f"{label}: empty frame"
-    assert ys.min() >= 2, f"{label}: horn lacks top clearance"
-    assert xs.min() >= 2 and xs.max() < 254, f"{label}: clipped side"
-    hop = round(hop_height(index / FPS) * 5) + TRANSITION_HOP.get(index, 0)
-    if hop:
-        assert ys.max() == BASELINE - hop, f"{label}: incorrect hop"
-    else:
-        assert ys.max() == BASELINE, f"{label}: planted baseline shifted"
-    if index in (0, FRAMES - 1):
-        assert np.array_equal(premultiplied(frame), premultiplied(idle)), f"{label}: idle handoff mismatch"
-    # The unmodified resting art has two pale specular pixels on the sunglasses.
-    halo = halo_pixels(frame)
-    inherited = halo_pixels(idle) & np.all(frame == idle, axis=2)
-    assert not np.any(halo & ~inherited), f"{label}: light halo"
-    # Narrow disks at bends avoid the silhouette and gaps between limbs. Larger
-    # disks cover solid face/bodice/prop areas, not the cape fringe, curls or rail gaps.
+def check_import_frame(name, index, frame, idle, reference):
+    label = f"{name} frame {index + 1}"
     alpha = frame[..., 3]
-    cloud = np.rint(poof(index)[..., 3] * 255).astype(np.uint8) if index in PUFF_SCALE else np.zeros_like(alpha)
-    check_lion_opacity(alpha, cloud, np.zeros_like(alpha, dtype=bool), label)
-    for name, (cx, cy) in joints.items():
-        radius = 2 if name.startswith(("shoulder", "elbow", "wrist", "hip", "knee", "ankle", "grip")) else 4
-        x, y = np.rint([cx, cy]).astype(int)
-        gy, gx = np.ogrid[y - radius:y + radius + 1, x - radius:x + radius + 1]
-        disk = (gx - cx)**2 + (gy - cy)**2 <= radius**2
-        region = np.s_[y - radius:y + radius + 1, x - radius:x + radius + 1]
-        check_lion_opacity(alpha[region], cloud[region], disk, f"{label} {name}")
-        if name.startswith(("shoulder", "elbow", "hip", "knee")):
-            seam = np.s_[y - 3:y + 4, x - 3:x + 4]
-            patch = frame[seam].copy()
-            patch[cloud[seam] > 0] = 0
-            check_joint_seam(patch, f"{label} {name}")
-    if 'ankle 0' in joints:
-        check_shipped_joints(alpha, joints)
+    ys, xs = np.nonzero(alpha)
+    assert ys.size, f"{label}: empty frame"
+    assert ys.min() >= 2, f"{label}: not enough top clearance"
+    assert xs.min() >= 2 and xs.max() < 254, f"{label}: clipped side"
+    baseline = 243 if name == "lion-dance" and index == 30 else 253
+    assert ys.max() == baseline, f"{label}: incorrect baseline"
+    halo = halo_pixels(frame)
+    if name == "lion-dance" and index in (0, 62, 63):
+        assert np.array_equal(premultiplied(frame), premultiplied(idle)), f"{label}: idle handoff mismatch"
+        halo &= ~halo_pixels(idle)  # Original sunglasses have two pale glints.
+    assert not halo.any(), f"{label}: light halo"
+    # Fixed solid face/bodice region independent of regeneration. Elsewhere use
+    # the source coverage so real gaps between hair strands and legs stay open.
+    core = alpha[70:185, 108:148]
+    expected = reference[..., 3]
+    assert core.min() >= 200 and np.all(alpha[expected >= 200] >= 200), f"{label}: transparent hole"
+    assert core.min() >= 250 and np.all(alpha[expected >= 250] >= 250), f"{label}: semi-transparent core"
 
 
-def check_lion(clip, idle):
-    from lion_dance import COLUMNS, DURATIONS, FRAME, FRAMES
+def check_import(name, clip, idle):
+    import import_sheets
 
-    assert (clip["columns"], clip["frames"]) == (COLUMNS, FRAMES), "lion dance: wrong grid"
-    assert clip["durations_ms"] == DURATIONS, "lion dance: wrong playback timing"
-    with Image.open(PACK / clip["sheet"]) as sheet:
-        assert sheet.mode == "RGBA" and sheet.size == (COLUMNS * FRAME,) * 2, "lion dance: wrong sheet format"
+    walk = name == "walk"
+    columns, count, ms = (4, 16, 60) if walk else (8, 64, 83)
+    assert (clip["columns"], clip["frames"]) == (columns, count), f"{name}: wrong grid"
+    assert clip["durations_ms"] == [ms] * count, f"{name}: wrong playback timing"
+    path = PACK / clip["sheet"]
+    with Image.open(path) as sheet:
+        assert sheet.mode == "RGBA" and sheet.size == (columns * 256,) * 2, f"{name}: wrong sheet format"
         rgba = np.asarray(sheet)
-    for i, review in enumerate(lion_review_frames()):
-        x, y = i % COLUMNS * FRAME, i // COLUMNS * FRAME
-        check_lion_frame(rgba[y:y + FRAME, x:x + FRAME], i, idle, review)
-    print("Lion dance: baseline 253, dance and transition hops, exact idle handoff, joins and clearance")
+    if walk:
+        candidate = import_sheets.DEFAULT_WALK
+        frames = import_sheets.normalize(import_sheets.read(candidate), candidate)
+    else:
+        frames = import_sheets.lion_frames(Image.fromarray(idle))
+    for index, reference in enumerate(frames):
+        x, y = index % columns * 256, index // columns * 256
+        check_import_frame(name, index, rgba[y:y+256, x:x+256], idle, np.asarray(reference))
+    with tempfile.TemporaryDirectory() as tmp:
+        rebuilt = Path(tmp) / "sheet.webp"
+        import_sheets.save_sheet(frames, rebuilt)
+        assert rebuilt.read_bytes() == path.read_bytes(), f"{name}: regeneration differs from shipped sheet"
+    print(f"{name}: {count} frames, baseline, clearance, opacity, halos and byte-identical regeneration OK")
     return rgba.nbytes
 
 
@@ -244,7 +162,7 @@ def check_decoded_budget(steady, lion):
 def main(output):
     source = np.array(Image.open(SOURCE).convert("RGBA"))
     motion = json.loads((PACK / "manifest.json").read_text())["motion"]
-    assert {"walk", "fidget"} <= motion["clips"].keys(), "Rose must ship walk and fidget clips"
+    assert {"walk", "fidget", "lion-dance"} <= motion["clips"].keys(), "Rose must ship all three clips"
     layers = motion["rig"]["layers"]
     paths = {layer["id"]: layer["asset"] for layer in layers if layer["id"] != "eyes"}
     eye_layer = next(layer for layer in layers if layer["id"] == "eyes")
@@ -259,9 +177,9 @@ def main(output):
     idle = np.asarray(Image.fromarray(neutral).resize((256, 256), Image.Resampling.LANCZOS))
     idle_baseline = int(np.flatnonzero(idle[..., 3].any(axis=1))[-1])
     decoded = sum(image.nbytes for image in images.values())
-    for name in ("walk", "fidget"):
-        decoded += check_clip(name, motion["clips"][name], idle_baseline)
-    check_decoded_budget(decoded, check_lion(motion["clips"]["lion-dance"], idle))
+    decoded += check_fidget(motion["clips"]["fidget"], idle_baseline)
+    decoded += check_import("walk", motion["clips"]["walk"], idle)
+    check_decoded_budget(decoded, check_import("lion-dance", motion["clips"]["lion-dance"], idle))
     opaque = source[..., 3] == 255
     different = np.max(np.abs(neutral.astype(int) - source), axis=2) > 8
     mismatch = np.count_nonzero(different & opaque) / np.count_nonzero(opaque)

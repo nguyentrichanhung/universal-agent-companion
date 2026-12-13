@@ -33,33 +33,36 @@ tính, dựng hai góc ±6° với tỉ lệ thở `sy = 1.015`, hợp hai mặt
 rồi kiểm alpha ảnh ghép. Nó kiểm thêm vùng khớp và cả hai miếng mắt. Kết quả PNG được ghi
 vào `captures/` của Task 4 (hoặc truyền thư mục đích làm đối số).
 
-## Tái tạo múa lân
+## Nhập ảnh đi bộ và múa lân
 
-Dùng thêm Shapely 2. `mesh_rig.py` dùng lưới tam giác cho tóc, thân áo, váy
-và tư thế ngồi. Riêng tay chân dùng `limbs.py`: đi nét tròn thay đổi bán kính
-theo đường cong qua các khớp, đổ bóng và viền một lần ở ngoài. Không trộn ma
-trận hai xương ở khuỷu/gối vì cách đó làm thắt khớp khi gập. Trước khi ghép,
-`check_thickness` đòi hỏi mỗi khớp chứa một đĩa đặc bằng ít nhất 85% bề rộng
-tham chiếu trên ảnh 512 px (tay 20 px; chân 40, 36, 30 px).
-
-`lion_dance.py` giữ đầu và mắt của rig, áo và váy `daily-stretch`. `lion_head.py`
-vẽ đầu lân, gương trán, mi mắt, hàm, râu, tai và khăn riêng. Tay phải kéo lân
-từ sau tóc, xoay đầu lân từ góc nghiêng về phía trước rồi hai tay nâng bằng
-quai vải. Giữ nguyên tỉ lệ; khi xoay, hình chiếu mặt trước hẹp đi và lộ mặt
-bên. Đổi thứ tự vẽ khi đầu lân đã qua mép tóc. Tính khuỷu tay từ vai và điểm
-nắm với chiều dài cố định (61, 59 và 14 px đến giữa bàn tay). Hông dẫn nhịp; lò xo kéo trễ tóc, bèo, tai,
-râu và khăn. Khung đầu và cuối trùng hình nghỉ.
+Dùng các bản gốc WebP lossless trong [source/chatgpt](source/chatgpt/PROVENANCE.md),
+không cần thư mục `art-request/`. Môi trường đã kiểm tra: Pillow 13.0.0
+(libwebp 1.6.0), NumPy 2.5.5, SciPy 1.18.1 và OpenCV 5.1.0. Dùng cùng phiên
+bản khi so từng byte WebP. Chạy từ thư mục gốc:
 
 ```sh
-python3 tools/rose-rig/lion_dance.py
+python3 tools/rose-rig/import_sheets.py
 python3 tools/rose-rig/check.py
-python3 -m unittest discover -s tools/rose-rig
+python3 -m unittest discover -s tools/rose-rig -p 'test_*.py'
 ```
 
-`--output` đổi thư mục ảnh xem trước; `--sheet` đổi đường dẫn WebP.
+`import_sheets.py` ghi đè hai WebP trong `characters/rose-chibi/assets/clips/`.
+Bảng khung, GIF nền sáng/tối, năm phương án đi bộ và ảnh mép 3× ghi vào
+`captures/` như trên (đối số thư mục chỉ đổi đích ảnh xem trước).
 
-Rig đánh giá ở 24 nhịp/giây, xuất 60 khung / 5 giây (~12 fps, `durations_ms` trong
-manifest), ô 256 px trong lưới 8 × 8. `check.py` kiểm hàng chân trụ 253, bước nhảy,
-viền sáng, lỗ và vết nối ở khớp; khoảng trống giữa các lọn/tay nắm được tách khỏi
-lỗ do lỗi. Ngân sách thường trú 24 MiB cho rig + walk + fidget (thực tế 13 MiB).
-Sheet lân giải nén riêng, tối đa 16 MiB; desktop chỉ giữ sheet khi phát clip.
+- Tách theo trọng tâm các vùng alpha liên thông; giữ cả chi tiết rời. Riêng
+  `walk-1` có cầu alpha rất mờ giữa ô 4 và 8 nên ngắt tại hàng 311 trước khi tách.
+  Giảm nhiễu, lấy màu mép từ bên trong, ghi chênh lệch RGB da/váy/tóc mỗi khung
+  và bù màu chung tối đa 6/255 mỗi kênh. Chỉ dùng một tỉ lệ cho mỗi chuỗi.
+- Đi bộ: `DEFAULT_WALK` chọn bản `walk`, căn theo tâm đầu. Lưới 4 × 4 ô 256 px,
+  16 khung × 60 ms. Chờ duyệt G-R2: `motion.walk` vẫn `null`, dùng `rig-bob`.
+- Múa lân: nối bốn tấm theo thứ tự hàng, căn theo dép; lưới 8 × 8 ô 256 px,
+  64 khung × 83 ms. Chừa khoảng cho sừng và cú nhảy khung 31. Khung 1, 63 và
+  64 có nền trắng dính vào tóc nên thay bằng đúng ảnh nghỉ dựng từ rig.
+- `fidget.py` vẫn dựng cử động chân khi ngồi từ rig, độc lập với hai chuỗi trên.
+  Chạy `python3 tools/rose-rig/fidget.py` khi cần tạo lại chuỗi này.
+
+`check.py` kiểm lỗ, độ đục, quầng sáng, hàng chân trụ 253 (243 khi nhảy),
+khoảng trống mép, khớp ảnh nghỉ, thời lượng và tái tạo hai WebP giống từng byte.
+Rig + đi bộ + cử động chân chiếm 13 MiB giải nén (giới hạn 24 MiB).
+Sheet lân chiếm riêng 16 MiB khi phát.
