@@ -37,7 +37,7 @@ Nếu đã cài Rose từ bản cũ, U2AC dùng bản đi kèm và giữ nguyên
 
 Rose thở và cử động nhẹ khi đứng nghỉ. Trong khay, **Mức chủ động** có Tắt, Nhẹ (mặc định), Vừa và Mạnh. Khi rảnh, Rose có thể đi dạo; mức Vừa và Mạnh còn có thể theo con trỏ hoặc rủ chơi. Khi cần duyệt hoặc vừa xong, Rose có thể đến gần để báo tin. Agent đang làm việc thì Rose không đi dạo, theo con trỏ hay rủ chơi. Chạm hoặc kéo Rose sẽ dừng lượt đi; bật giảm chuyển động cũng tắt đi dạo và theo con trỏ. Mức chủ động không đổi tần suất nói: dùng menu **Lời thoại** để điều chỉnh.
 
-Hiện Rose đi bằng tư thế có sẵn và nhún nhẹ; chuỗi hình đi bộ và gõ phím chưa có. Hình lớp và chuỗi đi bộ còn chờ chủ dự án duyệt. Kiểm tra trên máy thật còn thiếu; xem [kết quả và giới hạn](docs/validation/ROSE_LIVING_MOTION.md).
+Rose đi bộ bằng chuỗi 16 khung hình đã được chủ dự án duyệt. Chuỗi gõ phím chưa có; hình lớp vẫn chờ duyệt. Kiểm tra trên máy thật còn thiếu; xem [kết quả và giới hạn](docs/validation/ROSE_LIVING_MOTION.md).
 
 ### Tương tác với nhân vật
 

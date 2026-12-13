@@ -1,6 +1,6 @@
 # Kiểm chứng: Rose sống động và chủ động (12/12/2026)
 
-Rose hiện thở bằng hình lớp; khi đi dùng tư thế có sẵn và nhún nhẹ. Chuỗi hình đi bộ và gõ phím **chưa có**. Hình lớp và chuỗi đi bộ còn chờ chủ dự án duyệt trên máy thật; chưa thể đóng giai đoạn chỉ dựa vào test tự động.
+Cập nhật 13/12/2026: Rose thở bằng hình lớp và đi bộ bằng chuỗi 16 khung hình (960 ms/vòng) đã được chủ dự án duyệt và bật. Chuỗi gõ phím chưa có. Hình lớp vẫn chờ duyệt; chưa kiểm tra chuỗi đi bộ mới trên máy thật. Các kết quả X11 bên dưới ghi nhận bản trước khi bật chuỗi đi bộ.
 
 Đợt này chạy bản release trên Linux X11 ảo, dùng hồ sơ và socket riêng, không dùng phiên ứng dụng của người dùng. Ở mức Mạnh, trong trạng thái rảnh đã thấy vị trí cửa sổ tự thay đổi nhiều lần; phép đo vị trí không xác nhận được hình vẽ hay loại ý định. Đây không phải kiểm bằng mắt trên màn hình vật lý.
 
@@ -14,7 +14,7 @@ Rose hiện thở bằng hình lớp; khi đi dùng tư thế có sẵn và nhú
 | Ngủ và thức máy | Chưa kiểm trên máy thật. |
 | Nhiều màn hình | Chưa kiểm. |
 | macOS | Chưa kiểm các trường hợp trên máy thật. |
-| Hình ảnh từng khung khi chớp mắt, đi và chuyển tư thế | Chưa kiểm bằng chuỗi ảnh 60 Hz; chưa có chuỗi đi bộ để duyệt. |
+| Hình ảnh từng khung khi chớp mắt, đi và chuyển tư thế | Chưa kiểm bằng chuỗi ảnh 60 Hz; chủ dự án đã duyệt hình đi bộ ngày 13/12. |
 
 ## Hiệu năng và giới hạn
 

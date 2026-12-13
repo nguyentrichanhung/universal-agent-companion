@@ -126,7 +126,7 @@
       }
     },
     "idle_rig": true,
-    "walk": null,
+    "walk": "walk",
     "fidget": "fidget",
     "state_clips": {}
   },
