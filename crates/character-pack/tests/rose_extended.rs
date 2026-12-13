@@ -120,7 +120,8 @@ fn rose_motion_valid() {
     let lion = &motion.clips["lion-dance"];
     assert_eq!(lion.sheet, "assets/clips/lion-dance.webp");
     assert_eq!(lion.columns, 8);
-    assert!((1..=64).contains(&lion.frames));
+    assert_eq!(lion.frames, 64);
+    assert_eq!(lion.durations_ms, vec![83; 64]);
     assert_eq!(lion.loop_mode, LoopMode::Once);
     assert!((4500..=5500).contains(&lion.durations_ms.iter().sum::<u32>()));
 }
