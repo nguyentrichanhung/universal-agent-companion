@@ -755,34 +755,127 @@ it('loops a state clip, interrupts for menu and visibility, and resumes only in 
   const clip = { sheet: 'typing.png', columns: 2, frames: 2, durations_ms: [100, 100], loop_mode: 'once' as const, anchor: [0, 0] as [number, number], locks: [] };
   const pack: PackView = { ...base, motion: { ...motion, clips: { typing: clip, menu: { ...clip, sheet: 'menu.png' } }, state_clips: { working: 'typing' } }, interactions: { ...base.interactions, menu: [{ id: 'test', label: 'Thử', poses: [], clip: 'menu' }] } };
   const { root, emit, snapshot, pageEvents, domListeners, prefs } = await setup(pack);
+  let nextFrame = 100;
+  vi.mocked(requestAnimationFrame).mockImplementation(() => ++nextFrame);
   emit('snapshot', { ...snapshot, seq: 2, state: 'working' });
   await vi.waitFor(() => expect(root.dataset).toHaveProperty('stateClip', 'clip'));
   const frame = vi.mocked(requestAnimationFrame).mock.calls.at(-1)![0];
   frame(performance.now() + 500);
   expect(root.dataset).toHaveProperty('stateClip', 'clip');
+  const beforeMenu = nextFrame;
   emit('pose-menu', 'test');
+  expect(cancelAnimationFrame).toHaveBeenCalledWith(beforeMenu);
   await vi.waitFor(() => expect(root.dataset).toHaveProperty('menuClip', 'clip'));
   expect(root.dataset).not.toHaveProperty('stateClip');
   vi.mocked(requestAnimationFrame).mock.calls.at(-1)![0](performance.now() + 500);
   await vi.waitFor(() => expect(root.dataset).toHaveProperty('stateClip', 'clip'));
+  const beforeDrag = nextFrame;
   domListeners.get('pointerdown')!({ target: root, isTrusted: true, button: 0, screenX: 0, screenY: 0 });
   domListeners.get('pointermove')!({ target: root, isTrusted: true, buttons: 1, screenX: 10, screenY: 0 });
+  expect(cancelAnimationFrame).toHaveBeenCalledWith(beforeDrag);
   expect(root.dataset).not.toHaveProperty('stateClip');
   emit('drag-released', { id: 1, flung: false });
   await vi.waitFor(() => expect(root.dataset).toHaveProperty('stateClip', 'clip'));
+  const beforeReduced = nextFrame;
   emit('prefs', { ...prefs, reduced_motion: true });
+  expect(cancelAnimationFrame).toHaveBeenCalledWith(beforeReduced);
   expect(root.dataset).not.toHaveProperty('stateClip');
   emit('prefs', prefs);
   await vi.waitFor(() => expect(root.dataset).toHaveProperty('stateClip', 'clip'));
+  const beforeHide = nextFrame;
   emit('avatar-visible', false);
+  expect(cancelAnimationFrame).toHaveBeenCalledWith(beforeHide);
   expect(root.dataset).not.toHaveProperty('stateClip');
   emit('avatar-visible', true);
   await vi.waitFor(() => expect(root.dataset).toHaveProperty('stateClip', 'clip'));
+  const beforePagehide = nextFrame;
   pageEvents.get('pagehide')!({ persisted: true });
+  expect(cancelAnimationFrame).toHaveBeenCalledWith(beforePagehide);
   expect(root.dataset).not.toHaveProperty('stateClip');
   pageEvents.get('pageshow')!({ persisted: true });
   await vi.waitFor(() => expect(root.dataset).toHaveProperty('stateClip', 'clip'));
+  const beforeIdle = nextFrame;
   emit('snapshot', { ...snapshot, seq: 3, state: 'idle' });
   expect(root.dataset).not.toHaveProperty('stateClip');
-  expect(cancelAnimationFrame).toHaveBeenCalled();
+  expect(cancelAnimationFrame).toHaveBeenCalledWith(beforeIdle);
+});
+
+it('keeps the old rig visible while the work sheet and static pose decode', async () => {
+  let ready!: () => void;
+  const loading = new Promise<void>(resolve => { ready = resolve; });
+  const pack: PackView = { ...walkPack, motion: { ...walkPack.motion!, idle_rig: true, rig: { layers: [
+    { id: 'body', role: 'body', asset: 'body.png', parent: null, z: 0, pivot: [0.5, 0.9], variants: {} },
+  ] }, clips: { ...walkPack.motion!.clips, typing: { sheet: 'typing.png', columns: 2, frames: 2,
+    durations_ms: [100, 100], loop_mode: 'loop', anchor: [0, 0], locks: [] } }, state_clips: { working: 'typing' } } };
+  const { rig, layers, root, emit, snapshot } = await setup(pack, undefined, 'silent', src => src === 'typing.png' ? loading : Promise.resolve());
+  expect(rig.hidden).toBe(false);
+  emit('snapshot', { ...snapshot, seq: 2, state: 'working' });
+  await new Promise(resolve => setTimeout(resolve, 300));
+  expect(root.dataset).not.toHaveProperty('stateClip');
+  expect(rig.hidden).toBe(false);
+  expect(!rig.hidden || layers.some(layer => !layer.hidden)).toBe(true);
+  ready();
+  await vi.waitFor(() => expect(root.dataset).toHaveProperty('stateClip', 'clip'));
+});
+
+it('restarts shared state clips on coding to working and wraps frames', async () => {
+  vi.spyOn(performance, 'now').mockReturnValue(1000);
+  const clip = { sheet: 'typing.png', columns: 2, frames: 2, durations_ms: [100, 100], loop_mode: 'once' as const, anchor: [0, 0] as [number, number], locks: [] };
+  const pack: PackView = { ...base, motion: { ...motion, clips: { typing: clip }, state_clips: { coding: 'typing', working: 'typing' } } };
+  const { root, rig, emit, snapshot } = await setup(pack);
+  let nextId = 100;
+  vi.mocked(requestAnimationFrame).mockImplementation(() => ++nextId);
+  emit('snapshot', { ...snapshot, seq: 2, state: 'coding' });
+  await vi.waitFor(() => expect(root.dataset).toHaveProperty('stateClip', 'clip'));
+  expect(rig.style.setProperty).toHaveBeenLastCalledWith('background-position', '0% 0%');
+  vi.mocked(requestAnimationFrame).mock.calls.at(-1)![0](1100);
+  expect(rig.style.setProperty).toHaveBeenLastCalledWith('background-position', '100% 0%');
+  vi.mocked(requestAnimationFrame).mock.calls.at(-1)![0](1200);
+  expect(rig.style.setProperty).toHaveBeenLastCalledWith('background-position', '0% 0%');
+  const oldId = nextId;
+  emit('snapshot', { ...snapshot, seq: 3, state: 'working' });
+  expect(cancelAnimationFrame).toHaveBeenCalledWith(oldId);
+  await vi.waitFor(() => expect(nextId).toBeGreaterThan(oldId));
+  expect(rig.style.setProperty).toHaveBeenLastCalledWith('background-position', '0% 0%');
+});
+
+it('does not start a work clip until a pending roam ends', async () => {
+  const pack: PackView = { ...walkPack, motion: { ...walkPack.motion!, state_clips: { working: 'walk' } } };
+  const { root, emit, snapshot, roam, director } = await setup(pack);
+  let finish!: (value: ReturnType<typeof started>) => void;
+  roam.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+  director.mockReturnValueOnce({ kind: 'wander' }); tick();
+  emit('snapshot', { ...snapshot, seq: 2, state: 'working' });
+  expect(root.dataset).not.toHaveProperty('stateClip');
+  finish(started(10));
+  await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith('cancel_roam'));
+  emit('roam-ended', { generation: 10, reason: 'cancelled' });
+  await vi.waitFor(() => expect(root.dataset).toHaveProperty('stateClip', 'clip'));
+});
+
+it('invalidates a pending shared sheet when the work state changes', async () => {
+  let ready!: () => void;
+  const loading = new Promise<void>(resolve => { ready = resolve; });
+  const pack: PackView = { ...base, motion: { ...motion, clips: { typing: {
+    sheet: 'typing.png', columns: 1, frames: 1, durations_ms: [100], loop_mode: 'loop', anchor: [0, 0], locks: [],
+  } }, state_clips: { coding: 'typing', working: 'typing' } } };
+  const { emit, snapshot, root } = await setup(pack, undefined, 'silent', src => src === 'typing.png' ? loading : Promise.resolve());
+  vi.mocked(requestAnimationFrame).mockClear();
+  emit('snapshot', { ...snapshot, seq: 2, state: 'coding' });
+  emit('snapshot', { ...snapshot, seq: 3, state: 'working' });
+  ready();
+  await vi.waitFor(() => expect(root.dataset).toHaveProperty('stateClip', 'clip'));
+  expect(requestAnimationFrame).toHaveBeenCalledTimes(1);
+});
+
+it('falls back to the static work pose when the state sheet fails to decode', async () => {
+  const pack: PackView = { ...base, motion: { ...motion, clips: { typing: {
+    sheet: 'bad.png', columns: 1, frames: 1, durations_ms: [100], loop_mode: 'loop', anchor: [0, 0], locks: [],
+  } }, state_clips: { working: 'typing' } } };
+  const { root, emit, snapshot, layers, images } = await setup(pack, undefined, 'silent', src => src === 'bad.png' ? Promise.reject(new Error('decode')) : Promise.resolve());
+  emit('snapshot', { ...snapshot, seq: 2, state: 'working' });
+  await vi.waitFor(() => expect(layers.some(layer => !layer.hidden && layer.src === pack.states.working.asset_url)).toBe(true));
+  expect(root.dataset).not.toHaveProperty('stateClip');
+  tick();
+  expect(images.filter(image => image.src === 'bad.png')).toHaveLength(1);
 });

@@ -1,3 +1,4 @@
+import { busyStates } from '@u2ac/character-engine';
 import type { LayerPose, PackView, Pose } from '@u2ac/character-engine';
 
 const MATRIX_STEP = 0.002;
@@ -35,7 +36,8 @@ export function usesRig(pack: PackView | undefined, pose: Pose, _reduced: boolea
 export function usesClip(pack: PackView | undefined, pose: Pose, reduced: boolean): boolean {
   const motion = pack?.motion;
   const id = motion?.state_clips?.[pose.state];
-  return !reduced && pose.reason === 'state' && !!id && !!motion?.clips[id];
+  return !reduced && busyStates.has(pose.state) && (pose.reason === 'state' || pose.reason === 'variant' || pose.reason === 'tool-kind')
+    && !!id && !!motion?.clips[id];
 }
 
 export interface RigView { show(poses: LayerPose[], exact?: boolean): void; hide(): void; visible(): boolean }

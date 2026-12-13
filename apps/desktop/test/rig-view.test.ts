@@ -110,9 +110,19 @@ it('selects mapped state clips only for ordinary poses without reduced motion', 
   const pack = { ...rigPack, motion: { ...rigPack.motion!, clips: { typing: {
     sheet: 'typing.png', columns: 1, frames: 1, durations_ms: [100], loop_mode: 'loop' as const, anchor: [0, 0] as [number, number], locks: [],
   } }, state_clips: { coding: 'typing', working: 'typing' } } };
-  for (const state of ['coding', 'working'] as const) {
-    expect(usesClip(pack, { ...rest, state }, false)).toBe(true);
-    expect(usesClip(pack, { ...rest, state }, true)).toBe(false);
+  for (const state of ['coding', 'working', 'processing', 'planning', 'reading', 'searching', 'terminal', 'testing', 'multi_agent'] as const) {
+    const mapped = { ...pack, motion: { ...pack.motion, state_clips: { [state]: 'typing' } } };
+    for (const reason of ['state', 'variant', 'tool-kind'] as const) {
+      expect(usesClip(mapped, { ...rest, state, reason }, false)).toBe(true);
+      expect(usesClip(mapped, { ...rest, state, reason }, true)).toBe(false);
+    }
+  }
+  for (const state of ['idle', 'greet', 'waiting', 'completed', 'error', 'interrupted', 'sleeping', 'disconnected', 'unknown'] as const) {
+    const mapped = { ...pack, motion: { ...pack.motion, state_clips: { [state]: 'typing' } } };
+    expect(usesClip(mapped, { ...rest, state }, false)).toBe(false);
+  }
+  for (const reason of ['reaction', 'idle', 'night', 'calendar', 'drag', 'dock'] as const) {
+    expect(usesClip(pack, { ...rest, state: 'working', reason }, false)).toBe(false);
   }
   expect(usesClip(pack, rest, false)).toBe(false);
   expect(usesClip(pack, { ...rest, state: 'working', reason: 'drag' }, false)).toBe(false);
