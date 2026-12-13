@@ -43,6 +43,46 @@ const fixture: NotebookView = {
   journal: Array.from({ length: 12 }, (_, i) => ({ at_ms: i, text: `Dòng ${i}` })), recovered: false, rewarded_rounds_left: 3, memory_faces: [], reduced_motion: false,
 };
 function descendants(node: ElementStub): ElementStub[] { return [node, ...node.children.flatMap(descendants)]; }
+
+it.each(['?tab=games', ''])('consumes notebook tab requests once the listener is ready (URL %j)', async (search) => {
+  const root = new ElementStub('main');
+  root.ownerDocument = Object.assign(new EventTarget(), {
+    createElement: documentStub.createElement, createElementNS: documentStub.createElementNS,
+    activeElement: null, defaultView: { location: { search } },
+  });
+  const ready = Promise.withResolvers<void>();
+  let notify: (() => void) | undefined;
+  let pending: string | null = null;
+  const requestGames = () => { pending = 'games'; notify?.(); };
+  const takeTab = vi.fn(async () => { const tab = pending; pending = null; return tab; });
+  vi.mocked(listen).mockImplementation(async (event, cb) => {
+    if (event === 'u2ac://notebook-tab') {
+      await ready.promise;
+      notify = () => cb({ event, id: 0, payload: null });
+    }
+    return () => {};
+  });
+  const api = { ...notebookApi, takeTab, get: vi.fn().mockResolvedValue(fixture) };
+  const dispose = mountNotebook(root as unknown as HTMLElement, api);
+  try {
+    const tab = (label: string) => descendants(root).find(x => x.attributes.role === 'tab' && x.textContent === label)!;
+    const games = tab('Trò chơi');
+    expect(games.attributes['aria-selected']).toBe(search ? 'true' : 'false');
+    tab('Tổng quan').click();
+    requestGames(); // The notification is lost before listen resolves.
+    expect(games.attributes['aria-selected']).toBe('false');
+    expect(takeTab).not.toHaveBeenCalled();
+    ready.resolve();
+    await vi.waitFor(() => expect(games.attributes['aria-selected']).toBe('true'));
+    tab('Tổng quan').click();
+    notify?.(); // Repeated notification must not replay the consumed request.
+    await vi.waitFor(() => expect(takeTab).toHaveBeenCalledTimes(2));
+    expect(games.attributes['aria-selected']).toBe('false');
+    requestGames();
+    await vi.waitFor(() => expect(games.attributes['aria-selected']).toBe('true'));
+  } finally { dispose(); }
+});
+
 it('renders the projection safely and forwards quest claims', async () => {
   vi.mocked(listen).mockResolvedValue(() => {});
   const claimQuest = vi.fn().mockResolvedValue(undefined);

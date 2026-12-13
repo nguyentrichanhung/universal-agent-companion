@@ -24,7 +24,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it('retires the previous pose and shows the error badge when decoding fails', async () => {
+it('keeps the previous pose and shows the error badge when decoding fails', async () => {
   const broken = 'broken.png';
   class ImageStub {
     src = '';
@@ -64,7 +64,7 @@ it('retires the previous pose and shows the error badge when decoding fails', as
     update({ payload: { ...previous, seq: 2, state: 'error' } });
     await vi.waitFor(() => expect(status.hidden).toBe(false));
     expect(badge).toMatchObject({ hidden: false, dataset: { kind: 'error' } });
-    expect(layers.every((layer) => layer.hidden)).toBe(true);
+    expect(layers.some((layer) => !layer.hidden && layer.src === view.states.completed.asset_url)).toBe(true);
     expect(error).toHaveBeenCalled();
   } finally {
     error.mockRestore();
@@ -516,7 +516,7 @@ it.each(['waiting', 'error', 'disconnected'] as const)('unpeeks and shows %s whi
     reject(new Error('decode failed'));
     await vi.waitFor(() => expect(status.hidden).toBe(false));
   }
-  expect(layers.every((layer) => layer.hidden)).toBe(true);
+  expect(layers.some((layer) => !layer.hidden && layer.src === 'peek.png')).toBe(true);
   expect(badge).toMatchObject({ hidden: false, dataset: { kind: state } });
 });
 
@@ -578,16 +578,38 @@ async function setupSpeech(options: {
   vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
   vi.setSystemTime(new Date(2026, 11, 7, 7));
   vi.mocked(invoke).mockReset();
-  const decodes = vi.fn(async (_src: string) => {});
+  const visibility: boolean[] = [];
+  const rigTransformsAtStaticHide: (string | undefined)[] = [];
+  const decodes = vi.fn(async (_src: string, _image: ImageStub) => {});
   class ImageStub {
-    src = ''; hidden = true; className = '';
+    src = ''; className = ''; style = {};
+    private isHidden = true;
+    get hidden() { return this.isHidden; }
+    set hidden(value) { this.isHidden = value; if (value && layers.includes(this) && !rig.hidden) rigTransformsAtStaticHide.push((rig.children[0]?.style as { transform?: string })?.transform); recordVisibility(); }
     getAttribute() { return this.src; }
-    decode() { return decodes(this.src); }
+    decode() { return decodes(this.src, this); }
   }
   const layers = [new ImageStub(), new ImageStub()];
+  function recordVisibility() {
+    visibility.push((!rig.hidden && rig.children.length > 0) || layers.some(image => !image.hidden));
+  }
+  let rigHidden = true;
+  const rig = {
+    get hidden() { return rigHidden; },
+    get clientWidth() { return rigHidden ? 0 : 256; },
+    set hidden(value) { rigHidden = value; recordVisibility(); },
+    className: '', style: { setProperty() {} }, children: [] as ImageStub[],
+    ownerDocument: { createElement: () => new ImageStub() },
+    append(image: ImageStub) { this.children.push(image); },
+    replaceChildren() { this.children.length = 0; recordVisibility(); },
+  };
+  vi.stubGlobal('requestAnimationFrame', vi.fn(() => 1));
+  vi.stubGlobal('cancelAnimationFrame', vi.fn());
   const handlers: Record<string, (event: Record<string, unknown>) => void> = {};
   const events: Record<string, (event: { payload: unknown }) => void> = {};
   const media = { matches: true, addEventListener: vi.fn() };
+  const page = new EventTarget();
+  vi.stubGlobal('addEventListener', page.addEventListener.bind(page));
   vi.stubGlobal('matchMedia', () => media);
   vi.stubGlobal('Image', ImageStub);
   vi.stubGlobal('innerWidth', 320);
@@ -603,7 +625,7 @@ async function setupSpeech(options: {
       removeAttribute() {},
     },
     querySelectorAll: () => layers,
-    querySelector: () => ({ hidden: true, dataset: {}, setAttribute() {}, replaceChildren() {} }),
+    querySelector: (selector: string) => selector === '#rig' ? rig : ({ hidden: true, dataset: {}, setAttribute() {}, replaceChildren() {} }),
     addEventListener(name: string, handler: (event: Record<string, unknown>) => void) { handlers[name] = handler; },
     documentElement: { classList: { toggle() {} }, dataset: {}, style: { setProperty() {} } },
   };
@@ -635,7 +657,7 @@ async function setupSpeech(options: {
   await vi.advanceTimersByTimeAsync(0);
   const emit = (name: string, payload?: unknown) => events[name]?.({ payload });
   return {
-    emit, handlers, pick, react, decodes,
+    emit, handlers, pick, react, decodes, rig, layers, visibility, rigTransformsAtStaticHide, page,
     setSystemMotion(matches: boolean) {
       media.matches = matches;
       for (const [, handler] of media.addEventListener.mock.calls) handler({ matches });
@@ -658,6 +680,139 @@ async function setupSpeech(options: {
 
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
 const advance = (ms = 0) => vi.advanceTimersByTimeAsync(ms);
+
+const motionPack = {
+  ...speechPack,
+  motion: { idle_rig: true, rig: { layers: [{ id: 'body', asset: 'body.webp', z: 0, pivot: [0.5, 0.8], role: 'body', variants: {} }] } },
+};
+
+it('keeps static art until the actual rig image decodes and keeps the frozen rig until a new pack decodes', async () => {
+  const overlay = await setupSpeech({ pack: speechPack, mode: 'silent' });
+  const { decodes, layers, rig, visibility } = overlay;
+  const rigDecode = deferred<void>();
+  const staticDecode = deferred<void>();
+  decodes.mockImplementation(async (src, image) => {
+    if (src === 'body.webp' && rig.children.includes(image)) await rigDecode.promise;
+    if (src === 'replacement.webp' && layers.includes(image)) await staticDecode.promise;
+  });
+  visibility.length = 0;
+  overlay.emit('u2ac://pack', motionPack);
+  await advance();
+  expect(rig.children[0]?.src).toBe('body.webp');
+  expect((rig.children[0]?.style as { transform?: string }).transform).toBeUndefined();
+  expect(decodes).toHaveBeenCalledWith('body.webp', rig.children[0]);
+  expect(rig.hidden).toBe(true);
+  expect(layers.some(image => !image.hidden)).toBe(true);
+  rigDecode.resolve();
+  await advance();
+  expect(rig.hidden).toBe(false);
+  expect(overlay.rigTransformsAtStaticHide.at(-1)).toBe('matrix(1, 0, 0, 1, 0, 0)');
+
+  overlay.emit('u2ac://pack', {
+    ...speechPack, states: { ...speechPack.states, idle: { ...speechPack.states.idle, asset_url: 'replacement.webp' } },
+  });
+  await advance();
+  expect(rig.hidden).toBe(false);
+  expect(rig.children).toHaveLength(1);
+  expect(decodes).toHaveBeenCalledWith('replacement.webp', layers.find(image => image.src === 'replacement.webp'));
+  staticDecode.resolve();
+  await advance();
+  expect(rig.hidden).toBe(true);
+  expect(rig.children).toHaveLength(0);
+  expect(visibility).not.toContain(false);
+});
+
+async function setupBlinkRig() {
+  const overlay = await setupSpeech({ mode: 'silent' });
+  vi.spyOn(Math, 'random').mockReturnValue(0.5);
+  const eye = {
+    ...motionPack.motion.rig.layers[0], id: 'eyes', role: 'eyes', asset: 'open.webp',
+    variants: { open: 'open.webp', closed: 'closed.webp' },
+  };
+  overlay.emit('u2ac://pack', { ...motionPack, motion: { ...motionPack.motion, rig: { layers: [eye, ...motionPack.motion.rig.layers] } } });
+  await advance();
+  expect(overlay.rig.children[0]?.src).toBe('open.webp');
+  return { ...overlay, eye: overlay.rig.children[0] };
+}
+
+it('repaints only at blink edges under reduced motion and clears the pending timer when hidden', async () => {
+  const overlay = await setupBlinkRig();
+  const paint = vi.spyOn(overlay.rig, 'clientWidth', 'get');
+  await advance(4499);
+  expect(paint).not.toHaveBeenCalled();
+  expect(overlay.eye.src).toBe('open.webp');
+  await advance(1);
+  expect(overlay.eye.src).toBe('closed.webp');
+  await advance(119);
+  expect(overlay.eye.src).toBe('closed.webp');
+  await advance(1);
+  expect(overlay.eye.src).toBe('open.webp');
+  expect(vi.getTimerCount()).toBe(2); // Pose ticker and next blink edge.
+  overlay.hideDocument(true);
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it('keeps eyes open when the blink callback runs after both edges', async () => {
+  const { eye } = await setupBlinkRig();
+  const now = performance.now.bind(performance);
+  // The timer is due at 4500 ms, but the monotonic clock reads 4650 ms when it runs.
+  vi.spyOn(performance, 'now').mockImplementation(() => now() + 150);
+  await advance(4500);
+  expect(eye.src).toBe('open.webp');
+});
+
+it('clears the rig timer and pose ticker on pagehide and resumes on persisted pageshow', async () => {
+  const overlay = await setupBlinkRig();
+  expect(document.hidden).toBe(false);
+  expect(vi.getTimerCount()).toBe(2);
+  overlay.page.dispatchEvent(new Event('pagehide'));
+  expect(vi.getTimerCount()).toBe(0);
+  overlay.hideDocument(false);
+  expect(vi.getTimerCount()).toBe(0);
+  await advance(4500);
+  expect(overlay.eye.src).toBe('open.webp');
+  overlay.page.dispatchEvent(new Event('pageshow'));
+  expect(vi.getTimerCount()).toBe(0);
+  overlay.page.dispatchEvent(Object.assign(new Event('pageshow'), { persisted: true }));
+  expect(vi.getTimerCount()).toBe(2);
+  await advance(4499);
+  expect(overlay.eye.src).toBe('open.webp');
+  await advance(1);
+  expect(overlay.eye.src).toBe('closed.webp');
+});
+
+it('keeps static art if the actual rig image fails to decode', async () => {
+  const overlay = await setupSpeech({ pack: speechPack, mode: 'silent' });
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  overlay.decodes.mockImplementation(async (_src, image) => {
+    if (overlay.rig.children.includes(image)) throw new Error('broken rig');
+  });
+  overlay.emit('u2ac://pack', motionPack);
+  await advance();
+  expect(overlay.rig.hidden).toBe(true);
+  expect(overlay.layers.some(image => !image.hidden)).toBe(true);
+  expect(warn).toHaveBeenCalledOnce();
+});
+
+it('keeps static art if a later eye variant fails to decode even though the open eyes decode', async () => {
+  const overlay = await setupSpeech({ pack: speechPack, mode: 'silent' });
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  const eye = {
+    ...motionPack.motion.rig.layers[0], id: 'eyes', role: 'eyes', asset: 'open.webp',
+    variants: { open: 'open.webp', half: 'half.webp', closed: 'closed.webp' },
+  };
+  overlay.decodes.mockImplementation(async (src) => {
+    if (src === 'closed.webp') throw new Error('broken closed eyes');
+  });
+  overlay.emit('u2ac://pack', { ...motionPack, motion: { ...motionPack.motion, rig: { layers: [eye] } } });
+  await advance();
+  expect(overlay.rig.hidden).toBe(true);
+  expect(overlay.layers.some(image => !image.hidden)).toBe(true);
+  for (const url of Object.values(eye.variants)) {
+    expect(overlay.decodes).toHaveBeenCalledWith(url, expect.anything());
+  }
+  expect(warn).toHaveBeenCalledOnce();
+});
 
 it('no_pack_does_not_poll_or_show', async () => {
   for (const pack of [{ warnings: [] }, view]) {
@@ -817,7 +972,7 @@ it.each(['attention', 'click-through'])('attention_hide_cancels_inflight_pose (%
   overlay.tap(); // must be discarded on suppression
   overlay.update({ state: 'working' });
   await advance();
-  expect(overlay.decodes).toHaveBeenCalledWith('working.png');
+  expect(overlay.decodes).toHaveBeenCalledWith('working.png', expect.anything());
   suppress(true);
   expect(invoke).toHaveBeenCalledWith('hide_bubble'); // before any pending decode or show acknowledgment
   await advance(2000);

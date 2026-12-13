@@ -200,6 +200,7 @@ pub fn validate_dir(dir: &Path) -> Result<ValidPack, Vec<PackError>> {
             _ => errors.push(PackError::File(p, "đường dẫn không an toàn".into())),
         }
     }
+    validate_motion_images(&dir, &manifest, &files, &mut errors);
     let mut dialogue = None;
     let mut warnings = Vec::new();
     if let Some(reference) = &manifest.dialogue {
@@ -233,6 +234,46 @@ pub fn validate_dir(dir: &Path) -> Result<ValidPack, Vec<PackError>> {
         })
     } else {
         Err(errors)
+    }
+}
+
+fn validate_motion_images(
+    dir: &Path,
+    manifest: &PackManifest,
+    files: &BTreeSet<PathBuf>,
+    errors: &mut Vec<PackError>,
+) {
+    let Some(motion) = &manifest.motion else {
+        return;
+    };
+    let square_size = |path: &Path| {
+        let canonical = path.canonicalize().ok()?;
+        imagesize::size(files.get(&canonical)?)
+            .ok()
+            .filter(|size| size.width > 0 && size.width == size.height && size.width <= MAX_SIDE)
+            .map(|size| size.width)
+    };
+    let canvas = manifest.canvas.width;
+    for layer in motion.rig.iter().flat_map(|rig| &rig.layers) {
+        for asset in std::iter::once(&layer.asset).chain(layer.variants.values()) {
+            let path = dir.join(asset);
+            if square_size(&path).is_some_and(|side| side != canvas as usize) {
+                errors.push(PackError::File(
+                    path,
+                    format!("ảnh lớp rig phải bằng kích thước canvas ({canvas}×{canvas})"),
+                ));
+            }
+        }
+    }
+    for clip in motion.clips.values() {
+        let path = dir.join(&clip.sheet);
+        let columns = clip.columns;
+        if square_size(&path).is_some_and(|side| !side.is_multiple_of(columns as usize)) {
+            errors.push(PackError::File(
+                path,
+                format!("cạnh ảnh chuỗi khung phải chia hết cho {columns} cột"),
+            ));
+        }
     }
 }
 

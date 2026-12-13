@@ -1,3 +1,4 @@
+use crate::motion::{motion_assets, validate_motion, Motion};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Component, Path};
@@ -38,6 +39,12 @@ pub struct PackManifest {
     pub interactions: Interactions,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dialogue: Option<crate::dialogue::DialogueRef>,
+    #[serde(
+        default,
+        deserialize_with = "present_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub motion: Option<Motion>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -62,6 +69,12 @@ pub struct MenuItem {
     pub label: String,
     pub poses: Vec<String>,
     pub effect: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "present_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub clip: Option<String>,
     #[serde(
         default,
         deserialize_with = "present_option",
@@ -386,6 +399,25 @@ fn check_interactions(m: &PackManifest) -> Result<(), String> {
             ));
         }
         list(&format!("menu.{}", item.id), &item.poses)?;
+        if m.schema_version == "1.1" && item.poses.is_empty() && item.clip.is_none() {
+            return Err(format!(
+                "interactions.menu.{}: cần tư thế hoặc clip",
+                item.id
+            ));
+        }
+        if let Some(clip) = &item.clip {
+            if m.schema_version != "1.1"
+                || !m
+                    .motion
+                    .as_ref()
+                    .is_some_and(|motion| motion.clips.contains_key(clip))
+            {
+                return Err(format!(
+                    "interactions.menu.{}.clip: clip không tồn tại hoặc schema không hợp lệ",
+                    item.id
+                ));
+            }
+        }
         if item
             .effect
             .as_deref()
@@ -444,12 +476,13 @@ fn check_interactions(m: &PackManifest) -> Result<(), String> {
     Ok(())
 }
 
-/// Every asset path the pack references: state images first, then extra poses.
-pub fn all_assets(m: &PackManifest) -> impl Iterator<Item = (&String, &String)> {
+/// Every image path referenced by the pack, paired with a diagnostic label.
+pub fn all_assets(m: &PackManifest) -> impl Iterator<Item = (String, &String)> {
     m.states
         .iter()
-        .map(|(k, e)| (k, &e.asset))
-        .chain(m.poses.iter().map(|(k, p)| (k, &p.asset)))
+        .map(|(k, e)| (k.clone(), &e.asset))
+        .chain(m.poses.iter().map(|(k, p)| (k.clone(), &p.asset)))
+        .chain(m.motion.iter().flat_map(motion_assets))
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -471,7 +504,7 @@ pub struct StateEntry {
     pub duration_ms: Option<u32>,
 }
 
-fn safe_asset(asset: &str) -> bool {
+pub(crate) fn safe_asset(asset: &str) -> bool {
     !asset.starts_with('/')
         && !asset.contains("..")
         && !asset.contains([':', '\\'])
@@ -514,8 +547,14 @@ pub fn load_manifest(json: &str) -> Result<PackManifest, String> {
             e.column()
         )
     })?;
-    if m.schema_version != "1.0" {
-        return Err("schema_version phải là 1.0".into());
+    if !matches!(m.schema_version.as_str(), "1.0" | "1.1") {
+        return Err("schema_version phải là 1.0 hoặc 1.1".into());
+    }
+    if let Some(motion) = &m.motion {
+        if m.schema_version != "1.1" {
+            return Err("motion chỉ dùng với schema_version 1.1".into());
+        }
+        validate_motion(motion)?;
     }
     if m.fallback_state != "idle" {
         return Err("fallback_state phải là idle".into());

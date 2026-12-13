@@ -16,8 +16,8 @@ use crate::{mac_screen, macos_geometry, GrowthService};
 use {crate::work_rect, tauri::LogicalPosition, u2ac_desktop::body::still_docked};
 
 use crate::{
-    avatar_position, cancel_native_drag, require_window, size_fits_work_area,
-    sync_avatar_visibility, window_rect, Shell, PREFS_EVENT,
+    avatar_position, cancel_active_roam, cancel_native_drag, require_window, save_avatar_position,
+    size_fits_work_area, sync_avatar_visibility, window_rect, Shell, PREFS_EVENT,
 };
 
 const SHORTCUT: &str = "CommandOrControl+Alt+R";
@@ -334,6 +334,7 @@ pub fn nudge_window(
     if !nudge_ok(dx, dy) {
         return Err("Bước di chuyển quá lớn");
     }
+    cancel_active_roam(window.app_handle());
     let monitor = window
         .current_monitor()
         .map_err(|_| "Không tìm được màn hình")?
@@ -376,10 +377,10 @@ pub fn nudge_window(
     };
     #[cfg(not(target_os = "macos"))]
     let keeps_dock = |side| still_docked(moved, work, side);
-    // The existing Moved handler saves the actual position, just like a drag.
     window
         .set_position(avatar_position(x, y))
         .map_err(|_| "Không di chuyển được cửa sổ")?;
+    save_avatar_position(&shell, (x, y), true);
     let updated = {
         let mut settings = shell.settings.lock().unwrap();
         if settings.prefs.docked.is_some_and(|side| !keeps_dock(side)) {

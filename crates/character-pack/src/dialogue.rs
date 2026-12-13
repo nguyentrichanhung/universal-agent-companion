@@ -168,6 +168,7 @@ fn placeholders_ok(mut text: &str) -> bool {
 }
 fn known_key(key: &str, m: &PackManifest) -> bool {
     const KEYS: &[&str] = &[
+        "invite.game",
         "greet.morning",
         "greet.forenoon",
         "greet.noon",
@@ -285,4 +286,30 @@ pub(crate) fn validate(dialogue: &Dialogue, m: &PackManifest) -> Result<Vec<Stri
         }
     }
     Ok(warnings)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::manifest::load_manifest;
+
+    #[test]
+    fn invite_game_is_a_known_dialogue_key() {
+        let manifest =
+            load_manifest(include_str!("../../../characters/rose-chibi/manifest.json")).unwrap();
+        assert!(known_key("invite.game", &manifest));
+    }
+
+    #[test]
+    fn rose_has_six_valid_invites() {
+        let manifest =
+            load_manifest(include_str!("../../../characters/rose-chibi/manifest.json")).unwrap();
+        let mut dialogue: Dialogue = serde_json::from_str(include_str!(
+            "../../../characters/rose-chibi/dialogue.vi.json"
+        ))
+        .unwrap();
+        dialogue.lines.retain(|key, _| key == "invite.game");
+        assert_eq!(dialogue.lines.get("invite.game").map(Vec::len), Some(6));
+        assert!(validate(&dialogue, &manifest).unwrap().is_empty());
+    }
 }

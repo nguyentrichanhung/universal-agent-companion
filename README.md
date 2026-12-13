@@ -33,6 +33,12 @@ Rose Chibi là nhân vật mặc định, đi kèm U2AC; không cần cài gói 
 Nếu đã cài Rose từ bản cũ, U2AC dùng bản đi kèm và giữ nguyên bản cũ trên đĩa.
 Ảnh và giọng Rose có [giấy phép riêng](characters/rose-chibi/LICENSE), không thuộc MIT.
 
+### Chuyển động và mức chủ động
+
+Rose thở và cử động nhẹ khi đứng nghỉ. Trong khay, **Mức chủ động** có Tắt, Nhẹ (mặc định), Vừa và Mạnh. Khi rảnh, Rose có thể đi dạo; mức Vừa và Mạnh còn có thể theo con trỏ hoặc rủ chơi. Khi cần duyệt hoặc vừa xong, Rose có thể đến gần để báo tin. Agent đang làm việc thì Rose không đi dạo, theo con trỏ hay rủ chơi. Chạm hoặc kéo Rose sẽ dừng lượt đi; bật giảm chuyển động cũng tắt đi dạo và theo con trỏ. Mức chủ động không đổi tần suất nói: dùng menu **Lời thoại** để điều chỉnh.
+
+Rose đi bộ bằng chuỗi 16 khung hình đã được chủ dự án duyệt. Rose đứng dậy trước khi đi, ngồi lại khi dừng, gõ phím khi viết mã hoặc làm việc, và múa lân khi chọn trong menu tương tác. Kiểm tra trên máy thật còn thiếu; xem [kết quả và giới hạn](docs/validation/ROSE_LIVING_MOTION.md).
+
 ### Tương tác với nhân vật
 
 **Trạng thái kiểm chứng Nhóm 1:** Bản thử X11 đã vẽ được Rose và bám mép vùng làm việc khi đang giữ chuột. Trên GNOME X11 có thanh bên dành riêng, Rose bám mép vùng làm việc chứ không chạm mép màn hình vật lý. Xem [kết quả kiểm chứng và các bước chưa nghiệm thu](docs/validation/ROSE_BODY_EFFECTS.md).
@@ -47,6 +53,8 @@ Pack có thể khai báo thêm `poses` và `interactions` trong manifest (tùy c
 Khi agent rảnh trên 60 giây, Rose tự làm việc vặt; ban đêm (23:00–05:59) và ngày lễ có tư thế riêng. Xem [thiết kế tương tác](docs/superpowers/specs/2026-12-06-rose-interactions-design.md).
 
 ## Giới hạn hiện tại
+
+- Chuyển động thở liên tục làm CPU rảnh trên Linux X11 tăng từ khoảng 1,4% lên 11–12% của một nhân; chủ dự án đã chấp nhận mức này. PSS quan sát tăng trong mức cho phép nhưng chưa xác nhận đạt ngân sách; xem [đo hiệu năng](docs/validation/PERFORMANCE.md).
 
 - Giao diện theo chủ đề sáng/tối của hệ điều hành; trên Linux theo cài đặt `org.freedesktop.appearance` → `color-scheme` của XDG desktop portal. Dark style trên Ubuntu 22.04 và chế độ tối GNOME/Adwaita đặt giá trị này; chọn theme GTK tối thủ công mà không đổi `color-scheme`, hoặc dùng desktop không có cài đặt portal này, sẽ không được theo. Chuyển chủ đề khi app đang chạy chưa kiểm trên máy thật; xem [kết quả kiểm chứng](docs/validation/ROSE_THEME_INERTIA.md).
 - Trên macOS, kiểm tra hình học đạt khi tổng hợp lượt đầu sau khi sửa và các lượt thử lại từng cạnh. Cmd+Alt+R chỉ được xác nhận bằng phím tổng hợp khi Rose đang ở foreground; chưa thử từ ứng dụng khác hay bằng bàn phím thật. Esc chỉ bỏ focus trong nội dung Rose, không chuyển về cửa sổ trước đó. Xem [chi tiết và bằng chứng](docs/validation/ROSE_BODY_EFFECTS.md#kiểm-tra-lại-sau-khi-sửa-trên-macos).

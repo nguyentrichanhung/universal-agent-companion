@@ -81,7 +81,7 @@
   background: radial-gradient(ellipse, rgba(120, 170, 230, 0.35), transparent);
   pointer-events: none;
 }
-.overlay img {
+.overlay :is(img, #rig) {
   position: absolute;
   inset: 0;
   width: 100%;
@@ -90,15 +90,22 @@
   transform-origin: 50% 92%;
   pointer-events: none;
 }
-.overlay img {
+#rig { isolation: isolate; }
+.overlay :is(body > img, #rig) {
   rotate: var(--tilt, 0deg);
   transition: rotate 200ms ease-out;
 }
 /* Body motion uses transform while the pose transition uses the separate scale property. */
-.overlay img.body-effect { animation: var(--body-motion) var(--body-effect-delay), var(--pose-transition, none); }
-.overlay img.body-effect.anim-hop-soft { --body-motion: hop-soft 240ms ease-out; }
-.overlay img.body-effect.anim-spin-soft { --body-motion: spin-soft 600ms ease-in-out; transform-origin: center; }
-.hidden-window img, .reduced-motion img { animation: none !important; transition: none; rotate: none; }
+.overlay :is(img, #rig).body-effect { animation: var(--body-motion) var(--body-effect-delay), var(--pose-transition, none); }
+.overlay :is(img, #rig).body-effect.anim-hop-soft { --body-motion: hop-soft 240ms ease-out; }
+.overlay :is(img, #rig).body-effect.anim-spin-soft { --body-motion: spin-soft 600ms ease-in-out; transform-origin: center; }
+.overlay:is([data-walk], [data-held-clip='walk']) :is(body > img, #rig) { transform: scaleX(var(--walk-facing)); }
+.overlay:is([data-menu-clip='clip'], [data-held-clip='menu']) #rig { transform: scaleX(var(--menu-facing, 1)); }
+.overlay.anim-walk-bob :is(body > img, #rig) { animation: walk-bob 400ms ease-in-out infinite; }
+@keyframes walk-bob { 50% { translate: 0 -2px; } }
+.overlay:is([data-walk='clip'], [data-fidget='clip'], [data-menu-clip='clip'], [data-state-clip='clip'], [data-held-clip]) #rig { display: block !important; animation: none; background-repeat: no-repeat; }
+.overlay:is([data-walk='clip'], [data-fidget='clip'], [data-menu-clip='clip'], [data-state-clip='clip'], [data-held-clip]) :is(body > img, #rig > img) { visibility: hidden; }
+:is(.hidden-window, .reduced-motion) :is(img, #rig) { animation: none !important; transition: none; rotate: none; }
 #fx { position: absolute; inset: 0; overflow: hidden; pointer-events: none; z-index: 1; }
 .opaque-backdrop #fx { border-radius: inherit; }
 #fx svg {
@@ -142,9 +149,9 @@
 #poses small { display: block; margin-top: .2rem; color: var(--preview-muted); }
 #warnings { color: var(--preview-warning); padding-inline-start: 1.25rem; }
 
-.overlay[data-dock='left'] img { translate: calc(-100% * var(--inset)) 0; }
-.overlay[data-dock='right'] img { translate: calc(100% * var(--inset)) 0; }
-.overlay[data-dock='bottom'] img { translate: 0 calc(100% * var(--inset)); }
+.overlay[data-dock='left'] :is(body > img, #rig) { translate: calc(-100% * var(--inset)) 0; }
+.overlay[data-dock='right'] :is(body > img, #rig) { translate: calc(100% * var(--inset)) 0; }
+.overlay[data-dock='bottom'] :is(body > img, #rig) { translate: 0 calc(100% * var(--inset)); }
 .overlay.opaque-backdrop[data-dock='left'] body { border-top-left-radius: 0; border-bottom-left-radius: 0; border-left: 0; }
 .overlay.opaque-backdrop[data-dock='right'] body { border-top-right-radius: 0; border-bottom-right-radius: 0; border-right: 0; }
 .overlay.opaque-backdrop[data-dock='bottom'] body { border-bottom-left-radius: 0; border-bottom-right-radius: 0; border-bottom: 0; }

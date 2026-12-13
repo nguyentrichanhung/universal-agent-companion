@@ -18,6 +18,16 @@ pub enum SpeechMode {
     Silent,
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProactiveLevel {
+    Off,
+    #[default]
+    Light,
+    Medium,
+    Strong,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Feature {
@@ -56,6 +66,8 @@ impl FeatureFlags {
 pub struct Prefs {
     pub x: Option<i32>,
     pub y: Option<i32>,
+    // Same native coordinate space as x/y; independent of the displayed position.
+    pub home: Option<(i32, i32)>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub position_in_points: bool,
     pub click_through: bool,
@@ -65,6 +77,7 @@ pub struct Prefs {
     pub docked: Option<DockSide>,
     pub keyboard_mode: bool,
     pub speech_mode: SpeechMode,
+    pub proactive_level: ProactiveLevel,
     pub speech_address: Option<String>,
     pub features: FeatureFlags,
     pub feature_consents: FeatureFlags,
@@ -73,11 +86,31 @@ pub struct Prefs {
     pub voice_volume: u8,
 }
 
+impl Prefs {
+    pub fn avatar_home(&self, fallback: (i32, i32)) -> (i32, i32) {
+        self.home.or(self.x.zip(self.y)).unwrap_or(fallback)
+    }
+
+    pub fn record_avatar_position(&mut self, (x, y): (i32, i32), user_moved: bool) -> bool {
+        let in_points = cfg!(target_os = "macos");
+        let home = Some(if user_moved {
+            (x, y)
+        } else {
+            self.avatar_home((x, y))
+        });
+        let changed = (self.x, self.y, self.position_in_points, self.home)
+            != (Some(x), Some(y), in_points, home);
+        (self.x, self.y, self.position_in_points, self.home) = (Some(x), Some(y), in_points, home);
+        changed
+    }
+}
+
 impl Default for Prefs {
     fn default() -> Self {
         Self {
             x: None,
             y: None,
+            home: None,
             position_in_points: false,
             click_through: false,
             reduced_motion: false,
@@ -86,6 +119,7 @@ impl Default for Prefs {
             docked: None,
             keyboard_mode: false,
             speech_mode: SpeechMode::default(),
+            proactive_level: ProactiveLevel::default(),
             speech_address: None,
             features: FeatureFlags::default(),
             feature_consents: FeatureFlags::default(),
@@ -209,6 +243,24 @@ fn update(path: &Path, change: impl FnOnce(Prefs) -> Prefs) -> io::Result<()> {
 mod tests {
     use super::*;
     use crate::test_dir::TestDir;
+
+    #[test]
+    fn proactive_level_defaults_round_trips_and_backs_up_invalid_prefs() {
+        let dir = TestDir::new();
+        let path = dir.path().join("prefs.json");
+        fs::write(&path, r#"{"scale":1.5}"#).unwrap();
+        let mut prefs = load(&path).unwrap();
+        assert_eq!(prefs.proactive_level, ProactiveLevel::Light);
+        prefs.proactive_level = ProactiveLevel::Strong;
+        save(&path, &prefs).unwrap();
+        assert!(fs::read_to_string(&path)
+            .unwrap()
+            .contains(r#""proactive_level": "strong""#));
+        assert_eq!(load(&path).unwrap().proactive_level, ProactiveLevel::Strong);
+        fs::write(&path, r#"{"proactive_level":"wild"}"#).unwrap();
+        assert_eq!(load(&path).unwrap().proactive_level, ProactiveLevel::Light);
+        assert!(path.with_extension("json.bak").exists());
+    }
 
     #[test]
     fn old_speech_prefs_defaults_and_round_trip() {

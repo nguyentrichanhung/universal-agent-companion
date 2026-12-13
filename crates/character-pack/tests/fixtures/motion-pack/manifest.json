@@ -1,0 +1,28 @@
+{
+  "schema_version": "1.1",
+  "id": "motion-pack",
+  "name": "Nhân vật thử chuyển động",
+  "version": "1.0.0",
+  "canvas": { "width": 64, "height": 64 },
+  "anchor": { "x": 0.5, "y": 1 },
+  "states": { "idle": { "asset": "idle.png", "animation": "none" } },
+  "fallback_state": "idle",
+  "motion": {
+    "rig": {
+      "layers": [
+        { "id": "body", "asset": "body.png", "z": 1, "pivot": [0.5, 1], "role": "body" },
+        { "id": "head", "asset": "head.png", "parent": "body", "z": 2, "pivot": [0.5, 0.5], "role": "head" },
+        { "id": "eyes", "asset": "eyes.png", "parent": "head", "z": 3, "pivot": [0.5, 0.4], "role": "eyes",
+          "variants": { "open": "eyes.png", "half": "eyes-half.png", "closed": "eyes-closed.png" } },
+        { "id": "tail", "asset": "tail.png", "parent": "body", "z": 0, "pivot": [0.6, 0.7], "role": "tail" }
+      ]
+    },
+    "clips": {
+      "walk": { "sheet": "walk.webp", "columns": 2, "frames": 3, "durations_ms": [80, 100, 80],
+                "loop_mode": "loop", "anchor": [0.5, 1], "locks": ["tail"] }
+    },
+    "idle_rig": true,
+    "walk": "walk",
+    "state_clips": { "greet": "walk" }
+  }
+}

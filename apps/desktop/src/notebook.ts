@@ -19,6 +19,7 @@ export interface NotebookView {
 }
 export const notebookApi = {
   get: () => invoke<NotebookView>('get_growth_notebook'),
+  takeTab: () => invoke<string | null>('take_notebook_tab'),
   signin: () => invoke<void>('signin'),
   claimQuest: (args: { day: string; id: string }) => invoke<void>('claim_quest', args),
   setNickname: (nickname: string) => invoke<void>('set_growth_nickname', { nickname }),
@@ -107,10 +108,20 @@ export function mountNotebook(root: HTMLElement, api: typeof notebookApi, mountG
     }
   }
   async function refresh() { const request = ++revision; try { const next = await api.get(); if (!disposed && request === revision) { view = next; packPending = false; if (selected !== 5 || !panel.contains(doc.activeElement)) render(); } } catch { if (!disposed && request === revision) status.textContent = 'Không tải được sổ tay.'; } }
-  select(0);
+  select(new URLSearchParams(doc.defaultView?.location.search).get('tab') === 'games' ? 4 : 0);
   const unlisteners = [listenGrowth(() => { if (!disposed) void refresh(); }, doc)];
+  async function applyPendingTab() {
+    const tab = await api.takeTab().catch(() => null);
+    if (!disposed && tab === 'games') select(4);
+  }
   void (async () => {
     try {
+      const unlistenTab = await listen('u2ac://notebook-tab', () => { void applyPendingTab(); });
+      if (disposed) { unlistenTab(); return; }
+      unlisteners.push(unlistenTab);
+      // Register first so any request that arrives after the initial read still wakes us.
+      await applyPendingTab();
+      if (disposed) return;
       for (const event of ['u2ac://pack', 'u2ac://prefs']) {
         const unlisten = await listen<Prefs>(event, ({ payload }) => {
           if (disposed) return;

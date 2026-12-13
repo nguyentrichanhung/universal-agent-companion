@@ -94,6 +94,15 @@ pub enum FlingFrame {
 }
 
 impl FlingGen {
+    pub fn check_roam(&self) -> Result<(), &'static str> {
+        let gesture = self.0.lock().unwrap();
+        if gesture.pressed.is_some() || gesture.active.is_some() {
+            Err("dragging")
+        } else {
+            Ok(())
+        }
+    }
+
     pub fn press(&self, id: u32) -> u32 {
         let mut gesture = self.0.lock().unwrap();
         gesture.generation = gesture.generation.wrapping_add(1);
@@ -282,6 +291,22 @@ mod tests {
         let path = fling_path((1890, 500), (2000.0, 0.0), (100, 100), WORK, false);
         assert!(path.iter().all(|p| p.0 + 100 <= 2000));
         assert_eq!(path.last(), Some(&(1900, 500)));
+    }
+
+    #[test]
+    fn roam_rejected_during_press_drag_and_inertia() {
+        let drag = FlingGen::default();
+        let id = 1;
+        assert_eq!(drag.check_roam(), Ok(()));
+        let generation = drag.press(id);
+        assert_eq!(drag.check_roam(), Err("dragging"));
+        drag.start(id, |_| Ok(()), || {}).unwrap();
+        assert_eq!(drag.check_roam(), Err("dragging"));
+        drag.release(id);
+        assert_eq!(drag.frame(generation, true, false), FlingFrame::Move);
+        assert_eq!(drag.check_roam(), Err("dragging"));
+        assert!(drag.complete(generation, id));
+        assert_eq!(drag.check_roam(), Ok(()));
     }
 
     #[test]

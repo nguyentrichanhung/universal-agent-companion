@@ -79,3 +79,67 @@ fn rose_maps_and_lines_cover_extended_keys() {
         }
     }
 }
+
+#[test]
+fn rose_motion_valid() {
+    use std::path::Path;
+    use u2ac_character_pack::{motion::LoopMode, validate::validate_dir};
+
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../characters/rose-chibi");
+    // validate_dir enforces the 64 MiB limit on the entire pack directory.
+    let pack = validate_dir(&dir).expect("Rose pack must validate");
+    assert_eq!(pack.manifest.schema_version, "1.1");
+    let menu_item = pack
+        .manifest
+        .interactions
+        .menu
+        .iter()
+        .find(|item| item.id == "lion-dance")
+        .expect("Rose must offer the lion dance");
+    assert!(menu_item.poses.is_empty());
+    assert_eq!(menu_item.clip.as_deref(), Some("lion-dance"));
+    let motion = pack.manifest.motion.expect("Rose must ship motion");
+    assert!(motion.idle_rig);
+    assert_eq!(motion.walk.as_deref(), Some("walk"));
+    assert_eq!(motion.walk_transition.as_deref(), Some("stand"));
+    assert_eq!(motion.rig.expect("Rose must ship a rig").layers.len(), 3);
+    let walk = motion
+        .clips
+        .get("walk")
+        .expect("Rose must ship a walk clip");
+    assert_eq!(walk.sheet, "assets/clips/walk.webp");
+    assert_eq!((walk.columns, walk.frames), (4, 16));
+    assert!((800..=1000).contains(&walk.durations_ms.iter().sum::<u32>()));
+    assert_eq!(walk.loop_mode, LoopMode::Loop);
+    let stand = &motion.clips["stand"];
+    assert_eq!(stand.sheet, "assets/clips/stand.webp");
+    assert_eq!((stand.columns, stand.frames), (4, 16));
+    assert_eq!(stand.durations_ms, vec![65; 16]);
+    assert_eq!(stand.loop_mode, LoopMode::Once);
+    assert_eq!(stand.anchor, walk.anchor);
+    let typing = &motion.clips["typing"];
+    assert_eq!(typing.sheet, "assets/clips/typing.webp");
+    assert_eq!((typing.columns, typing.frames), (4, 16));
+    assert_eq!(typing.durations_ms, vec![100; 16]);
+    assert_eq!(typing.loop_mode, LoopMode::Loop);
+    assert_eq!(typing.anchor, walk.anchor);
+    assert_eq!(motion.state_clips.len(), 2);
+    for state in ["coding", "working"] {
+        assert_eq!(motion.state_clips[state], "typing");
+    }
+    let fidget = motion
+        .clips
+        .get("fidget")
+        .expect("Rose must ship the seated fidget");
+    assert_eq!(fidget.sheet, "assets/clips/fidget.webp");
+    assert_eq!((fidget.columns, fidget.frames), (4, 16));
+    assert_eq!(fidget.durations_ms, vec![60; 16]);
+    assert_eq!(fidget.loop_mode, LoopMode::Loop);
+    let lion = &motion.clips["lion-dance"];
+    assert_eq!(lion.sheet, "assets/clips/lion-dance.webp");
+    assert_eq!(lion.columns, 8);
+    assert_eq!(lion.frames, 64);
+    assert_eq!(lion.durations_ms, vec![83; 64]);
+    assert_eq!(lion.loop_mode, LoopMode::Once);
+    assert!((4500..=5500).contains(&lion.durations_ms.iter().sum::<u32>()));
+}

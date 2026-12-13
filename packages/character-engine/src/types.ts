@@ -12,6 +12,7 @@ export type ToolCategory = 'read' | 'code_edit' | 'search' | 'shell' | 'test' | 
 export interface KeywordCue { event_id: string; ids: Keyword[] }
 export interface LiveContext { topic?: Topic; keyword_cue?: KeywordCue; tool_kind?: ToolKind; tool_run_id?: string; tool_category?: ToolCategory }
 export type SpeechMode = 'chatty' | 'quiet' | 'silent';
+export type ProactiveLevel = 'off' | 'light' | 'medium' | 'strong';
 export interface UiSnapshot {
   schema_version: '1.0';
   state: PresentationState;
@@ -31,6 +32,35 @@ export interface ResolvedState {
   duration_ms: number | null;
   from_state: PresentationState;
 }
+export type LayerRole = 'body' | 'head' | 'eyes' | 'tail' | 'arm' | 'other';
+export type LoopMode = 'loop' | 'once';
+export interface RigLayerView {
+  id: string;
+  asset: string;
+  parent: string | null;
+  z: number;
+  pivot: [number, number];
+  role: LayerRole;
+  variants: Record<string, string>;
+}
+export interface ClipView {
+  sheet: string;
+  columns: number;
+  frames: number;
+  durations_ms: number[];
+  loop_mode: LoopMode;
+  anchor: [number, number];
+  locks: string[];
+}
+export interface MotionView {
+  rig: { layers: RigLayerView[] } | null;
+  clips: Record<string, ClipView>;
+  idle_rig: boolean;
+  walk: string | null;
+  walk_transition?: string | null;
+  fidget?: string | null;
+  state_clips: Partial<Record<PresentationState, string>>;
+}
 export interface PackView {
   schema_version: '1.0';
   id: string;
@@ -44,6 +74,7 @@ export interface PackView {
   interactions: Interactions;
   warnings: string[];
   dialogue?: Dialogue;
+  motion?: MotionView;
 }
 export interface Dialogue {
   schema_version: '1.0';
@@ -88,7 +119,7 @@ export interface Interactions {
   busy_click: string[];
   burst: string[];
   drag: string | null;
-  menu: { id: string; label: string; poses: string[]; effect?: Effect | null; growth?: MenuGrowth }[];
+  menu: { id: string; label: string; poses: string[]; effect?: Effect | null; growth?: MenuGrowth; clip?: string }[];
   idle: { pose: string; months: number[] }[];
   night: string[];
   calendar: { date: string; poses: string[] }[];

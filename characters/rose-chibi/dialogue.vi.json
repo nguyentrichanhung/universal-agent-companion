@@ -2321,6 +2321,12 @@
         }
       }
     ],
+    "menu.lion-dance": [
+      { "text": "{Goi} đánh trống nha, em cho lân nhún hai nhịp!" },
+      { "text": "Lân của em cúi chào {goi} một cái nè!" },
+      { "text": "Tùng, tùng, cắc! Đầu lân cười với {goi} kìa." },
+      { "text": "Em giữ đầu lân, {goi} vỗ tay theo nhịp nha!" }
+    ],
     "drag.start": [
       {
         "text": "Từ từ {goi} ơi, cho em ôm cái ghế theo với!",
@@ -2493,6 +2499,26 @@
           "anh": "voice/anh/60935136ea0fc42343593b88893891b7f6696c9f1f993c4ee5cf977918c55cb6.mp3",
           "chị": "voice/chi/a76370abfaa93fcc241e8daedf800577ff7744809dbf07f4ddfcd0f5fd4cacc7.mp3"
         }
+      }
+    ],
+    "invite.game": [
+      {
+        "text": "{Goi} ơi, chơi với em một ván không? Em hứa thua cũng cười."
+      },
+      {
+        "text": "Em chừa sẵn một chỗ cho {goi} nè. Chơi một ván với em nha?"
+      },
+      {
+        "text": "Nghỉ tay một chút không {goi}? Em rủ {goi} chơi một ván thôi."
+      },
+      {
+        "text": "{Goi} thử chơi với em một ván nha. Ván tập thì em cũng hồi hộp đó."
+      },
+      {
+        "text": "Trong sổ có trang trò chơi đó. {Goi} chọn một trò với em không?"
+      },
+      {
+        "text": "Một ván cho vui nha {goi}? Em cổ vũ cả hai bên luôn."
       }
     ],
     "work.start": [

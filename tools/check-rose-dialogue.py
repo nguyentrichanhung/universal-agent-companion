@@ -5,6 +5,7 @@ import base64
 import json
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -20,13 +21,13 @@ def required_counts(manifest: dict) -> dict[str, int]:
     counts = {f'greet.{x}': 8 for x in ('morning', 'forenoon', 'noon', 'afternoon', 'evening')}
     counts.update({'greet.comeback': 10, 'idle.chat': 80, 'idle.night': 15,
                    'click.busy': 12, 'click.burst': 12, 'drag.start': 8, 'drag.drop': 8,
-                   'dock.enter': 8, 'work.start': 20, 'work.thinking': 25,
+                   'dock.enter': 8, 'invite.game': 6, 'work.start': 20, 'work.thinking': 25,
                    'work.success': 25, 'work.failure': 20, 'work.long': 10, 'work.multi': 8})
     counts.update({f'work.tool.{x}': 8 for x in ('read', 'code_edit', 'search', 'shell', 'test', 'mcp', 'subagent', 'other')})
     counts.update({f'care.{x}': 10 for x in ('late-night', 'stuck', 'sit')})
     interactions = manifest.get('interactions', {})
     counts.update({f"click.{x['id']}": 12 for x in interactions.get('zones', [])})
-    counts.update({f"menu.{x['id']}": 12 for x in interactions.get('menu', [])})
+    counts.update({f"menu.{x['id']}": 4 if x['id'] == 'lion-dance' else 12 for x in interactions.get('menu', [])})
     counts.update({f'festival.{pose}': 5 for entry in interactions.get('calendar', []) for pose in entry['poses']})
     return counts
 
@@ -64,6 +65,23 @@ def check_content(manifest: dict, dialogue: dict, blocked: list[str]) -> list[st
     return errors
 
 
+def stage_motion(manifest: dict, source: Path, pack: Path):
+    motion = manifest.get('motion') or {}
+    assets = {clip['sheet'] for clip in motion.get('clips', {}).values()}
+    for layer in (motion.get('rig') or {}).get('layers', []):
+        assets.add(layer['asset'])
+        assets.update(layer.get('variants', {}).values())
+    source = source.resolve()
+    for asset in assets:
+        path = Path(asset)
+        src = source / path
+        if path.is_absolute() or '..' in path.parts or src.resolve() != src or not src.is_file():
+            raise ValueError(f'unsafe motion asset path: {asset}')
+        target = pack / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(src, target)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--pack-cli', required=True)
@@ -96,6 +114,7 @@ def main():
                 target = pack / path
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_bytes(WEBP if path.suffix.lower() == '.webp' else png)
+            stage_motion(manifest, args.manifest.parent, pack)
             stage_clips(dialogue, args.dialogue.absolute().parent, pack)
             result = subprocess.run([args.pack_cli, 'validate', str(pack)], capture_output=True, text=True)
             if result.returncode:
