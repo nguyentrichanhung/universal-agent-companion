@@ -144,3 +144,91 @@ Save the accepted sheets (PNG, full resolution) into `results/` with these names
 - `lion-1.png`, `lion-2.png`, `lion-3.png`, `lion-4.png`
 
 If a sheet is not transparent, that is fine — the project will remove the magenta/white background, align every frame to Rose's baseline and size, check holes/halos and joints, and build the animation strips.
+
+---
+
+# Rose motion — round 2 prompts for ChatGPT Image
+
+Paste each prompt as-is (English works best). Attach exactly the files listed under **Attach**. Do both sheets in ONE chat.
+
+---
+
+## Sheet S — Stand up and start walking (16 frames, one image)
+
+**Attach:** `00-rose-character-sheet.png`, `01-rose-idle-cute.png`, `21-lion-frame-02.png`, `20-walk-frame-01.png`, `22-walk-sheet.png`, `99-layout-template-4x4.png`
+
+**Prompt:**
+```text
+Create a 1024×1024 sprite sheet with a TRANSPARENT background (if transparency is impossible, use flat pure magenta #FF00FF with no shadows and no white outline), laid out exactly like the attached 4×4 template: 16 equal cells of 256×256, read left-to-right, top-to-bottom. Do not draw grid lines, numbers or guide lines.
+
+Every cell shows the same chibi girl Rose from the attached references, full body. Copy her design exactly: same face shape, big red eyes with the same highlights and lashes, ONE small cat-like "ω" mouth, one tiny nose, soft pink blush, long wavy dark-brown hair to the hips, sunglasses pushed up on top of her head, white flower earrings, cream-white layered ruffle dress with puffy lace sleeves, thin gold necklace, cream ankle-strap sandals, same soft painted anime style with brown line art and the same colours. Same proportions (about 2.5 heads tall); both arms and both legs as long and thick as in the references. Clean single face features: never draw a second faint mouth, nose or eye on top of the face.
+
+Placement: the soles of the feet (or the sitting bottom) always on the red line at 251 px, body centred on the blue line, the head the same size in every frame, nothing crossing the cell edges. When she is sitting she is exactly as big and in exactly the same place as in 01-rose-idle-cute; when she is walking she is exactly as big and in the same place as in 20-walk-frame-01.
+
+The 16 frames are ONE smooth continuous motion, each frame only a small change from the previous one (no jumps):
+1 EXACTLY the attached idle pose 01-rose-idle-cute: sitting, both hands on her cheeks, eyes closed happily, "ω" mouth.
+2 hands start lifting off her cheeks, eyes opening.
+3 hands at chin height moving down, head rising a little, eyes open.
+4 hands at chest height moving down to her knees, small "o" mouth forming.
+5 EXACTLY the attached 21-lion-frame-02: sitting, both hands resting on her knees, curious small "o" mouth, eyes looking slightly to the side.
+6 she leans forward, hands pressing on her knees to get up.
+7 hips lifting off the ground, knees bent, hair swinging forward.
+8 half standing, knees bent, arms slightly out for balance, small smile.
+9 almost standing straight, front view, happy smile.
+10 standing straight, front view, arms relaxed at her sides, "ω" smile.
+11 she starts turning her body toward the RIGHT (about 10°), head turning first, eyes looking right.
+12 body turned about 20° to the right, right foot lifting slightly, left arm starting to swing forward.
+13 body turned about 30° to the right (three-quarter view like the walk sheet), right foot stepping forward, arms swinging.
+14 first small step: right heel moving forward, left foot behind, arms swinging like the walk sheet.
+15 almost the walk contact pose.
+16 EXACTLY the attached 20-walk-frame-01 (first frame of the walk sheet): walking to the right in three-quarter view.
+Hair, dress ruffles and sleeves follow the motion smoothly with a little delay. Same lighting from the upper left.
+```
+
+**Quick check before saving:**
+- Frame 1 matches the idle pose; frame 5 matches the lion frame 2; frame 16 matches walk frame 1.
+- In frames 10→16 she turns gradually; there is no sudden switch from front view to side view.
+- Every face has one mouth, one nose and two eyes, with no faint copies.
+- Sitting frames are the same size as the idle pose; feet are on the line.
+
+Save as `results/stand.png`.
+
+---
+
+## Sheet T — Typing loop (16 frames, one image)
+
+**Attach:** `00-rose-character-sheet.png`, `01-rose-idle-cute.png`, `10-rose-work-pat.png`, `99-layout-template-4x4.png`
+
+**Prompt:**
+```text
+Create a 1024×1024 sprite sheet with a TRANSPARENT background (if transparency is impossible, use flat pure magenta #FF00FF with no shadows and no white outline), laid out exactly like the attached 4×4 template: 16 equal cells of 256×256, read left-to-right, top-to-bottom. Do not draw grid lines, numbers or guide lines.
+
+Every cell shows the same chibi girl Rose from the attached references, full body, SITTING exactly like the attached idle pose 01-rose-idle-cute: same size, same place, same sitting legs and dress spread, bottom on the red line at 251 px, centred on the blue line, head the same size in every frame. Copy her design exactly: same face, big red eyes with highlights, ONE small "ω" mouth, one tiny nose, pink blush, long wavy dark-brown hair, sunglasses on top of her head, white flower earrings, cream ruffle dress with puffy lace sleeves, gold necklace, cream sandals, same soft painted anime style with brown line art. Arms as long and thick as in the references. Clean single face features: never draw a second faint mouth, nose or eye.
+
+In front of her lap sits a small cute pastel-pink laptop (open, screen facing her, keyboard toward her, a tiny white heart sticker on the back of the lid that faces the viewer). The laptop is IDENTICAL and in EXACTLY the same position in all 16 frames. Rose types on it; her hands are visible on the keyboard.
+
+The 16 frames are one smooth seamless loop (frame 16 flows back into frame 1), each frame a small change:
+1–4 both hands on the keyboard, fingers tapping alternately (left hand pressed in 1 and 3, right hand pressed in 2 and 4); eyes looking down at the screen; focused small smile.
+5–8 typing a little faster, head bobbing slightly to a rhythm; at 7 her eyes glance up at the viewer, at 8 back down to the screen.
+9–12 she pauses: right hand lifts to her chin, thinking (9–10), small pursed mouth, eyes looking up-left; a happy "aha!" smile with sparkling eyes (11); both hands back on the keyboard (12).
+13–16 typing again; a soft blink (half-closed 13, closed 14, open 15); 16 is almost identical to 1 so the loop is seamless.
+Hair and sleeves move slightly with her arms. Nothing else changes: same laptop, same sitting legs, no extra objects, no text on the screen.
+```
+
+**Quick check before saving:**
+- The laptop does not move or change between frames.
+- Rose is the same size and position as the idle pose.
+- Faces have no faint double mouth or eyes.
+- Frame 16 flows back into frame 1.
+
+Save as `results/typing.png`.
+
+---
+
+## Fixing a single bad frame (paste into the same chat)
+
+```text
+In the sprite sheet you just made, only frame N (row R, column C) is wrong: <describe, e.g. "there is a second faint mouth under her nose" / "she suddenly faces the side" / "she is bigger than the other frames">. Redraw the whole sheet identically, changing ONLY frame N so it fits smoothly between frame N-1 and frame N+1. Keep every other frame, the layout, the size and the background exactly the same.
+```
+
+If ChatGPT changes the other frames anyway, keep both versions. I can take the corrected frame from the new sheet and the rest from the old one.
