@@ -879,3 +879,123 @@ it('falls back to the static work pose when the state sheet fails to decode', as
   tick();
   expect(images.filter(image => image.src === 'bad.png')).toHaveLength(1);
 });
+
+const transitionPack: PackView = { ...walkPack, motion: { ...walkPack.motion!, walk_transition: 'stand', clips: {
+  ...walkPack.motion!.clips, stand: { sheet: 'stand.png', columns: 2, frames: 2, durations_ms: [100, 100], loop_mode: 'once', anchor: [0, 0], locks: [] },
+} } };
+
+it('prepares without moving, stands forward, starts movement, then sits in reverse', async () => {
+  const time = vi.spyOn(performance, 'now').mockReturnValue(1000);
+  const { root, rig, emit, director } = await setup(transitionPack);
+  const original = vi.mocked(invoke).getMockImplementation()!;
+  vi.mocked(invoke).mockImplementation((name, args) => name === 'prepare_roam' ? Promise.resolve(started(77)) : original(name, args));
+  director.mockReturnValueOnce({ kind: 'wander' }); tick();
+  await vi.waitFor(() => expect(root.dataset).toHaveProperty('walk', 'clip'));
+  expect(invoke).toHaveBeenCalledWith('prepare_roam', { kind: 'wander' });
+  expect(invoke).not.toHaveBeenCalledWith('start_prepared_roam', expect.anything());
+  expect(rig.style.setProperty).toHaveBeenLastCalledWith('background-position', '0% 0%');
+  vi.mocked(requestAnimationFrame).mock.calls.at(-1)![0](1100);
+  expect(rig.style.setProperty).toHaveBeenLastCalledWith('background-position', '100% 0%');
+  time.mockReturnValue(1200);
+  vi.mocked(requestAnimationFrame).mock.calls.at(-1)![0](1200);
+  await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith('start_prepared_roam', { generation: 77 }));
+  await vi.waitFor(() => expect(rig.style.setProperty).toHaveBeenCalledWith('background-image', 'url("walk.png")'));
+  emit('roam-ended', { generation: 77, reason: 'arrived' });
+  await vi.waitFor(() => expect(rig.style.setProperty).toHaveBeenLastCalledWith('background-position', '100% 0%'));
+  vi.mocked(requestAnimationFrame).mock.calls.at(-1)![0](1300);
+  expect(rig.style.setProperty).toHaveBeenLastCalledWith('background-position', '0% 0%');
+  time.mockReturnValue(1400);
+  vi.mocked(requestAnimationFrame).mock.calls.at(-1)![0](1400);
+  await vi.waitFor(() => expect(root.dataset).not.toHaveProperty('walk'));
+});
+
+it('cancels a pending stand when work begins without starting movement', async () => {
+  const { root, emit, snapshot, director } = await setup(transitionPack);
+  const original = vi.mocked(invoke).getMockImplementation()!;
+  vi.mocked(invoke).mockImplementation((name, args) => name === 'prepare_roam' ? Promise.resolve(started(78)) : original(name, args));
+  director.mockReturnValueOnce({ kind: 'wander' }); tick();
+  await vi.waitFor(() => expect(root.dataset).toHaveProperty('walk', 'clip'));
+  emit('snapshot', { ...snapshot, seq: 2, state: 'working' });
+  expect(root.dataset).not.toHaveProperty('walk');
+  expect(invoke).not.toHaveBeenCalledWith('start_prepared_roam', expect.anything());
+  await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith('cancel_roam'));
+});
+
+it('falls back to normal roaming if stand decode fails', async () => {
+  const { roam, director } = await setup(transitionPack, undefined, 'silent', src => src === 'stand.png' ? Promise.reject(new Error('bad sheet')) : Promise.resolve());
+  roam.mockResolvedValueOnce(started(79));
+  director.mockReturnValueOnce({ kind: 'wander' }); tick();
+  await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith('roam', { kind: 'wander' }));
+  expect(invoke).not.toHaveBeenCalledWith('prepare_roam', expect.anything());
+});
+
+it.each(['drag', 'menu', 'hide', 'pagehide', 'reduced'] as const)('cancels stand-up on %s', async interrupt => {
+  const pack: PackView = { ...transitionPack, interactions: { ...base.interactions, menu: [{ id: 'test', label: 'Thử', poses: [], clip: 'stand' }] } };
+  const { root, emit, director, pageEvents, domListeners, prefs } = await setup(pack);
+  const original = vi.mocked(invoke).getMockImplementation()!;
+  vi.mocked(invoke).mockImplementation((name, args) => name === 'prepare_roam' ? Promise.resolve(started(80)) : original(name, args));
+  director.mockReturnValueOnce({ kind: 'wander' }); tick();
+  await vi.waitFor(() => expect(root.dataset).toHaveProperty('walk', 'clip'));
+  if (interrupt === 'drag') {
+    domListeners.get('pointerdown')!({ target: root, isTrusted: true, button: 0, screenX: 0, screenY: 0 });
+    domListeners.get('pointermove')!({ target: root, isTrusted: true, buttons: 1, screenX: 10, screenY: 0 });
+  } else if (interrupt === 'menu') emit('pose-menu', 'test');
+  else if (interrupt === 'hide') emit('avatar-visible', false);
+  else if (interrupt === 'pagehide') pageEvents.get('pagehide')!({ persisted: false });
+  else emit('prefs', { ...prefs, reduced_motion: true });
+  expect(root.dataset).not.toHaveProperty('walk');
+  expect(cancelAnimationFrame).toHaveBeenCalled();
+  expect(invoke).not.toHaveBeenCalledWith('start_prepared_roam', expect.anything());
+  await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith('cancel_roam'));
+});
+
+it('skips stand and roaming in reduced motion', async () => {
+  const { emit, prefs, director } = await setup(transitionPack);
+  emit('prefs', { ...prefs, reduced_motion: true });
+  director.mockReturnValueOnce({ kind: 'wander' }); tick();
+  expect(invoke).not.toHaveBeenCalledWith('prepare_roam', expect.anything());
+  expect(invoke).not.toHaveBeenCalledWith('roam', expect.anything());
+});
+
+it('cancels pending sheet decode without preparing or moving', async () => {
+  let ready!: () => void;
+  const loading = new Promise<void>(resolve => { ready = resolve; });
+  const { emit, snapshot, director } = await setup(transitionPack, undefined, 'silent', src => src === 'stand.png' ? loading : Promise.resolve());
+  director.mockReturnValueOnce({ kind: 'wander' }); tick();
+  emit('snapshot', { ...snapshot, seq: 2, state: 'working' });
+  ready();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  expect(invoke).not.toHaveBeenCalledWith('prepare_roam', expect.anything());
+  expect(invoke).not.toHaveBeenCalledWith('roam', expect.anything());
+});
+
+it('cancels sit-down on reduced motion without restarting roaming', async () => {
+  const time = vi.spyOn(performance, 'now').mockReturnValue(1000);
+  const { root, emit, director, prefs } = await setup(transitionPack);
+  const original = vi.mocked(invoke).getMockImplementation()!;
+  vi.mocked(invoke).mockImplementation((name, args) => name === 'prepare_roam' ? Promise.resolve(started(81)) : original(name, args));
+  director.mockReturnValueOnce({ kind: 'wander' }); tick();
+  await vi.waitFor(() => expect(root.dataset).toHaveProperty('walk', 'clip'));
+  time.mockReturnValue(1200);
+  vi.mocked(requestAnimationFrame).mock.calls.at(-1)![0](1200);
+  await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith('start_prepared_roam', { generation: 81 }));
+  await vi.waitFor(() => expect(vi.mocked(requestAnimationFrame).mock.calls.length).toBeGreaterThan(1));
+  emit('roam-ended', { generation: 81, reason: 'arrived' });
+  expect(root.dataset).toHaveProperty('walk', 'clip');
+  emit('prefs', { ...prefs, reduced_motion: true });
+  expect(root.dataset).not.toHaveProperty('walk');
+  expect(cancelAnimationFrame).toHaveBeenCalled();
+});
+
+it('returns to idle when a pointer interrupts stand-up', async () => {
+  const { root, director, domListeners } = await setup(transitionPack);
+  const original = vi.mocked(invoke).getMockImplementation()!;
+  vi.mocked(invoke).mockImplementation((name, args) => name === 'prepare_roam' ? Promise.resolve(started(82)) : original(name, args));
+  director.mockReturnValueOnce({ kind: 'wander' }); tick();
+  await vi.waitFor(() => expect(root.dataset).toHaveProperty('walk', 'clip'));
+  domListeners.get('pointerenter')!({ target: root, isTrusted: true });
+  expect(root.dataset).not.toHaveProperty('walk');
+  expect(invoke).not.toHaveBeenCalledWith('start_prepared_roam', expect.anything());
+  await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith('cancel_roam'));
+  expect(root.dataset).not.toHaveProperty('walk');
+});

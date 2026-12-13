@@ -7,6 +7,7 @@ use std::sync::{
     atomic::{AtomicU32, Ordering},
     mpsc, Mutex,
 };
+use std::time::{Duration, Instant};
 
 pub const WALK_SPEED: f64 = 90.0;
 pub const WALK_FRAME_MS: u64 = 33;
@@ -217,10 +218,25 @@ impl RoamGen {
     }
 }
 
+pub struct PreparedRoam {
+    pub start: (i32, i32),
+    pub path: Vec<(i32, i32)>,
+    pub expected_end: (i32, i32),
+    level: ProactiveLevel,
+    expires: Instant,
+    id: u32,
+}
+
+#[derive(Default)]
+struct RoamPlayback {
+    active: Option<(u32, mpsc::Sender<()>)>,
+    prepared: Option<PreparedRoam>,
+}
+
 #[derive(Default)]
 pub struct RoamState {
     pub gen: RoamGen,
-    playback: Mutex<Option<(u32, mpsc::Sender<()>)>>,
+    playback: Mutex<RoamPlayback>,
 }
 
 impl RoamState {
@@ -228,18 +244,71 @@ impl RoamState {
         let mut playback = self.playback.lock().unwrap();
         let generation = self.gen.start();
         let (send, receive) = mpsc::channel();
-        *playback = Some((generation, send));
+        playback.prepared = None;
+        playback.active = Some((generation, send));
         (generation, receive)
     }
 
+    pub fn reserve_preparation(&self) -> (u32, Option<u32>) {
+        let mut playback = self.playback.lock().unwrap();
+        let active = playback.active.take().map(|(id, _)| id);
+        playback.prepared = None;
+        (self.gen.start(), active)
+    }
+
+    pub fn prepare(
+        &self,
+        id: u32,
+        start: (i32, i32),
+        path: Vec<(i32, i32)>,
+        expected_end: (i32, i32),
+        level: ProactiveLevel,
+        now: Instant,
+    ) -> bool {
+        let mut playback = self.playback.lock().unwrap();
+        if !self.gen.is_current(id) || playback.active.is_some() {
+            return false;
+        }
+        playback.prepared = Some(PreparedRoam {
+            start,
+            path,
+            expected_end,
+            level,
+            expires: now + Duration::from_secs(3),
+            id,
+        });
+        true
+    }
+
+    pub fn activate(
+        &self,
+        id: u32,
+        position: (i32, i32),
+        level: ProactiveLevel,
+        now: Instant,
+    ) -> Option<(u32, mpsc::Receiver<()>, PreparedRoam)> {
+        let mut playback = self.playback.lock().unwrap();
+        if playback.prepared.as_ref()?.id != id {
+            return None;
+        }
+        let prepared = playback.prepared.take()?;
+        if prepared.start != position || prepared.level != level || now >= prepared.expires {
+            return None;
+        }
+        let (send, receive) = mpsc::channel();
+        playback.active = Some((id, send));
+        Some((id, receive, prepared))
+    }
+
     pub fn is_playing(&self) -> bool {
-        self.playback.lock().unwrap().is_some()
+        self.playback.lock().unwrap().active.is_some()
     }
 
     pub fn acknowledge_frame(&self, generation: u32) -> bool {
         self.playback
             .lock()
             .unwrap()
+            .active
             .as_ref()
             .is_some_and(|(active, timer)| *active == generation && timer.send(()).is_ok())
     }
@@ -254,12 +323,16 @@ impl RoamState {
 
     fn stop(&self, generation: Option<u32>) -> Option<u32> {
         let mut playback = self.playback.lock().unwrap();
-        let active = playback.as_ref()?.0;
+        if generation.is_none() {
+            playback.prepared = None;
+            self.gen.cancel();
+        }
+        let active = playback.active.as_ref()?.0;
         if generation.is_some_and(|expected| expected != active) {
             return None;
         }
         self.gen.cancel();
-        *playback = None;
+        playback.active = None;
         Some(active)
     }
 }
@@ -619,6 +692,44 @@ mod tests {
     #[test]
     fn walk_path_rejects_excessive_frame_count() {
         assert!(walk_path((0, 0), (90, 0), 1e-15, WALK_FRAME_MS).is_empty());
+    }
+
+    #[test]
+    fn prepared_roam_is_stationary_until_started_and_cannot_be_reused() {
+        use std::time::{Duration, Instant};
+        let state = RoamState::default();
+        let now = Instant::now();
+        let make = || {
+            let (id, _) = state.reserve_preparation();
+            assert!(state.prepare(id, (10, 20), vec![(12, 20)], (12, 20), Strong, now));
+            id
+        };
+        let id = make();
+        assert!(!state.is_playing());
+        assert!(state.activate(id, (10, 20), Strong, now).is_some());
+        assert!(state.is_playing());
+        assert!(state.activate(id, (10, 20), Strong, now).is_none());
+        state.cancel();
+        let id = make();
+        assert!(state.activate(id, (11, 20), Strong, now).is_none());
+        let id = make();
+        assert!(state
+            .activate(id, (10, 20), Strong, now + Duration::from_secs(4))
+            .is_none());
+        let id = make();
+        state.cancel();
+        assert!(state.activate(id, (10, 20), Strong, now).is_none());
+        let id = make();
+        assert!(state.activate(id, (10, 20), Medium, now).is_none());
+        let old = make();
+        let new = make();
+        assert!(state.activate(old, (10, 20), Strong, now).is_none());
+        assert!(!state.is_playing());
+        assert!(state.activate(new, (10, 20), Strong, now).is_some());
+        state.cancel();
+        let (reserved, _) = state.reserve_preparation();
+        state.cancel();
+        assert!(!state.prepare(reserved, (10, 20), vec![(12, 20)], (12, 20), Strong, now));
     }
 
     #[test]

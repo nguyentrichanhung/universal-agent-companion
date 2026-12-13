@@ -57,6 +57,7 @@ export interface MotionView {
   clips: Record<string, ClipView>;
   idle_rig: boolean;
   walk: string | null;
+  walk_transition?: string | null;
   fidget?: string | null;
   state_clips: Partial<Record<PresentationState, string>>;
 }

@@ -57,6 +57,25 @@ fn state_clips_reference_existing_clips_for_known_states() {
 }
 
 #[test]
+fn walk_transition_requires_an_existing_once_clip() {
+    let mut manifest: Value = serde_json::from_str(MANIFEST).unwrap();
+    manifest["motion"]["walk_transition"] = json!("walk");
+    assert!(load_manifest(&manifest.to_string())
+        .unwrap_err()
+        .contains("motion.walk_transition"));
+    manifest["motion"]["clips"]["walk"]["loop_mode"] = json!("once");
+    let parsed = load_manifest(&manifest.to_string()).unwrap();
+    assert_eq!(
+        parsed.motion.unwrap().walk_transition.as_deref(),
+        Some("walk")
+    );
+    manifest["motion"]["walk_transition"] = json!("missing");
+    assert!(load_manifest(&manifest.to_string())
+        .unwrap_err()
+        .contains("motion.walk_transition"));
+}
+
+#[test]
 fn fidget_references_existing_clip() {
     let mut manifest: Value = serde_json::from_str(MANIFEST).unwrap();
     manifest["motion"]["fidget"] = json!("walk");

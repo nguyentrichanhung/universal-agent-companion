@@ -2,7 +2,7 @@ import { followTheme } from './theme';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { clipFrameAt, evaluateRig, MotionClock, nextBlinkEdge, FidgetScheduler, fidgetEligible, ExtendedCues, weatherEffect, LruCache, MAX_PARTICLES, particleBurst, inSpeechQuietHours, PoseDirector, ProactiveDirector, resolvePose, SnapshotGate, SpeechDirector, speechBlocked, tiltFor, zoneAt } from '@u2ac/character-engine';
-import type { ExtendedSpeechKey, GrowthSpeechKey, PackView, Reaction, RigLayerView, Shape, SpeechEvent, SpeechOffer, SpeechPrefs, UiSnapshot } from '@u2ac/character-engine';
+import type { ClipView, ExtendedSpeechKey, GrowthSpeechKey, PackView, Reaction, RigLayerView, Shape, SpeechEvent, SpeechOffer, SpeechPrefs, UiSnapshot } from '@u2ac/character-engine';
 import { watchPack, watchPrefs, watchValue, watchWeather, type BubbleAck, type Feature, type Prefs, type WeatherView } from './ipc';
 import { growthEvent, watchGrowth } from './growth-ipc';
 import type { GrowthCue, GrowthKind, GrowthSummary } from './growth-ipc';
@@ -139,12 +139,14 @@ type WalkPresentation = 'clip' | 'rig-bob' | 'static-bob';
 
 type RoamStarted = { generation: number; facing: 'left' | 'right'; duration_ms: number };
 type RoamEnded = { generation: number; reason: 'arrived' | 'cancelled' };
-let roaming: (RoamStarted & { completeOnArrival: boolean }) | undefined;
-type PendingRoam = { ended: Map<number, RoamEnded['reason']>; present: boolean; completeOnArrival: boolean; menuCancels?: boolean; done?: Promise<RoamStarted | undefined> };
+let roaming: (RoamStarted & { completeOnArrival: boolean; transition?: ClipView }) | undefined;
+type PendingRoam = { ended: Map<number, RoamEnded['reason']>; present: boolean; completeOnArrival: boolean; menuCancels?: boolean; cancel?: () => void; done?: Promise<RoamStarted | undefined> };
 let pendingRoam: PendingRoam | undefined;
 let approachCancellation: Promise<boolean> | undefined;
 let arrivalCompletionUntil = -Infinity;
 let walkFrame: number | undefined;
+let transitionResolve: ((completed: boolean) => void) | undefined;
+let transitionPlaying = false;
 type RoamListener = { unlisten?: () => void };
 let roamListener: RoamListener | undefined;
 
@@ -162,11 +164,15 @@ function walkAllowed() {
 }
 
 function suppressWalkPresentation() {
-  if (pendingRoam) pendingRoam.present = false;
+  if (pendingRoam) { pendingRoam.present = false; pendingRoam.cancel?.(); }
   stopWalkPresentation();
 }
 
 function stopWalkPresentation() {
+  const resolve = transitionResolve;
+  transitionResolve = undefined;
+  transitionPlaying = false;
+  resolve?.(false);
   if (walkFrame !== undefined) cancelAnimationFrame(walkFrame);
   walkFrame = undefined;
   const root = document.documentElement;
@@ -179,13 +185,48 @@ function stopWalkPresentation() {
   rigRoot.style.removeProperty('background-position');
 }
 
+function playWalkTransition(clip: ClipView, facing: 'left' | 'right', reverse: boolean): Promise<boolean> {
+  transitionPlaying = true;
+  stopRig();
+  const root = document.documentElement;
+  root.dataset.walk = 'clip';
+  root.classList.remove('anim-walk-bob');
+  root.style.setProperty('--walk-facing', facing === 'left' ? '-1' : '1');
+  rigRoot.style.setProperty('background-image', `url(${JSON.stringify(clip.sheet)})`);
+  rigRoot.style.setProperty('background-size', `${clip.columns * 100}% ${clip.columns * 100}%`);
+  const timing = reverse ? { ...clip, durations_ms: [...clip.durations_ms].reverse() } : clip;
+  const duration = clip.durations_ms.reduce((a, b) => a + b, 0);
+  const began = performance.now();
+  const step = 100 / Math.max(1, clip.columns - 1);
+  return new Promise(resolve => {
+    transitionResolve = resolve;
+    let lastFrame = -1;
+    const draw = (time: number) => {
+      const { index } = clipFrameAt(timing, Math.min(time - began, duration - 1));
+      const frame = reverse ? clip.frames - 1 - index : index;
+      if (frame !== lastFrame) {
+        lastFrame = frame;
+        rigRoot.style.setProperty('background-position', `${frame % clip.columns * step}% ${Math.floor(frame / clip.columns) * step}%`);
+      }
+      if (time - began >= duration) {
+        walkFrame = undefined;
+        transitionResolve = undefined;
+        transitionPlaying = false;
+        resolve(true);
+      } else walkFrame = requestAnimationFrame(draw);
+    };
+    draw(began);
+  });
+}
+
 function showWalk(started: RoamStarted) {
   stopStateClip();
   const root = document.documentElement;
   // An approach must not replace the waiting art; its badge stays independent of the walk.
   const presentation = snapshot?.state === 'waiting' ? 'static-bob' : walkPresentation(pack, reducedMotion);
-  root.dataset.walk = presentation === 'clip' ? 'static-bob' : presentation;
-  root.classList.add('anim-walk-bob');
+  const standVisible = root.dataset.walk === 'clip';
+  if (!standVisible) root.dataset.walk = presentation === 'clip' ? 'static-bob' : presentation;
+  if (!standVisible) root.classList.add('anim-walk-bob');
   root.style.setProperty('--walk-facing', started.facing === 'left' ? '-1' : '1');
   const motion = pack?.motion;
   const clip = presentation === 'clip' && motion?.walk ? motion.clips[motion.walk] : undefined;
@@ -195,7 +236,7 @@ function showWalk(started: RoamStarted) {
   }
   const began = performance.now();
   void preload(clip.sheet).then(() => {
-    if (roaming !== started || root.dataset.walk !== 'static-bob') return;
+    if (roaming !== started || !root.dataset.walk) return;
     stopRig();
     root.dataset.walk = 'clip';
     root.classList.remove('anim-walk-bob');
@@ -212,7 +253,14 @@ function showWalk(started: RoamStarted) {
       walkFrame = done ? undefined : requestAnimationFrame(draw);
     };
     draw(performance.now());
-  }).catch(() => {}); // The decoded sheet is optional; keep the bob if it fails.
+  }).catch(() => {
+    if (roaming !== started) return;
+    stopWalkPresentation();
+    root.dataset.walk = 'static-bob';
+    root.classList.add('anim-walk-bob');
+    root.style.setProperty('--walk-facing', started.facing === 'left' ? '-1' : '1');
+    render();
+  });
 }
 
 function stopStateClip() {
@@ -395,7 +443,7 @@ function observeProactive(snapshot: UiSnapshot, level: Prefs['proactive_level'])
 
 function tickProactive() {
   const level = appPrefs?.proactive_level;
-  if (!snapshot || !level || level === 'off' || menuClipActive || pendingRoam || !roamListener?.unlisten) return;
+  if (!snapshot || !level || level === 'off' || menuClipActive || pendingRoam || transitionPlaying || !roamListener?.unlisten) return;
   const intent = observeProactive(snapshot, level);
   if (!intent) return;
   if (intent.kind === 'invite') {
@@ -410,23 +458,58 @@ function tickProactive() {
   const cancelling = intent.kind === 'approach' ? approachCancellation : undefined;
   approachCancellation = undefined;
   const start = () => invoke<RoamStarted>('roam', { kind: intent.kind });
-  request.done = (cancelling ? cancelling.then(ok => ok && pendingRoam === request && request.present && walkAllowed() ? start() : undefined) : start()).then(started => {
+  const motion = pack?.motion;
+  const walkClip = motion?.walk ? motion.clips[motion.walk] : undefined;
+  const candidate = snapshot.state === 'idle' && walkClip && motion?.walk_transition
+    ? motion.clips[motion.walk_transition] : undefined;
+  const duration = candidate?.durations_ms.reduce((a, b) => a + b, 0) ?? 0;
+  // shortcut: transitions under 2.5 s fit the 3 s native preparation lease; extend the lease for longer clips.
+  const transition = candidate?.loop_mode === 'once' && duration > 0 && duration < 2500 ? candidate : undefined;
+  let usedTransition = false;
+  let cancelPreparation!: () => void;
+  const cancelled = new Promise<null>(resolve => { cancelPreparation = () => resolve(null); });
+  request.cancel = cancelPreparation;
+  const begin = async (): Promise<RoamStarted | undefined> => {
+    if (!transition) return start();
+    const decoded = await Promise.race([
+      Promise.all([preload(transition.sheet), preload(walkClip!.sheet)]).then(() => true, () => false), cancelled,
+    ]);
+    if (decoded === null || pendingRoam !== request || !request.present || !walkAllowed()) return undefined;
+    if (!decoded) return start();
+    const prepared = await invoke<RoamStarted>('prepare_roam', { kind: intent.kind });
+    if (pendingRoam !== request || !request.present || !walkAllowed()) {
+      await invoke('cancel_roam').catch(() => {});
+      return undefined;
+    }
+    const completed = await playWalkTransition(transition, prepared.facing, false);
+    if (!completed || pendingRoam !== request || !request.present || !walkAllowed()) {
+      await invoke('cancel_roam').catch(() => {});
+      return undefined;
+    }
+    await invoke('start_prepared_roam', { generation: prepared.generation });
+    usedTransition = true;
+    return prepared;
+  };
+  request.done = (cancelling ? cancelling.then(ok => ok && pendingRoam === request && request.present && walkAllowed() ? begin() : undefined) : begin()).then(started => {
     if (pendingRoam !== request) return request.menuCancels ? started : undefined;
     pendingRoam = undefined;
     if (started && !request.present && !request.menuCancels) void invoke('cancel_roam').catch(() => {});
     if (!started) return undefined;
     const reason = request.ended.get(started.generation);
     if (reason) {
-      if (reason === 'arrived' && request.completeOnArrival) showArrivalCompletion();
+      if (usedTransition && request.present) {
+        roaming = { ...started, completeOnArrival: request.completeOnArrival, transition };
+        onRoamEnded({ generation: started.generation, reason });
+      } else if (reason === 'arrived' && request.completeOnArrival) showArrivalCompletion();
       return started;
     }
-    stopWalkPresentation();
-    const walk = { ...started, completeOnArrival: request.completeOnArrival };
+    if (!usedTransition) stopWalkPresentation();
+    const walk = { ...started, completeOnArrival: request.completeOnArrival, transition: usedTransition ? transition : undefined };
     roaming = walk;
     if (request.present && walkAllowed()) showWalk(walk);
     return started;
   }, () => {
-    if (pendingRoam === request) pendingRoam = undefined;
+    if (pendingRoam === request) { pendingRoam = undefined; stopWalkPresentation(); render(); }
     return undefined;
   }); // Rejection (e.g. native drag) creates no generation.
 }
@@ -450,10 +533,17 @@ function onRoamEnded({ generation, reason }: RoamEnded) {
     pendingRoam?.ended.set(generation, reason);
     return;
   }
-  const completeOnArrival = roaming.completeOnArrival;
+  const { completeOnArrival, transition, facing } = roaming;
   roaming = undefined;
   stopWalkPresentation();
-  if (reason === 'arrived' && completeOnArrival) showArrivalCompletion();
+  if (reason === 'arrived' && transition && snapshot?.state === 'idle' && walkAllowed() && !menuClipActive && !dragging) {
+    void playWalkTransition(transition, facing, true).then(completed => {
+      if (!completed) return;
+      stopWalkPresentation();
+      if (completeOnArrival) showArrivalCompletion();
+      else render();
+    });
+  } else if (reason === 'arrived' && completeOnArrival) showArrivalCompletion();
   else render();
 }
 
@@ -899,6 +989,7 @@ document.addEventListener('pointerenter', (event) => {
   if (event.target !== document.documentElement || event.isTrusted === false || clickThrough || !visibleWindow()) return;
   pointerInside = true;
   touchProactive();
+  if (pendingRoam || transitionPlaying) { suppressWalkPresentation(); render(); }
   void invoke('cancel_roam').catch(() => {});
 }, true);
 document.addEventListener('pointerleave', (event) => {
@@ -1070,7 +1161,7 @@ function setDragging(on: boolean) {
   dragTimer = undefined;
   dragging = on;
   director.setDragging(on);
-  if (on) clearArrivalCompletion();
+  if (on) { suppressWalkPresentation(); clearArrivalCompletion(); }
   else {
     lastMove = undefined;
     clearTimeout(tiltIdle);

@@ -10,6 +10,7 @@ pub struct Motion {
     pub clips: BTreeMap<String, Clip>,
     pub idle_rig: bool,
     pub walk: Option<String>,
+    pub walk_transition: Option<String>,
     pub fidget: Option<String>,
     pub state_clips: BTreeMap<String, String>,
 }
@@ -148,6 +149,13 @@ pub fn validate_motion(m: &Motion) -> Result<(), String> {
     }
     if m.walk.as_ref().is_some_and(|id| !m.clips.contains_key(id)) {
         return Err("motion.walk: clip không tồn tại".into());
+    }
+    if m.walk_transition.as_ref().is_some_and(|id| {
+        !m.clips
+            .get(id)
+            .is_some_and(|clip| clip.loop_mode == LoopMode::Once)
+    }) {
+        return Err("motion.walk_transition: clip một lần không tồn tại".into());
     }
     if m.fidget
         .as_ref()

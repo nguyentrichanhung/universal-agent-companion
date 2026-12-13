@@ -905,20 +905,26 @@ fn require_agent_available(snapshot: &UiSnapshot) -> Result<(), &'static str> {
     Ok(())
 }
 
-#[tauri::command]
-fn roam(
-    window: WebviewWindow,
-    shell: tauri::State<'_, Shell>,
+struct RoamPlan {
+    start: (i32, i32),
+    end: (i32, i32),
+    expected_end: (i32, i32),
+    path: Vec<(i32, i32)>,
+    level: ProactiveLevel,
+}
+
+fn plan_roam(
+    window: &WebviewWindow,
+    shell: &Shell,
     kind: RoamKind,
-) -> Result<RoamStarted, &'static str> {
-    require_window(&window, "main")?;
-    let level = roam_policy(&window, &shell)?;
+) -> Result<RoamPlan, &'static str> {
+    let level = roam_policy(window, shell)?;
     let monitor = window
         .current_monitor()
         .ok()
         .flatten()
         .ok_or("no-monitor")?;
-    let win = window_rect(&window).map_err(|_| "no-position")?;
+    let win = window_rect(window).map_err(|_| "no-position")?;
     #[cfg(target_os = "macos")]
     let (win, work) = (
         macos_geometry::point_rect(win, window.scale_factor().map_err(|_| "no-position")?),
@@ -966,9 +972,23 @@ fn roam(
         linux_applied_position(end, window.scale_factor().map_err(|_| "no-position")?);
     #[cfg(not(target_os = "linux"))]
     let expected_end = end;
-    let duration_ms = (path.len() as u64 + 1) * WALK_FRAME_MS;
-    cancel_active_roam(window.app_handle());
-    let (generation, timer) = shell.roam.start();
+    Ok(RoamPlan {
+        start,
+        end,
+        expected_end,
+        path,
+        level,
+    })
+}
+
+fn launch_roam(
+    window: &WebviewWindow,
+    shell: &Shell,
+    generation: u32,
+    timer: mpsc::Receiver<()>,
+    path: Vec<(i32, i32)>,
+    expected_end: (i32, i32),
+) -> Result<(), &'static str> {
     let target = window.clone();
     if thread::Builder::new()
         .spawn(move || {
@@ -1011,15 +1031,98 @@ fn roam(
         shell.roam.finish(generation);
         return Err("no-timer");
     }
+    Ok(())
+}
+
+#[tauri::command]
+fn roam(
+    window: WebviewWindow,
+    shell: tauri::State<'_, Shell>,
+    kind: RoamKind,
+) -> Result<RoamStarted, &'static str> {
+    require_window(&window, "main")?;
+    let plan = plan_roam(&window, &shell, kind)?;
+    let duration_ms = (plan.path.len() as u64 + 1) * WALK_FRAME_MS;
+    let facing = if plan.end.0 < plan.start.0 {
+        Facing::Left
+    } else {
+        Facing::Right
+    };
+    cancel_active_roam(window.app_handle());
+    let (generation, timer) = shell.roam.start();
+    launch_roam(
+        &window,
+        &shell,
+        generation,
+        timer,
+        plan.path,
+        plan.expected_end,
+    )?;
     Ok(RoamStarted {
         generation,
-        facing: if end.0 < start.0 {
-            Facing::Left
-        } else {
-            Facing::Right
-        },
+        facing,
         duration_ms,
     })
+}
+
+#[tauri::command]
+fn prepare_roam(
+    window: WebviewWindow,
+    shell: tauri::State<'_, Shell>,
+    kind: RoamKind,
+) -> Result<RoamStarted, &'static str> {
+    require_window(&window, "main")?;
+    let (generation, previous) = shell.roam.reserve_preparation();
+    if let Some(previous) = previous {
+        emit_roam_ended(window.app_handle(), previous, RoamEndReason::Cancelled);
+    }
+    let plan = plan_roam(&window, &shell, kind)?;
+    let duration_ms = (plan.path.len() as u64 + 1) * WALK_FRAME_MS;
+    let facing = if plan.end.0 < plan.start.0 {
+        Facing::Left
+    } else {
+        Facing::Right
+    };
+    if !shell.roam.prepare(
+        generation,
+        plan.start,
+        plan.path,
+        plan.expected_end,
+        plan.level,
+        Instant::now(),
+    ) {
+        return Err("stale-roam");
+    }
+    Ok(RoamStarted {
+        generation,
+        facing,
+        duration_ms,
+    })
+}
+
+#[tauri::command]
+fn start_prepared_roam(
+    window: WebviewWindow,
+    shell: tauri::State<'_, Shell>,
+    generation: u32,
+) -> Result<(), &'static str> {
+    require_window(&window, "main")?;
+    let level = roam_policy(&window, &shell)?;
+    let win = window_rect(&window).map_err(|_| "no-position")?;
+    #[cfg(target_os = "macos")]
+    let win = macos_geometry::point_rect(win, window.scale_factor().map_err(|_| "no-position")?);
+    let (generation, timer, plan) = shell
+        .roam
+        .activate(generation, (win.x, win.y), level, Instant::now())
+        .ok_or("stale-roam")?;
+    launch_roam(
+        &window,
+        &shell,
+        generation,
+        timer,
+        plan.path,
+        plan.expected_end,
+    )
 }
 
 #[cfg(target_os = "linux")]
@@ -2173,6 +2276,13 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
             }
             id if id == IMPORT_PACK || id.starts_with(PACK_ITEM_PREFIX) => pack_menu_event(app, id),
             id if id.starts_with("proactive:") => {
+                let previous = app
+                    .state::<Shell>()
+                    .settings
+                    .lock()
+                    .unwrap()
+                    .prefs
+                    .proactive_level;
                 proactive_tray::ProactiveTray::handle_event(app, id);
                 if app
                     .state::<Shell>()
@@ -2181,7 +2291,7 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
                     .unwrap()
                     .prefs
                     .proactive_level
-                    == ProactiveLevel::Off
+                    != previous
                 {
                     cancel_active_roam(app);
                 }
@@ -2279,6 +2389,12 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
             let _ = handle.run_on_main_thread(move || refresh_status(&app));
         }
         if snapshot.is_some() || update.is_some() {
+            if snapshot
+                .as_ref()
+                .is_some_and(|snapshot| require_agent_available(snapshot).is_err())
+            {
+                cancel_active_roam(&handle);
+            }
             if let Some(snapshot) = snapshot.as_ref().filter(|_| presentation_changed) {
                 log_snapshot(snapshot);
             }
@@ -2413,6 +2529,8 @@ fn main() -> tauri::Result<()> {
             set_reduced_motion,
             roam,
             cancel_roam,
+            prepare_roam,
+            start_prepared_roam,
             open_games,
             notebook::take_notebook_tab,
             drag_button,
