@@ -84,14 +84,14 @@ def clean(frame, target, label):
 
 
 def lion_scale(number):
-    # Match the seated head at eye height. The 216 px pose at 31 needs a 10 px hop.
-    seated, dance = 1.24, 242 / 216
+    # Lower the seated eye line as far as the 3% head-width tolerance allows.
+    seated, dance = 1.229, 242 / 216
     # Lead by a quarter frame so rounding widths at 5→6 still keeps zoom below 2%.
     t = max(0, min(1, (number-1.75)/8.25, (62-number)/8))
     return seated + (dance-seated) * t*t*(3-2*t)
 
 
-def normalize(frames, name):
+def normalize(frames, name, placements=None):
     walk = name != 'lion'
     source = check.SOURCE.with_name('dsh-whale-state-work-meeting.webp') if walk else check.SOURCE
     with Image.open(source) as image:
@@ -127,16 +127,18 @@ def normalize(frames, name):
         x = round(128-center*scale)
         y = 254-len(rgba) - (10 if not walk and number == 31 else 0)
         assert x >= 2 and x + size[0] <= 254 and y >= 2, (name, number, x, y, size)
+        if placements is not None:
+            placements[number] = (x, y, size)
         cell = Image.new('RGBA', (256, 256))
         cell.paste(Image.fromarray(rgba), (x, y))
         output.append(cell)
     return output
 
 
-def lion_frames(idle):
+def lion_frames(idle, placements=None):
     frames = [f for i in range(1, 5) for f in read(f'lion-{i}')]
     # Frames 1, 63, 64 are the seated reference with a baked white sticker backing.
-    return [idle, *normalize(frames[1:-2], 'lion'), idle, idle]
+    return [idle, *normalize(frames[1:-2], 'lion', placements), idle, idle]
 
 
 def save_sheet(frames, path):

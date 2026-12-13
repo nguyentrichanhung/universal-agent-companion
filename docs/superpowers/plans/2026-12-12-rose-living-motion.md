@@ -307,7 +307,7 @@
 ### Task 12: Chuỗi đi bộ của Rose (tác vụ ảnh) — cổng G-R2
 
 **Files:**
-- Create: `characters/rose-chibi/assets/clips/walk.webp` (sheet vuông, khung 256×256, 8–16 khung, `columns = 4`), `tools/rose-rig/walk/README.md` (prompt AI, ảnh tham chiếu, các bước chỉnh tay)
+- Create: `characters/rose-chibi/assets/clips/walk.webp` (sheet vuông, khung 256×256, 8–16 khung, `columns = 4`), xem `tools/rose-rig/README.md` (nguồn ảnh, các bước nhập và kiểm tra)
 - Modify: `characters/rose-chibi/manifest.json` (`motion.clips.walk`, `motion.walk: "walk"`), `tools/rose-rig/check.py` (kiểm đường đáy chân: hàng alpha > 0 thấp nhất mọi khung lệch ≤ 2 px)
 
 - [ ] **Step 1:** Thêm kiểm tra đường đáy và `rose_motion_valid` đòi có `walk` → FAIL.

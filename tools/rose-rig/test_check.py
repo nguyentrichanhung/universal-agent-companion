@@ -58,29 +58,44 @@ class ClipDefectsTest(unittest.TestCase):
                 with self.subTest(name=name, error=error), self.assertRaisesRegex(AssertionError, error):
                     damaged = original.copy()
                     damaged[y, x] = pixel
-                    check.check_import_frame(name, 1, damaged, self.idle, damaged)
+                    check.check_import_frame(name, 1, damaged, self.idle, damaged[..., 3])
             damaged = original.copy()
             damaged[100, 128] = (255, 255, 255, 190)
             damaged[100, 129] = (12, 13, 14, 255)
             with self.assertRaisesRegex(AssertionError, "light halo"):
-                check.check_import_frame(name, 1, damaged, self.idle, original)
+                check.check_import_frame(name, 1, damaged, self.idle, original[..., 3])
             damaged = original.copy()
             damaged[253] = 0
             with self.assertRaisesRegex(AssertionError, "baseline"):
-                check.check_import_frame(name, 1, damaged, self.idle, original)
+                check.check_import_frame(name, 1, damaged, self.idle, original[..., 3])
             damaged = original.copy()
             damaged[245] = 0
             with self.assertRaisesRegex(AssertionError, "transparent hole"):
-                check.check_import_frame(name, 1, damaged, self.idle, original)
+                check.check_import_frame(name, 1, damaged, self.idle, original[..., 3])
+
+    def test_matching_regeneration_cannot_hide_damaged_sandal(self):
+        normalize = import_sheets.normalize
+
+        def damaged_import(*args, **kwargs):
+            frames = normalize(*args, **kwargs)
+            frames[1].putpixel((130, 240), (0, 0, 0, 0))
+            return frames
+
+        with tempfile.TemporaryDirectory() as tmp, patch.object(import_sheets, 'normalize', damaged_import):
+            path = Path(tmp) / 'walk.webp'
+            name = import_sheets.DEFAULT_WALK
+            import_sheets.save_sheet(damaged_import(import_sheets.read(name), name), path)
+            with self.assertRaisesRegex(AssertionError, 'transparent hole'):
+                check.check_import('walk', {**self.clips['walk'], 'sheet': str(path)}, self.idle)
 
     def test_lion_requires_exact_idle_and_hop(self):
         damaged = self.idle.copy()
         damaged[100, 128, 0] ^= 1
         for i in (0, 62, 63):
             with self.assertRaisesRegex(AssertionError, "idle handoff mismatch"):
-                check.check_import_frame("lion-dance", i, damaged, self.idle, self.idle)
+                check.check_import_frame("lion-dance", i, damaged, self.idle, self.idle[..., 3])
         with self.assertRaisesRegex(AssertionError, "baseline"):
-            check.check_import_frame("lion-dance", 30, self.idle, self.idle, self.idle)
+            check.check_import_frame("lion-dance", 30, self.idle, self.idle, self.idle[..., 3])
 
     def test_regeneration_detects_a_replaced_file(self):
         with tempfile.TemporaryDirectory() as tmp:

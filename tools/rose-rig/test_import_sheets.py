@@ -36,7 +36,7 @@ class SheetTest(unittest.TestCase):
             return (band >= 200).sum(axis=1).mean()
 
         idle = head_width(0, 120)
-        for index, y in ((1, 108), (2, 133), (61, 108)):
+        for index, y in ((1, 110), (2, 134), (61, 110)):
             with self.subTest(frame=index+1):
                 self.assertAlmostEqual(head_width(index, y), idle, delta=.03*idle)
 
@@ -45,6 +45,9 @@ class SheetTest(unittest.TestCase):
         self.assertLessEqual(abs(np.diff(scales)/scales[:-1]).max(), .02)
         self.assertEqual(scales[0], scales[-1])
         self.assertGreater(scales[1], scales[9])
+        # Leave room to lower the eyes toward idle without distorting the torso.
+        self.assertLessEqual(round(203*scales[1]), 249)
+        self.assertLessEqual(round(203*scales[61]), 249)
         self.assertTrue(np.all(scales[9:54] == scales[9]))
         # Check actual horizontal and vertical zoom after rounding to whole pixels.
         shapes = np.array([f.shape[:2] for i in range(1, 5) for f in sheets.read(f'lion-{i}')])

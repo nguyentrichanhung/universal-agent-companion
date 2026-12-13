@@ -104,7 +104,17 @@ def check_fidget(clip, idle_baseline):
     return rgba.nbytes
 
 
-def check_import_frame(name, index, frame, idle, reference):
+def source_coverage(source, placement):
+    # Map raw alpha independently of the importer's cleanup and Lanczos resize.
+    # Erode by the filter radius to exclude antialiasing and gaps between curls.
+    x, y, size = placement
+    alpha = cv2.resize(source[..., 3], size, interpolation=cv2.INTER_NEAREST_EXACT)
+    mask = np.zeros((256, 256), np.uint8)
+    mask[y:y+size[1], x:x+size[0]] = alpha
+    return cv2.erode(mask, np.ones((7, 7), np.uint8))
+
+
+def check_import_frame(name, index, frame, idle, expected):
     label = f"{name} frame {index + 1}"
     alpha = frame[..., 3]
     ys, xs = np.nonzero(alpha)
@@ -118,10 +128,7 @@ def check_import_frame(name, index, frame, idle, reference):
         assert np.array_equal(premultiplied(frame), premultiplied(idle)), f"{label}: idle handoff mismatch"
         halo &= ~halo_pixels(idle)  # Original sunglasses have two pale glints.
     assert not halo.any(), f"{label}: light halo"
-    # Fixed solid face/bodice region independent of regeneration. Elsewhere use
-    # the source coverage so real gaps between hair strands and legs stay open.
     core = alpha[70:185, 108:148]
-    expected = reference[..., 3]
     assert core.min() >= 200 and np.all(alpha[expected >= 200] >= 200), f"{label}: transparent hole"
     assert core.min() >= 250 and np.all(alpha[expected >= 250] >= 250), f"{label}: semi-transparent core"
 
@@ -137,14 +144,20 @@ def check_import(name, clip, idle):
     with Image.open(path) as sheet:
         assert sheet.mode == "RGBA" and sheet.size == (columns * 256,) * 2, f"{name}: wrong sheet format"
         rgba = np.asarray(sheet)
+    placements = {}
     if walk:
         candidate = import_sheets.DEFAULT_WALK
-        frames = import_sheets.normalize(import_sheets.read(candidate), candidate)
+        frames = import_sheets.normalize(import_sheets.read(candidate), candidate, placements)
+        sources = import_sheets.read(candidate)
     else:
-        frames = import_sheets.lion_frames(Image.fromarray(idle))
-    for index, reference in enumerate(frames):
+        frames = import_sheets.lion_frames(Image.fromarray(idle), placements)
+        sources = [f for i in range(1, 5) for f in import_sheets.read(f'lion-{i}')]
+    for index, (reference, source) in enumerate(zip(frames, sources, strict=True)):
         x, y = index % columns * 256, index // columns * 256
-        check_import_frame(name, index, rgba[y:y+256, x:x+256], idle, np.asarray(reference))
+        coverage = (idle[..., 3] if not walk and index in (0, 62, 63)
+                    else source_coverage(source, placements[index+1]))
+        expected = np.maximum(np.asarray(reference)[..., 3], coverage)
+        check_import_frame(name, index, rgba[y:y+256, x:x+256], idle, expected)
     with tempfile.TemporaryDirectory() as tmp:
         rebuilt = Path(tmp) / "sheet.webp"
         import_sheets.save_sheet(frames, rebuilt)
