@@ -1,5 +1,6 @@
 import unittest
 
+import cv2
 import import_sheets as sheets
 import numpy as np
 
@@ -78,11 +79,30 @@ class SheetTest(unittest.TestCase):
         self.assertEqual(stand[0].tobytes(), idle.tobytes())
         self.assertEqual(stand[-1].tobytes(), walk[0].tobytes())
         self.assertTrue(all(frame.getbbox()[3] == 254 for frame in stand))
-        shapes = np.array([f.shape[:2][::-1] for f in sheets.read('stand')[1:-1]])
+        poses = sheets.read('stand')[1:14]
+        shapes = np.array([f.shape[:2][::-1] for f in [*poses, poses[-1]]])
         sizes = np.array([placements[n][2] for n in range(2, 16)])
         zoom = sizes / shapes
         for order in (zoom, zoom[::-1]):
             self.assertLessEqual(abs(np.diff(order, axis=0)/order[:-1]).max(), .02)
+
+    def test_stand_eases_into_walk_contact(self):
+        walk = sheets.normalize(sheets.read(sheets.DEFAULT_WALK), sheets.DEFAULT_WALK)
+        stand = sheets.stand_frames(sheets.idle_frame(), walk[0])
+        landmarks = []
+        for frame in stand:
+            r, g, b, alpha = np.asarray(frame, dtype=int).transpose(2, 0, 1)
+            irises = (alpha >= 200) & (r-g > 90) & (r > 130) & (b < 165)
+            _, _, stats, centers = cv2.connectedComponentsWithStats(irises.astype(np.uint8))
+            largest = np.argsort(stats[1:, cv2.CC_STAT_AREA])[-2:] + 1
+            eye_x, eye_y = centers[largest].mean(axis=0)
+            foot_x = np.nonzero(alpha[-10:] > 128)[1].mean()
+            landmarks.append((eye_x, eye_y, foot_x))
+        steps = abs(np.diff(landmarks, axis=0))
+        self.assertLess(steps[:, 2].max(), 10, 'foot centre')
+        self.assertLess(steps[:, 0].max(), 10, 'eye centre')
+        self.assertLess(steps[:, 1].max(), 10, 'eye line')
+        self.assertLess(steps[-5:, 1].max(), 4, 'eye line into walk')
 
     def test_speckle_cleanup_keeps_strands_and_sparks(self):
         frame = np.zeros((48, 48, 4), np.uint8)

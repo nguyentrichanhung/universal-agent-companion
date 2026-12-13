@@ -166,6 +166,7 @@ def check_import(name, clip, idle):
             first_step = walk.crop((0, 0, 256, 256))
         frames = import_sheets.stand_frames(Image.fromarray(idle), first_step, placements)
         sources = import_sheets.read('stand')
+        sources[14] = sources[13]  # S14 again, with cel 15's own placement.
         endpoints = {1: idle, count: np.asarray(first_step)}
     else:
         frames = import_sheets.lion_frames(Image.fromarray(idle), placements)

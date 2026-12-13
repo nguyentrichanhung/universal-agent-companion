@@ -57,8 +57,10 @@ Bảng khung, GIF nền sáng/tối, năm phương án đi bộ và ảnh mép 3
 - Đi bộ: `DEFAULT_WALK` chọn bản `walk`, căn theo tâm đầu. Lưới 4 × 4 ô 256 px,
   16 khung × 60 ms. Chủ dự án đã duyệt G-R2 ngày 13/12/2026; manifest bật
   chuỗi này bằng `motion.walk: "walk"`.
-- Đứng dậy: `stand.webp` dùng ảnh nghỉ, khung 2–15 của tấm đứng dậy, rồi
-  đúng khung đầu đi bộ. Phát một lượt 16 × 65 ms, đọc ngược để ngồi xuống.
+- Đứng dậy: `stand.webp` dùng ảnh nghỉ, khung 2–14 của tấm đứng dậy, giữ
+  tư thế 14 thêm một nhịp với vị trí và tỉ lệ mới rồi nối đúng khung đầu đi bộ.
+  Khung nguồn 15 và 16 đổi chân trụ quá đột ngột nên không dùng.
+  Phát một lượt 16 × 65 ms, đọc ngược để ngồi xuống.
   Đáy chân ở hàng 253, tỉ lệ thay đổi dưới 2% mỗi bước. Xem các ảnh
   `task-20-stand-*` và `task-20-faces-3x.png` (nửa trên).
 - Gõ phím: `typing.webp` lặp 16 × 100 ms khi viết mã hoặc làm việc. Canh theo

@@ -114,7 +114,7 @@ def horizontal_position(frame, name, number, scale):
     x = round(128-center*scale)
     if name == 'stand':
         # The head turns right; ease the eye midpoint toward the first step.
-        x += (-3, -2, 0, 1, 2, 2, 3, 4, 3, 0, -4, -6, -7, -8)[number-2]
+        x += (-3, -2, 0, 1, 2, 2, 3, 4, 3, 0, -4, -3, 0, 2)[number-2]
     return x
 
 
@@ -130,6 +130,8 @@ def normalize(frames, name, placements=None):
         # Ease from the seated eye line to the first walk contact, about the feet.
         t = np.linspace(0, 1, len(frames))
         scales = .82 + (.784-.82)*t*t*(3-2*t)
+        # S14's second placement rounds to 169 × 230, matching walk head width within 2%.
+        scales[-4:] = .783, .779, .768, .7557
     elif name == 'typing':
         scales = [.805] * len(frames)
     else:
@@ -223,7 +225,9 @@ def face_preview(original, fixed, output):
 
 
 def stand_frames(idle, first_step, placements=None):
-    rising = normalize(read('stand')[1:-1], 'stand', placements)
+    # S15 plants the opposite foot; hold S14 for a beat before walk contact.
+    poses = read('stand')[1:14]
+    rising = normalize([*poses, poses[-1].copy()], 'stand', placements)
     return [idle, *rising, first_step]
 
 
