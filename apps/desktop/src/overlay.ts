@@ -24,6 +24,7 @@ const rigClock = new MotionClock(() => performance.now());
 let rigTimer: ReturnType<typeof setTimeout> | undefined;
 let rigRunning = false;
 let rigReady: Promise<boolean> | undefined;
+let rigDecode: AbortController | undefined;
 let rigUnavailable = false;
 let retiringRig = false;
 let lookX: number | null = null;
@@ -41,7 +42,8 @@ const badgeText = {
   disconnected: ['•', 'Mất kết nối'],
 };
 let cache = new LruCache<Promise<HTMLImageElement> | undefined>(2);
-const layerDecodes = new WeakMap<HTMLImageElement, { asset: string; ready: Promise<void> }>();
+let layerDecodes = new WeakMap<HTMLImageElement, { asset: string; ready: Promise<void> }>();
+let staticDecode: { asset: string; controller: AbortController } | undefined;
 let heldClipImage: HTMLImageElement | undefined;
 const gate = new SnapshotGate();
 let active = 0;
@@ -124,33 +126,67 @@ let lastMove: { x: number; time: number } | undefined;
 let tilt = 0;
 let tiltIdle: ReturnType<typeof setTimeout> | undefined;
 
-function withDecodeTimeout<T>(ready: Promise<T>): Promise<T> {
+const decodeCancellations = new Set<() => void>();
+
+function withDecodeTimeout<T>(ready: Promise<T>, signal?: AbortSignal): Promise<T> {
   return new Promise((resolve, reject) => {
-    const timeout = setTimeout(() => reject(new Error('image decode timeout')), 1600);
-    ready.then(value => { clearTimeout(timeout); resolve(value); }, error => { clearTimeout(timeout); reject(error); });
+    const finish = () => { clearTimeout(timeout); decodeCancellations.delete(cancel); signal?.removeEventListener('abort', cancel); };
+    const cancel = () => { finish(); reject(new Error('image decode cancelled')); };
+    const timeout = setTimeout(() => { finish(); reject(new Error('image decode timeout')); }, 1600);
+    decodeCancellations.add(cancel);
+    signal?.addEventListener('abort', cancel, { once: true });
+    if (signal?.aborted) cancel();
+    ready.then(value => { finish(); resolve(value); }, error => { finish(); reject(error); });
   });
 }
 
-function decodeLayer(image: HTMLImageElement, asset: string): Promise<void> {
+function decodeLayer(image: HTMLImageElement, asset: string, signal: AbortSignal): Promise<void> {
   const current = layerDecodes.get(image);
   if (current?.asset === asset) return current.ready;
-  const ready = withDecodeTimeout(image.decode());
+  const ready = withDecodeTimeout(image.decode(), signal);
   layerDecodes.set(image, { asset, ready });
   void ready.catch(() => { if (layerDecodes.get(image)?.ready === ready) layerDecodes.delete(image); });
   return ready;
 }
 
-function preload(asset: string): Promise<HTMLImageElement> {
+const preloadUsers = new WeakMap<Promise<HTMLImageElement>, { controller: AbortController; users: Set<symbol> }>();
+
+function preload(asset: string, signal?: AbortSignal): Promise<HTMLImageElement> {
   const currentCache = cache;
-  const cached = currentCache.get(asset);
-  if (cached) return cached;
-  const image = new Image();
-  image.src = asset;
-  const ready = withDecodeTimeout(image.decode()).then(() => image);
-  currentCache.set(asset, ready);
-  // A failed preload must not poison later foreground decode attempts.
-  void ready.catch(() => { if (currentCache.get(asset) === ready) currentCache.set(asset, undefined); });
-  return ready;
+  let ready = currentCache.get(asset);
+  if (!ready) {
+    const image = new Image();
+    image.src = asset;
+    const controller = new AbortController();
+    ready = withDecodeTimeout(image.decode(), controller.signal).then(() => image);
+    const task = ready;
+    preloadUsers.set(task, { controller, users: new Set() });
+    currentCache.set(asset, task);
+    // A failed preload must not poison later foreground decode attempts.
+    void task.catch(() => { if (currentCache.get(asset) === task) currentCache.set(asset, undefined); });
+    void task.then(() => preloadUsers.delete(task), () => preloadUsers.delete(task));
+  }
+  const task = preloadUsers.get(ready);
+  if (!task) return ready;
+  return new Promise((resolve, reject) => {
+    const user = Symbol();
+    task.users.add(user);
+    const finish = () => {
+      signal?.removeEventListener('abort', cancel);
+      task.users.delete(user);
+    };
+    const cancel = () => {
+      finish();
+      if (!task.users.size) {
+        if (currentCache.get(asset) === ready) currentCache.set(asset, undefined);
+        task.controller.abort();
+      }
+      reject(new Error('image decode cancelled'));
+    };
+    signal?.addEventListener('abort', cancel, { once: true });
+    if (signal?.aborted) cancel();
+    ready.then(value => { finish(); resolve(value); }, error => { finish(); reject(error); });
+  });
 }
 
 type WalkPresentation = 'clip' | 'rig-bob' | 'static-bob';
@@ -163,8 +199,16 @@ let pendingRoam: PendingRoam | undefined;
 let pageRoamCancellation: Promise<void> | undefined;
 let approachCancellation: Promise<boolean> | undefined;
 let arrivalCompletionUntil = -Infinity;
-let approachSit: { clip: ClipView; facing: 'left' | 'right'; loading: boolean } | undefined;
+let approachSit: { clip: ClipView; facing: 'left' | 'right'; loading: boolean; controller: AbortController } | undefined;
+function clearApproachSit() {
+  approachSit?.controller.abort();
+  approachSit = undefined;
+}
 let walkFrame: number | undefined;
+let walkDecode: AbortController | undefined;
+let stateClipDecode: AbortController | undefined;
+let fidgetDecode: AbortController | undefined;
+let menuClipDecode: AbortController | undefined;
 let transitionResolve: ((completed: boolean) => void) | undefined;
 let transitionPlaying = false;
 type RoamListener = { unlisten?: () => void };
@@ -184,7 +228,7 @@ function walkAllowed() {
 }
 
 function suppressWalkPresentation() {
-  approachSit = undefined;
+  clearApproachSit();
   if (pendingRoam) { pendingRoam.present = false; pendingRoam.cancel?.(); }
   stopWalkPresentation();
 }
@@ -209,6 +253,8 @@ function releaseHeldClip() {
 }
 
 function stopWalkPresentation() {
+  walkDecode?.abort();
+  walkDecode = undefined;
   const resolve = transitionResolve;
   transitionResolve = undefined;
   transitionPlaying = false;
@@ -274,10 +320,12 @@ function showWalk(started: RoamStarted) {
     return;
   }
   const began = performance.now();
-  void preload(clip.sheet).then(() => {
+  walkDecode = new AbortController();
+  void preload(clip.sheet, walkDecode.signal).then(() => {
     if (roaming !== started || !root.dataset.walk) return;
     stopRig();
     releaseHeldClip();
+    root.style.setProperty('--walk-facing', started.facing === 'left' ? '-1' : '1');
     root.dataset.walk = 'clip';
     root.classList.remove('anim-walk-bob');
     rigRoot.style.setProperty('background-image', `url(${JSON.stringify(clip.sheet)})`);
@@ -294,7 +342,7 @@ function showWalk(started: RoamStarted) {
     };
     draw(performance.now());
   }).catch(() => {
-    if (roaming !== started) return;
+    if (roaming !== started || !root.dataset.walk) return;
     stopWalkPresentation();
     root.dataset.walk = 'static-bob';
     root.classList.add('anim-walk-bob');
@@ -305,6 +353,8 @@ function showWalk(started: RoamStarted) {
 
 function stopStateClip() {
   stateClipToken++;
+  stateClipDecode?.abort();
+  stateClipDecode = undefined;
   stateClipId = undefined;
   stateClipState = undefined;
   stateClipFailed = false;
@@ -323,7 +373,8 @@ function syncStateClip(id: string | undefined, state: UiSnapshot['state'] | unde
   stateClipId = id;
   stateClipState = state;
   const token = stateClipToken;
-  void preload(clip.sheet).then(() => {
+  stateClipDecode = new AbortController();
+  void preload(clip.sheet, stateClipDecode.signal).then(() => {
     if (token !== stateClipToken) return;
     stopRig();
     releaseHeldClip();
@@ -349,6 +400,8 @@ function syncStateClip(id: string | undefined, state: UiSnapshot['state'] | unde
 
 function stopFidget(redraw = true) {
   fidgetToken++;
+  fidgetDecode?.abort();
+  fidgetDecode = undefined;
   fidgetLoading = false;
   fidget.cancel();
   clearTimeout(fidgetTimer);
@@ -364,6 +417,8 @@ function stopFidget(redraw = true) {
 
 function stopMenuClip(redraw = true) {
   menuClipToken++;
+  menuClipDecode?.abort();
+  menuClipDecode = undefined;
   if (menuClipFrame !== undefined) cancelAnimationFrame(menuClipFrame);
   menuClipFrame = undefined;
   if (!menuClipActive) return;
@@ -402,7 +457,8 @@ function playMenuClip(id: string) {
   const image = new Image();
   menuClipImage = image;
   image.src = clip.sheet;
-  void Promise.all([withDecodeTimeout(image.decode()), cancelled]).then(([, clipFacing]) => {
+  menuClipDecode = new AbortController();
+  void Promise.all([withDecodeTimeout(image.decode(), menuClipDecode.signal), cancelled]).then(([, clipFacing]) => {
     if (token !== menuClipToken) return;
     stopRig();
     releaseHeldClip();
@@ -442,7 +498,8 @@ function syncFidget() {
     if (token !== fidgetToken) return;
     fidgetTimer = undefined;
     fidgetLoading = true;
-    void preload(clip!.sheet).then(() => {
+    fidgetDecode = new AbortController();
+    void preload(clip!.sheet, fidgetDecode.signal).then(() => {
       if (token !== fidgetToken) return;
       fidgetLoading = false;
       stopStateClip();
@@ -505,12 +562,13 @@ function tickProactive() {
   const transition = candidate?.loop_mode === 'once' && duration > 0 && duration < 2500 ? candidate : undefined;
   let usedTransition = false;
   let cancelPreparation!: () => void;
-  const cancelled = new Promise<null>(resolve => { cancelPreparation = () => resolve(null); });
+  const preparationDecode = new AbortController();
+  const cancelled = new Promise<null>(resolve => { cancelPreparation = () => { resolve(null); preparationDecode.abort(); }; });
   request.cancel = cancelPreparation;
   const begin = async (): Promise<RoamStarted | undefined> => {
     if (!transition) return start();
     const decoded = await Promise.race([
-      Promise.all([preload(transition.sheet), preload(walkClip!.sheet)]).then(() => true, () => false), cancelled,
+      Promise.all([preload(transition.sheet, preparationDecode.signal), preload(walkClip!.sheet, preparationDecode.signal)]).then(() => true, () => false), cancelled,
     ]);
     if (decoded === null || pendingRoam !== request || !request.present || !walkAllowed()) return undefined;
     if (!decoded) return start();
@@ -561,7 +619,7 @@ function showArrivalCompletion() {
 }
 
 function clearArrivalCompletion() {
-  approachSit = undefined;
+  clearApproachSit();
   if (pendingRoam) pendingRoam.completeOnArrival = false;
   if (roaming) { roaming.completeOnArrival = false; roaming.pointerCancelled = false; }
   const hadReplay = arrivalCompletionUntil !== -Infinity;
@@ -591,7 +649,7 @@ function onRoamEnded({ generation, reason }: RoamEnded) {
       walkAllowed() && !dragging && !menuClipActive && buttonId === undefined;
     const motion = pack?.motion;
     const clip = sits && motion?.walk_transition ? motion.clips[motion.walk_transition] : undefined;
-    if (clip && !reducedMotion) approachSit = { clip, facing, loading: false };
+    if (clip && !reducedMotion) approachSit = { clip, facing, loading: false, controller: new AbortController() };
     if (reason === 'arrived' && completeOnArrival) showArrivalCompletion();
     else render();
   }
@@ -622,7 +680,14 @@ function stopRig() {
   rigRunning = false;
 }
 
+function cancelRigDecode() {
+  rigDecode?.abort();
+  rigDecode = undefined;
+  rigReady = undefined;
+}
+
 function clearRig() {
+  cancelRigDecode();
   rig.hide();
   rig.clear();
   rigReady = undefined;
@@ -678,10 +743,14 @@ function renderRig(rigLayers: RigLayerView[], current: HTMLElement, place: () =>
     return;
   }
   // Validate later variants as well as the actual images in the hidden rig.
-  rigReady ??= Promise.all([
-    withDecodeTimeout(rig.prepare(rigPose(rigLayers))),
-    ...rigLayers.flatMap(layer => Object.values(layer.variants)).map(preload),
-  ]).then(() => true, () => false);
+  if (!rigReady) {
+    rigDecode = new AbortController();
+    const signal = rigDecode.signal;
+    rigReady = Promise.all([
+      withDecodeTimeout(rig.prepare(rigPose(rigLayers)), signal),
+      ...rigLayers.flatMap(layer => Object.values(layer.variants)).map(asset => preload(asset, signal)),
+    ]).then(() => true, () => false);
+  }
   void rigReady.then(ready => {
     if (generation !== request) return;
     if (!ready) {
@@ -706,6 +775,12 @@ function renderRig(rigLayers: RigLayerView[], current: HTMLElement, place: () =>
     if (current.hidden) land();
     else requestArtSwap(current, rigRoot, '', land, request);
   });
+}
+
+function cancelStaticDecode() {
+  staticDecode?.controller.abort();
+  staticDecode = undefined;
+  layerDecodes = new WeakMap();
 }
 
 function render() {
@@ -743,12 +818,13 @@ function render() {
     current.className = current === rigRoot ? '' : currentAnimation;
     syncBodyEffect(current);
   }
-  if (!visibleWindow() || !snapshot) return;
+  if (!visibleWindow() || !snapshot) { cancelStaticDecode(); return; }
   const modeText = modeLabel(snapshot.source, snapshot.state, scale);
   glow.hidden = !showBusyGlow(snapshot.source, snapshot.state);
   mode.textContent = modeText;
   mode.hidden = !modeText;
-  if (!pose) return;
+  if (!pose) { cancelStaticDecode(); return; }
+  if (staticDecode && staticDecode.asset !== pose.asset) cancelStaticDecode();
   const finishGrowthSwap = (seen: boolean) => {
     if (!growthSwap) return;
     pendingGrowthSwap = undefined;
@@ -765,26 +841,26 @@ function render() {
     } else delete root.dataset.dock;
   };
   if (approachSit && snapshot.state === 'idle' && performance.now() >= arrivalCompletionUntil &&
-      (!usesRig(pack, pose, reducedMotion) || retiringRig || rigUnavailable)) approachSit = undefined;
+      (!usesRig(pack, pose, reducedMotion) || retiringRig || rigUnavailable)) clearApproachSit();
   if (approachSit && snapshot.state === 'idle' && usesRig(pack, pose, reducedMotion) && !retiringRig && !rigUnavailable && !dragging && !menuClipActive && buttonId === undefined) {
     const sit = approachSit;
     if (!sit.loading) {
       sit.loading = true;
-      void preload(sit.clip.sheet).then(() => {
+      void preload(sit.clip.sheet, sit.controller.signal).then(() => {
         if (approachSit !== sit) return;
         const nextPose = director.pick(new Date(), reducedMotion);
         if (!snapshot || snapshot.state !== 'idle' || !visibleWindow() || !nextPose || !usesRig(pack, nextPose, reducedMotion) || !walkAllowed() || dragging || menuClipActive || buttonId !== undefined) {
-          approachSit = undefined;
+          clearApproachSit();
           render();
           return;
         }
-        approachSit = undefined;
+        clearApproachSit();
         void playWalkTransition(sit.clip, sit.facing, true).then(completed => {
           if (!completed) return;
           stopWalkPresentation();
           render();
         });
-      }).catch(() => { if (approachSit === sit) { approachSit = undefined; render(); } });
+      }).catch(() => { if (approachSit === sit) { clearApproachSit(); render(); } });
     }
     place();
     showBadge(pose.badge);
@@ -798,16 +874,19 @@ function render() {
   const rigLayers = pack?.motion?.rig?.layers;
   const walkingWithRig = document.documentElement.dataset.walk === 'rig-bob' && !growthSwap;
   if (rigLayers?.length && !retiringRig && !rigUnavailable && (walkingWithRig || usesRig(pack, pose, reducedMotion))) {
+    cancelStaticDecode();
     renderRig(rigLayers, current, place, pose.badge, request);
     return;
   }
   // Freeze the last rig frame until the decoded static pose lands, avoiding an empty frame.
+  cancelRigDecode();
   stopRig();
   const attention = pose.state === 'waiting' || pose.state === 'error' || pose.state === 'disconnected' ? pose.state : null;
   const settle = pose.settle && pose.animation !== 'none' ? ' anim-settle' : '';
   const animation = `anim-${pose.animation}${settle}`;
   const visible = layers[active];
   if (current === visible && visible.getAttribute('src') === pose.asset && !visible.hidden) {
+    cancelStaticDecode();
     swapper.cancel();
     place();
     showBadge(pose.badge);
@@ -821,13 +900,15 @@ function render() {
   // The attention cue follows the new state even while the old art is visible.
   showBadge(attention);
   const next = layers[1 - active];
-  void preload(pose.asset).catch(() => {}).then(async () => {
+  staticDecode ??= { asset: pose.asset, controller: new AbortController() };
+  const signal = staticDecode.controller.signal;
+  void preload(pose.asset, signal).catch(() => {}).then(async () => {
     if (generation !== request) return;
     if (next.getAttribute('src') !== pose.asset) {
       layerDecodes.delete(next);
       next.src = pose.asset;
     }
-    await decodeLayer(next, pose.asset);
+    await decodeLayer(next, pose.asset, signal);
     if (generation !== request) return;
     const land = () => {
       if (generation !== request) return;
@@ -849,7 +930,6 @@ function render() {
   }).catch(() => {
     if (generation !== request) return;
     swapper.cancel();
-    if (current !== rigRoot) visible.hidden = true;
     showBadge(attention ?? 'error');
     const message = 'Không hiển thị được ảnh nhân vật';
     showStatus(message);
@@ -1020,6 +1100,10 @@ function syncVisibility() {
 document.addEventListener('visibilitychange', syncVisibility);
 globalThis.addEventListener?.('pagehide', () => {
   pageSuspended = true;
+  for (const cancel of decodeCancellations) cancel();
+  cache = new LruCache<Promise<HTMLImageElement> | undefined>(2);
+  cancelStaticDecode();
+  cancelRigDecode();
   if (pendingRoam || roaming) {
     const cancellation = invoke<void>('cancel_roam').catch(() => {});
     pageRoamCancellation = cancellation;

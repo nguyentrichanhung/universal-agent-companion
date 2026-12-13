@@ -24,7 +24,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it('retires the previous pose and shows the error badge when decoding fails', async () => {
+it('keeps the previous pose and shows the error badge when decoding fails', async () => {
   const broken = 'broken.png';
   class ImageStub {
     src = '';
@@ -64,7 +64,7 @@ it('retires the previous pose and shows the error badge when decoding fails', as
     update({ payload: { ...previous, seq: 2, state: 'error' } });
     await vi.waitFor(() => expect(status.hidden).toBe(false));
     expect(badge).toMatchObject({ hidden: false, dataset: { kind: 'error' } });
-    expect(layers.every((layer) => layer.hidden)).toBe(true);
+    expect(layers.some((layer) => !layer.hidden && layer.src === view.states.completed.asset_url)).toBe(true);
     expect(error).toHaveBeenCalled();
   } finally {
     error.mockRestore();
@@ -516,7 +516,7 @@ it.each(['waiting', 'error', 'disconnected'] as const)('unpeeks and shows %s whi
     reject(new Error('decode failed'));
     await vi.waitFor(() => expect(status.hidden).toBe(false));
   }
-  expect(layers.every((layer) => layer.hidden)).toBe(true);
+  expect(layers.some((layer) => !layer.hidden && layer.src === 'peek.png')).toBe(true);
   expect(badge).toMatchObject({ hidden: false, dataset: { kind: state } });
 });
 

@@ -1308,12 +1308,11 @@ it.each(['drag', 'menu', 'pagehide'] as const)('stops the post-approach sit-down
   expect(ctx.frames.has(ctx.sitFrame)).toBe(false);
   expect(cancelAnimationFrame).toHaveBeenCalledWith(ctx.sitFrame);
   expect(ctx.root.dataset).not.toHaveProperty('walk');
-  if (interrupt !== 'menu') expect(ctx.frames.size).toBe(0);
-  else {
+  if (interrupt === 'menu') {
     await vi.waitFor(() => expect(ctx.root.dataset).toHaveProperty('menuClip', 'clip'));
     expect(ctx.frames.has(ctx.sitFrame)).toBe(false);
     expect(ctx.frames.size).toBe(1); // The menu clip owns its separate frame.
-  }
+  } else expect(ctx.frames.size).toBe(0);
 });
 
 it('replaces the cancelled post-approach sit-down RAF with the coding clip RAF', async () => {
@@ -1565,4 +1564,193 @@ it('holds the last fidget frame while idle art decodes', async () => {
   expect(root.dataset).toHaveProperty('heldClip', 'other');
   gate.resolve();
   await vi.waitFor(() => expect(root.dataset).not.toHaveProperty('heldClip'));
+});
+
+it('does not restart a cancelled walk when its sheet times out and clears the deadline', async () => {
+  const gate = Promise.withResolvers<void>();
+  const { root, emit, snapshot, director, roam } = await setup(walkPack, undefined, 'silent', src => src === 'walk.png' ? gate.promise : Promise.resolve());
+  const realTimeout = globalThis.setTimeout;
+  const deadlines: { callback: () => void; handle: ReturnType<typeof setTimeout> }[] = [];
+  vi.spyOn(globalThis, 'setTimeout').mockImplementation(((callback: () => void, delay?: number) => {
+    const handle = realTimeout(callback, delay);
+    if (delay === 1600) deadlines.push({ callback, handle });
+    return handle;
+  }) as typeof setTimeout);
+  const clear = vi.spyOn(globalThis, 'clearTimeout');
+  director.mockReturnValueOnce({ kind: 'wander' }); roam.mockResolvedValueOnce(started(140)); tick();
+  await vi.waitFor(() => expect(root.dataset).toHaveProperty('walk', 'static-bob'));
+  const walkDeadline = deadlines.at(-1)!;
+  emit('snapshot', { ...snapshot, seq: 2, state: 'working' });
+  expect(clear).toHaveBeenCalledWith(walkDeadline.handle);
+  const adds = vi.mocked(root.classList.add).mock.calls.length;
+  walkDeadline.callback();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  expect(root.dataset).not.toHaveProperty('walk');
+  expect(root.classList.add).toHaveBeenCalledTimes(adds);
+  gate.resolve();
+});
+
+it('keeps the previous static image visible when the next static image times out', async () => {
+  const { layers, emit, snapshot } = await setup();
+  const visible = layers.find(layer => !layer.hidden)!;
+  const gate = Promise.withResolvers<void>();
+  for (const layer of layers) if (layer !== visible) layer.decode = () => gate.promise;
+  const realTimeout = globalThis.setTimeout;
+  const deadlines: (() => void)[] = [];
+  vi.spyOn(globalThis, 'setTimeout').mockImplementation(((fn: () => void, delay?: number) => {
+    if (delay === 1600) deadlines.push(fn);
+    return realTimeout(fn, delay);
+  }) as typeof setTimeout);
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  emit('snapshot', { ...snapshot, seq: 2, state: 'coding' });
+  await vi.waitFor(() => expect(deadlines.length).toBeGreaterThan(0));
+  await vi.waitFor(() => expect(layers.some(layer => layer.src === base.states.coding.asset_url)).toBe(true));
+  deadlines.at(-1)!();
+  await vi.waitFor(() => expect(console.error).toHaveBeenCalled());
+  expect(visible.hidden).toBe(false);
+  gate.resolve();
+});
+
+it('keeps the new walk facing when releasing a held menu frame', async () => {
+  const menuPack: PackView = { ...walkPack, interactions: { ...base.interactions,
+    menu: [{ id: 'dance', label: 'Múa', poses: [], clip: 'walk' }] } };
+  const time = vi.spyOn(performance, 'now').mockReturnValue(1000);
+  const gate = Promise.withResolvers<void>();
+  let blockWalk = false;
+  const { root, layers, emit, director, roam } = await setup(menuPack, undefined, 'silent', src => blockWalk && src === 'walk.png' ? gate.promise : Promise.resolve());
+  emit('pose-menu', 'dance');
+  await vi.waitFor(() => expect(root.dataset).toHaveProperty('menuClip', 'clip'));
+  const staticGate = Promise.withResolvers<void>();
+  for (const layer of layers) layer.decode = () => staticGate.promise;
+  time.mockReturnValue(1200); vi.mocked(requestAnimationFrame).mock.calls.at(-1)![0](1200);
+  expect(root.dataset).toHaveProperty('heldClip', 'menu');
+  blockWalk = true;
+  director.mockReturnValueOnce({ kind: 'wander' }); roam.mockResolvedValueOnce(started(141)); tick();
+  await vi.waitFor(() => expect(root.dataset).toHaveProperty('walk', 'static-bob'));
+  gate.resolve();
+  await vi.waitFor(() => expect(root.dataset).toHaveProperty('walk', 'clip'));
+  const facing = vi.mocked(root.style.setProperty).mock;
+  const setIndex = facing.calls.findLastIndex(([name]) => name === '--walk-facing');
+  const removeIndex = vi.mocked(root.style.removeProperty).mock.calls.findLastIndex(([name]) => name === '--walk-facing');
+  expect(facing.calls[setIndex]).toEqual(['--walk-facing', '-1']);
+  expect(facing.invocationCallOrder[setIndex]).toBeGreaterThan(vi.mocked(root.style.removeProperty).mock.invocationCallOrder[removeIndex]);
+  staticGate.resolve();
+});
+
+it('clears outstanding decode deadlines on pagehide and can decode again after pageshow', async () => {
+  const { layers, emit, snapshot, pageEvents } = await setup();
+  const gate = Promise.withResolvers<void>();
+  const visible = layers.find(layer => !layer.hidden)!;
+  for (const layer of layers) if (layer !== visible) layer.decode = () => gate.promise;
+  const realTimeout = globalThis.setTimeout;
+  const deadlines: ReturnType<typeof setTimeout>[] = [];
+  vi.spyOn(globalThis, 'setTimeout').mockImplementation(((fn: () => void, delay?: number) => {
+    const handle = realTimeout(fn, delay);
+    if (delay === 1600) deadlines.push(handle);
+    return handle;
+  }) as typeof setTimeout);
+  const clear = vi.spyOn(globalThis, 'clearTimeout');
+  emit('snapshot', { ...snapshot, seq: 2, state: 'coding' });
+  await vi.waitFor(() => expect(layers.some(layer => layer.src === base.states.coding.asset_url)).toBe(true));
+  const deadline = deadlines.at(-1)!;
+  pageEvents.get('pagehide')!({ persisted: true });
+  expect(clear).toHaveBeenCalledWith(deadline);
+  gate.resolve();
+  pageEvents.get('pageshow')!({ persisted: true });
+  await vi.waitFor(() => expect(layers.some(layer => !layer.hidden && layer.src === base.states.coding.asset_url)).toBe(true));
+});
+
+it('clears the menu decode deadline when the menu clip is cancelled', async () => {
+  const menuPack: PackView = { ...walkPack, interactions: { ...base.interactions,
+    menu: [{ id: 'dance', label: 'Múa', poses: [], clip: 'walk' }] } };
+  const gate = Promise.withResolvers<void>();
+  const { emit, root, domListeners } = await setup(menuPack, undefined, 'silent', src => src === 'walk.png' ? gate.promise : Promise.resolve());
+  const realTimeout = globalThis.setTimeout;
+  const deadlines: ReturnType<typeof setTimeout>[] = [];
+  vi.spyOn(globalThis, 'setTimeout').mockImplementation(((fn: () => void, delay?: number) => {
+    const handle = realTimeout(fn, delay);
+    if (delay === 1600) deadlines.push(handle);
+    return handle;
+  }) as typeof setTimeout);
+  const clear = vi.spyOn(globalThis, 'clearTimeout');
+  emit('pose-menu', 'dance');
+  await vi.waitFor(() => expect(deadlines.length).toBeGreaterThan(0));
+  const deadline = deadlines[0];
+  domListeners.get('pointerdown')!({ target: root, isTrusted: true, button: 0, screenX: 0, screenY: 0 });
+  expect(clear).toHaveBeenCalledWith(deadline);
+  gate.resolve();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  expect(root.dataset).not.toHaveProperty('menuClip');
+});
+
+it('clears a superseded static decode deadline without reporting an error', async () => {
+  const { layers, emit, snapshot } = await setup();
+  const gate = Promise.withResolvers<void>();
+  const target = layers.find(layer => layer.hidden)!;
+  target.decode = vi.fn(() => target.src === base.states.coding.asset_url ? gate.promise : Promise.resolve());
+  const realTimeout = globalThis.setTimeout;
+  const deadlines: ReturnType<typeof setTimeout>[] = [];
+  vi.spyOn(globalThis, 'setTimeout').mockImplementation(((fn: () => void, delay?: number) => {
+    const handle = realTimeout(fn, delay);
+    if (delay === 1600) deadlines.push(handle);
+    return handle;
+  }) as typeof setTimeout);
+  const clear = vi.spyOn(globalThis, 'clearTimeout');
+  const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+  emit('snapshot', { ...snapshot, seq: 2, state: 'coding' });
+  await vi.waitFor(() => expect(target.src).toBe(base.states.coding.asset_url));
+  const deadline = deadlines.at(-1)!;
+  emit('snapshot', { ...snapshot, seq: 3, state: 'working' });
+  expect(clear).toHaveBeenCalledWith(deadline);
+  await vi.waitFor(() => expect(layers.some(layer => !layer.hidden && layer.src === base.states.working.asset_url)).toBe(true));
+  expect(error).not.toHaveBeenCalled();
+  gate.resolve();
+});
+
+it('does not restart cancelled walk when a shared sheet later times out', async () => {
+  const gate = Promise.withResolvers<void>();
+  const pack: PackView = { ...walkPack, states: { ...walkPack.states,
+    completed: { ...walkPack.states.completed, asset_url: 'walk.png' },
+    working: { ...walkPack.states.working, asset_url: 'walk.png' },
+  } };
+  const { root, images, emit, snapshot, director, roam } = await setup(pack, undefined, 'silent', src => src === 'walk.png' ? gate.promise : Promise.resolve());
+  const realTimeout = globalThis.setTimeout;
+  const deadlines: { callback: () => void; handle: ReturnType<typeof setTimeout> }[] = [];
+  vi.spyOn(globalThis, 'setTimeout').mockImplementation(((callback: () => void, delay?: number) => {
+    const handle = realTimeout(callback, delay);
+    if (delay === 1600) deadlines.push({ callback, handle });
+    return handle;
+  }) as typeof setTimeout);
+  const clear = vi.spyOn(globalThis, 'clearTimeout');
+  emit('snapshot', { ...snapshot, seq: 2, state: 'completed' });
+  await vi.waitFor(() => expect(images.some(image => image.src === 'walk.png')).toBe(true));
+  const deadline = deadlines.at(-1)!;
+  director.mockReturnValueOnce({ kind: 'approach' }); roam.mockResolvedValueOnce(started(142)); tick();
+  await vi.waitFor(() => expect(root.dataset).toHaveProperty('walk', 'static-bob'));
+  emit('snapshot', { ...snapshot, seq: 3, state: 'working' });
+  expect(clear).not.toHaveBeenCalledWith(deadline.handle);
+  deadline.callback();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  expect(root.dataset).not.toHaveProperty('walk');
+  gate.resolve();
+});
+
+it('clears preparation decode deadlines when a pending roam is cancelled', async () => {
+  const gate = Promise.withResolvers<void>();
+  const { emit, snapshot, director } = await setup(approachTransitionPack, undefined, 'silent', src => src === 'stand.png' || src === 'walk.png' ? gate.promise : Promise.resolve());
+  const realTimeout = globalThis.setTimeout;
+  const deadlines: ReturnType<typeof setTimeout>[] = [];
+  vi.spyOn(globalThis, 'setTimeout').mockImplementation(((fn: () => void, delay?: number) => {
+    const handle = realTimeout(fn, delay);
+    if (delay === 1600) deadlines.push(handle);
+    return handle;
+  }) as typeof setTimeout);
+  const clear = vi.spyOn(globalThis, 'clearTimeout');
+  director.mockReturnValueOnce({ kind: 'wander' }); tick();
+  await vi.waitFor(() => expect(deadlines.length).toBeGreaterThanOrEqual(2));
+  const preparationDeadlines = deadlines.slice(-2);
+  emit('snapshot', { ...snapshot, seq: 2, state: 'working' });
+  for (const deadline of preparationDeadlines) expect(clear).toHaveBeenCalledWith(deadline);
+  expect(invoke).not.toHaveBeenCalledWith('prepare_roam', expect.anything());
+  gate.resolve();
 });
