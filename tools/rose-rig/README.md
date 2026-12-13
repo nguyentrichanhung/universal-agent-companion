@@ -53,11 +53,13 @@ Bảng khung, GIF nền sáng/tối, năm phương án đi bộ và ảnh mép 3
 - Tách theo trọng tâm các vùng alpha liên thông; giữ cả chi tiết rời. Riêng
   `walk-1` có cầu alpha rất mờ giữa ô 4 và 8 nên ngắt tại hàng 311 trước khi tách.
   Giảm nhiễu, lấy màu mép từ bên trong, ghi chênh lệch RGB da/váy/tóc mỗi khung
-  và bù màu chung tối đa 6/255 mỗi kênh. Chỉ dùng một tỉ lệ cho mỗi chuỗi.
+  và bù màu chung tối đa 6/255 mỗi kênh. Đi bộ dùng một tỉ lệ cố định.
 - Đi bộ: `DEFAULT_WALK` chọn bản `walk`, căn theo tâm đầu. Lưới 4 × 4 ô 256 px,
   16 khung × 60 ms. Chờ duyệt G-R2: `motion.walk` vẫn `null`, dùng `rig-bob`.
 - Múa lân: nối bốn tấm theo thứ tự hàng, căn theo dép; lưới 8 × 8 ô 256 px,
-  64 khung × 83 ms. Chừa khoảng cho sừng và cú nhảy khung 31. Khung 1, 63 và
+  64 khung × 83 ms. Từ khung 2–10, thu nhỏ dần quanh chân theo đường cong
+  `smoothstep` để chừa khoảng cho sừng và cú nhảy khung 31. Giữ nguyên tỉ lệ
+  đến khung 54, rồi tăng dần về cỡ nghỉ ở khung 62. Khung 1, 63 và
   64 có nền trắng dính vào tóc nên thay bằng đúng ảnh nghỉ dựng từ rig.
 - `fidget.py` vẫn dựng cử động chân khi ngồi từ rig, độc lập với hai chuỗi trên.
   Chạy `python3 tools/rose-rig/fidget.py` khi cần tạo lại chuỗi này.

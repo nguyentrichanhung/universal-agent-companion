@@ -30,6 +30,28 @@ class SheetTest(unittest.TestCase):
         self.assertNotEqual(frames[15].tobytes(), frames[16].tobytes())
         self.assertTrue(all(frames[i].tobytes() == frames[0].tobytes() for i in (62, 63)))
 
+        # Mean opaque width over the eye-height band, ignoring gaps between curls.
+        def head_width(index, eye_y):
+            band = np.asarray(frames[index])[eye_y-10:eye_y+11, :, 3]
+            return (band >= 200).sum(axis=1).mean()
+
+        idle = head_width(0, 120)
+        for index, y in ((1, 108), (2, 133), (61, 108)):
+            with self.subTest(frame=index+1):
+                self.assertAlmostEqual(head_width(index, y), idle, delta=.03*idle)
+
+    def test_lion_eases_at_most_two_percent_per_frame(self):
+        scales = np.array([sheets.lion_scale(i) for i in range(1, 65)])
+        self.assertLessEqual(abs(np.diff(scales)/scales[:-1]).max(), .02)
+        self.assertEqual(scales[0], scales[-1])
+        self.assertGreater(scales[1], scales[9])
+        self.assertTrue(np.all(scales[9:54] == scales[9]))
+        # Check actual horizontal and vertical zoom after rounding to whole pixels.
+        shapes = np.array([f.shape[:2] for i in range(1, 5) for f in sheets.read(f'lion-{i}')])
+        applied = np.rint(shapes*scales[:, None])/shapes
+        zoom = applied[1:62]  # 1, 63 and 64 are exact idle, not resized sources.
+        self.assertLessEqual(abs(np.diff(zoom, axis=0)/zoom[:-1]).max(), .02)
+
     def test_all_walk_candidates_keep_the_same_baseline(self):
         for name in sheets.WALKS:
             with self.subTest(name=name):

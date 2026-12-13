@@ -83,20 +83,27 @@ def clean(frame, target, label):
     frame[edge, :3] = frame[tuple(indices[:, edge])][:, :3]
 
 
+def lion_scale(number):
+    # Match the seated head at eye height. The 216 px pose at 31 needs a 10 px hop.
+    seated, dance = 1.24, 242 / 216
+    # Lead by a quarter frame so rounding widths at 5→6 still keeps zoom below 2%.
+    t = max(0, min(1, (number-1.75)/8.25, (62-number)/8))
+    return seated + (dance-seated) * t*t*(3-2*t)
+
+
 def normalize(frames, name):
     walk = name != 'lion'
     source = check.SOURCE.with_name('dsh-whale-state-work-meeting.webp') if walk else check.SOURCE
     with Image.open(source) as image:
         target = palette(np.asarray(image))
-    # Match the original 240 px silhouette, capped by the tallest pose (including horn).
-    reference = frames if walk else frames[:6]
-    scale = min(242 / np.median([len(f) for f in reference]), 252 / max(map(len, frames)))
-    if not walk:
-        # Frame 31 is nine source pixels off the ground; leave space for the hop.
-        scale = min(scale, 242 / len(frames[30]))
-    logging.info(f'{name}: scale {scale:.5f}')
+    if walk:
+        scale = min(242 / np.median([len(f) for f in frames]), 252 / max(map(len, frames)))
+        scales = [scale] * len(frames)
+    else:
+        scales = [lion_scale(number) for number in range(2, 63)]
     output = []
-    for number, frame in enumerate(frames, 1):
+    for number, (frame, scale) in enumerate(zip(frames, scales, strict=True), 1 if walk else 2):
+        logging.info(f'{name} {number}: scale {scale:.5f}')
         clean(frame, target, f'{name} {number}')
         h, w = frame.shape[:2]
         # The upper head is insensitive to trailing hair. For the dance, lock the
@@ -127,10 +134,9 @@ def normalize(frames, name):
 
 
 def lion_frames(idle):
-    frames = normalize([f for i in range(1, 5) for f in read(f'lion-{i}')], 'lion')
+    frames = [f for i in range(1, 5) for f in read(f'lion-{i}')]
     # Frames 1, 63, 64 are the seated reference with a baked white sticker backing.
-    frames[0] = frames[-2] = frames[-1] = idle
-    return frames
+    return [idle, *normalize(frames[1:-2], 'lion'), idle, idle]
 
 
 def save_sheet(frames, path):
