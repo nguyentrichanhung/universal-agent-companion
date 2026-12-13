@@ -108,6 +108,14 @@
         "loop_mode": "loop",
         "anchor": [0.5, 0.98]
       },
+      "stand": {
+        "sheet": "assets/clips/stand.webp",
+        "columns": 4,
+        "frames": 7,
+        "durations_ms": [83, 83, 83, 83, 83, 83, 83],
+        "loop_mode": "once",
+        "anchor": [0.5, 0.98]
+      },
       "lion-dance": {
         "sheet": "assets/clips/lion-dance.webp",
         "columns": 8,

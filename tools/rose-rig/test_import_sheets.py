@@ -69,6 +69,21 @@ class SheetTest(unittest.TestCase):
         zoom = applied[1:62]  # 1, 63 and 64 are exact idle, not resized sources.
         self.assertLessEqual(abs(np.diff(zoom, axis=0)/zoom[:-1]).max(), .02)
 
+    def test_stand_bridges_idle_and_walk_with_bounded_zoom_in_both_directions(self):
+        idle = sheets.idle_frame()
+        walk = sheets.normalize(sheets.read(sheets.DEFAULT_WALK), sheets.DEFAULT_WALK)
+        placements = {}
+        stand = sheets.stand_frames(idle, walk[0], placements=placements)
+        self.assertEqual(len(stand), 7)
+        self.assertEqual(stand[0].tobytes(), idle.tobytes())
+        self.assertEqual(stand[-1].tobytes(), walk[0].tobytes())
+        self.assertTrue(all(frame.getbbox()[3] == 254 for frame in stand))
+        shapes = np.array([f.shape[:2][::-1] for f in sheets.read('lion-1')[1:6]])
+        sizes = np.array([placements[n][2] for n in range(2, 7)])
+        zoom = sizes / shapes
+        for order in (zoom, zoom[::-1]):
+            self.assertLessEqual(abs(np.diff(order, axis=0)/order[:-1]).max(), .02)
+
     def test_all_walk_candidates_keep_the_same_baseline(self):
         for name in sheets.WALKS:
             with self.subTest(name=name):

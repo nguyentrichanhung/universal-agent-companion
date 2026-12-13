@@ -92,13 +92,16 @@ def lion_scale(number):
 
 
 def normalize(frames, name, placements=None):
-    walk = name != 'lion'
+    walk = name in WALKS
     source = check.SOURCE.with_name('dsh-whale-state-work-meeting.webp') if walk else check.SOURCE
     with Image.open(source) as image:
         target = palette(np.asarray(image))
     if walk:
         scale = min(242 / np.median([len(f) for f in frames]), 252 / max(map(len, frames)))
         scales = [scale] * len(frames)
+    elif name == 'stand':
+        # Calibrated to the walk's 242 px height, including rounding in reverse.
+        scales = [1.229, 1.208, 1.186, 1.165, 1.144]
     else:
         scales = [lion_scale(number) for number in range(2, 63)]
     output = []
@@ -125,7 +128,10 @@ def normalize(frames, name, placements=None):
             ink = cv2.erode(np.where(rgba[..., 3:] >= 200, rgba[..., :3], 255), np.ones((3, 3), np.uint8))
             rgba[halo, :3] = ink[halo]
         x = round(128-center*scale)
-        y = 254-len(rgba) - (10 if not walk and number == 31 else 0)
+        if name == 'stand':
+            # Ease the weight toward the leading sandal as Rose straightens.
+            x += (0, 0, 1, 5, 10)[number-2]
+        y = 254-len(rgba) - (10 if name == 'lion' and number == 31 else 0)
         assert x >= 2 and x + size[0] <= 254 and y >= 2, (name, number, x, y, size)
         if placements is not None:
             placements[number] = (x, y, size)
@@ -188,8 +194,14 @@ def face_preview(original, fixed, output):
     strip.save(output / 'task-18b-faces-3x.png')
 
 
+def stand_frames(idle, first_step, placements=None):
+    # Frame 7 already shows the red lion cloth. End on the actual walk contact.
+    rising = normalize(read('lion-1')[1:6], 'stand', placements)
+    return [idle, *rising, first_step]
+
+
 def save_sheet(frames, path):
-    columns = 4 if len(frames) == 16 else 8
+    columns = 4 if len(frames) <= 16 else 8
     side = 256 * columns
     sheet = Image.new('RGBA', (side, side))
     for index, frame in enumerate(frames):
@@ -209,6 +221,19 @@ def gif(frames, color, duration, path):
     # GIF timestamps are in centiseconds. Round cumulative times, not each frame.
     times = np.rint(np.arange(len(frames)+1)*duration/10).astype(int)*10
     images[0].save(path, save_all=True, append_images=images[1:], duration=np.diff(times).tolist(), loop=0)
+
+
+def stand_previews(stand, walk, output):
+    dark = '#302933'
+    save_sheet(stand, check.PACK / 'assets/clips/stand.webp')
+    for label, color in [('light', '#f7f6f2'), ('dark', dark)]:
+        gif(stand, color, 83, output / f'task-19-stand-{label}.gif')
+    for label, frames, side in [('frames', stand, 256),
+                                ('strip', stand + walk[:4] + stand[::-1], 128)]:
+        strip = Image.new('RGB', (side*len(frames), side), dark)
+        for i, frame in enumerate(frames):
+            strip.paste(backdrop(frame, dark).resize((side, side)), (i*side, 0))
+        strip.save(output / f'task-19-stand-{label}.png')
 
 
 def walk_metrics(frames):
@@ -233,7 +258,9 @@ def main(output):
         for i, frame in enumerate(frames):
             strips.paste(backdrop(frame, dark).resize((128, 128)), (100+128*i, 128*row))
     strips.save(output / 'task-18-walk-candidates.png')
-    lion = lion_frames(idle_frame(), output=output)
+    idle = idle_frame()
+    stand_previews(stand_frames(idle, walk[0]), walk, output)
+    lion = lion_frames(idle, output=output)
     for label, clip, frames, ms in [('walk', 'walk', walk, 60), ('lion', 'lion-dance', lion, 83)]:
         sheet = save_sheet(frames, check.PACK / f'assets/clips/{clip}.webp')
         backdrop(sheet, dark).save(output / f'task-18-{label}-frames.png')

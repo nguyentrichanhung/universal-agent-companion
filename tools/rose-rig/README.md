@@ -46,7 +46,7 @@ python3 tools/rose-rig/check.py
 python3 -m unittest discover -s tools/rose-rig -p 'test_*.py'
 ```
 
-`import_sheets.py` ghi đè hai WebP trong `characters/rose-chibi/assets/clips/`.
+`import_sheets.py` ghi đè ba WebP trong `characters/rose-chibi/assets/clips/`.
 Bảng khung, GIF nền sáng/tối, năm phương án đi bộ và ảnh mép 3× ghi vào
 `captures/` như trên (đối số thư mục chỉ đổi đích ảnh xem trước).
 
@@ -57,6 +57,10 @@ Bảng khung, GIF nền sáng/tối, năm phương án đi bộ và ảnh mép 3
 - Đi bộ: `DEFAULT_WALK` chọn bản `walk`, căn theo tâm đầu. Lưới 4 × 4 ô 256 px,
   16 khung × 60 ms. Chủ dự án đã duyệt G-R2 ngày 13/12/2026; manifest bật
   chuỗi này bằng `motion.walk: "walk"`.
+- Đứng dậy: `stand.webp` dùng ảnh nghỉ, khung 2–6 của tấm lân đầu tiên
+  (khung 7 đã lộ vải đỏ), rồi khung đầu đi bộ. Phát một lượt 7 × 83 ms,
+  đọc ngược để ngồi xuống. Đáy chân giữ ở hàng 253, tỉ lệ thay đổi dưới 2%
+  mỗi bước. Xem `task-19-stand-frames.png`, `task-19-stand-strip.png` và hai GIF.
 - Múa lân: nối bốn tấm theo thứ tự hàng, căn theo dép; lưới 8 × 8 ô 256 px,
   64 khung × 83 ms. Từ khung 2–10, thu nhỏ dần quanh chân theo đường cong
   `smoothstep` để chừa khoảng cho sừng và cú nhảy khung 31. Giữ nguyên tỉ lệ
@@ -65,10 +69,10 @@ Bảng khung, GIF nền sáng/tối, năm phương án đi bộ và ảnh mép 3
   Khung 21, 26, 27 và 28 dùng lại tư thế có mắt rõ. Với miệng bị chồng nét,
   lấy nụ cười ở khung 17, 41 hoặc 42 theo hướng nghiêng đầu, chỉ dịch chuyển
   và làm mềm mép. Xem `task-18b-faces-3x.png` (A: trước, B: sau).
-- `fidget.py` vẫn dựng cử động chân khi ngồi từ rig, độc lập với hai chuỗi trên.
+- `fidget.py` vẫn dựng cử động chân khi ngồi từ rig, độc lập với ba chuỗi trên.
   Chạy `python3 tools/rose-rig/fidget.py` khi cần tạo lại chuỗi này.
 
 `check.py` kiểm lỗ, độ đục, quầng sáng, hàng chân trụ 253 (243 khi nhảy),
-khoảng trống mép, khớp ảnh nghỉ, thời lượng và tái tạo hai WebP giống từng byte.
-Rig + đi bộ + cử động chân chiếm 13 MiB giải nén (giới hạn 24 MiB).
+khoảng trống mép, khớp ảnh nghỉ và bước đầu, thời lượng và tái tạo ba WebP giống từng byte.
+Rig + đi bộ + đứng dậy + cử động chân chiếm 17 MiB giải nén (giới hạn 24 MiB).
 Sheet lân chiếm riêng 16 MiB khi phát.

@@ -36,7 +36,7 @@ class ClipDefectsTest(unittest.TestCase):
                         check.check_fidget({**clip, "sheet": "defect.webp"}, 253)
 
     def test_imports_reject_wrong_grid_timing_or_format(self):
-        for name in ("walk", "lion-dance"):
+        for name in ("walk", "stand", "lion-dance"):
             clip = self.clips[name]
             for override, error in (({"columns": 9}, "grid"), ({"frames": 65}, "grid"),
                                     ({"durations_ms": [20]*clip["frames"]}, "playback timing")):
@@ -48,7 +48,7 @@ class ClipDefectsTest(unittest.TestCase):
                     check.check_import(name, {**clip, "sheet": "wrong.webp"}, self.idle)
 
     def test_imports_reject_damaged_frames(self):
-        for name in ("walk", "lion-dance"):
+        for name in ("walk", "stand", "lion-dance"):
             with Image.open(check.PACK / self.clips[name]["sheet"]) as sheet:
                 original = np.array(sheet.crop((256, 0, 512, 256)))
             for x, y, pixel, error in ((128, 130, (0, 0, 0, 0), "transparent hole"),
@@ -58,20 +58,20 @@ class ClipDefectsTest(unittest.TestCase):
                 with self.subTest(name=name, error=error), self.assertRaisesRegex(AssertionError, error):
                     damaged = original.copy()
                     damaged[y, x] = pixel
-                    check.check_import_frame(name, 1, damaged, self.idle, damaged[..., 3])
+                    check.check_import_frame(name, 1, damaged, None, damaged[..., 3])
             damaged = original.copy()
             damaged[100, 128] = (255, 255, 255, 190)
             damaged[100, 129] = (12, 13, 14, 255)
             with self.assertRaisesRegex(AssertionError, "light halo"):
-                check.check_import_frame(name, 1, damaged, self.idle, original[..., 3])
+                check.check_import_frame(name, 1, damaged, None, original[..., 3])
             damaged = original.copy()
             damaged[253] = 0
             with self.assertRaisesRegex(AssertionError, "baseline"):
-                check.check_import_frame(name, 1, damaged, self.idle, original[..., 3])
+                check.check_import_frame(name, 1, damaged, None, original[..., 3])
             damaged = original.copy()
             damaged[245] = 0
             with self.assertRaisesRegex(AssertionError, "transparent hole"):
-                check.check_import_frame(name, 1, damaged, self.idle, original[..., 3])
+                check.check_import_frame(name, 1, damaged, None, original[..., 3])
 
     def test_matching_regeneration_cannot_hide_damaged_sandal(self):
         normalize = import_sheets.normalize
@@ -95,7 +95,18 @@ class ClipDefectsTest(unittest.TestCase):
             with self.assertRaisesRegex(AssertionError, "idle handoff mismatch"):
                 check.check_import_frame("lion-dance", i, damaged, self.idle, self.idle[..., 3])
         with self.assertRaisesRegex(AssertionError, "baseline"):
-            check.check_import_frame("lion-dance", 30, self.idle, self.idle, self.idle[..., 3])
+            check.check_import_frame("lion-dance", 30, self.idle, None, self.idle[..., 3])
+
+    def test_stand_rejects_handoff_mismatches(self):
+        clip = self.clips["stand"]
+        with Image.open(check.PACK / clip["sheet"]) as original, tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "stand.webp"
+            for x, y, target in ((128, 100, "idle"), (640, 356, "walk")):
+                sheet = original.copy()
+                sheet.putpixel((x, y), (10, 20, 30, 255))
+                sheet.save(path, lossless=True)
+                with self.subTest(target=target), self.assertRaisesRegex(AssertionError, f"{target} handoff mismatch"):
+                    check.check_import("stand", {**clip, "sheet": str(path)}, self.idle)
 
     def test_regeneration_detects_a_replaced_file(self):
         with tempfile.TemporaryDirectory() as tmp:

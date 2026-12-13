@@ -110,6 +110,12 @@ fn rose_motion_valid() {
     assert_eq!((walk.columns, walk.frames), (4, 16));
     assert!((800..=1000).contains(&walk.durations_ms.iter().sum::<u32>()));
     assert_eq!(walk.loop_mode, LoopMode::Loop);
+    let stand = &motion.clips["stand"];
+    assert_eq!(stand.sheet, "assets/clips/stand.webp");
+    assert_eq!((stand.columns, stand.frames), (4, 7));
+    assert_eq!(stand.durations_ms, vec![83; 7]);
+    assert_eq!(stand.loop_mode, LoopMode::Once);
+    assert_eq!(stand.anchor, walk.anchor);
     let fidget = motion
         .clips
         .get("fidget")

@@ -114,7 +114,7 @@ def source_coverage(source, placement):
     return cv2.erode(mask, np.ones((7, 7), np.uint8))
 
 
-def check_import_frame(name, index, frame, idle, expected):
+def check_import_frame(name, index, frame, endpoint, expected):
     label = f"{name} frame {index + 1}"
     alpha = frame[..., 3]
     ys, xs = np.nonzero(alpha)
@@ -124,9 +124,10 @@ def check_import_frame(name, index, frame, idle, expected):
     baseline = 243 if name == "lion-dance" and index == 30 else 253
     assert ys.max() == baseline, f"{label}: incorrect baseline"
     halo = halo_pixels(frame)
-    if name == "lion-dance" and index in (0, 62, 63):
-        assert np.array_equal(premultiplied(frame), premultiplied(idle)), f"{label}: idle handoff mismatch"
-        halo &= ~halo_pixels(idle)  # Original sunglasses have two pale glints.
+    if endpoint is not None:
+        target = "walk" if name == "stand" and index else "idle"
+        assert np.array_equal(premultiplied(frame), premultiplied(endpoint)), f"{label}: {target} handoff mismatch"
+        halo &= ~halo_pixels(endpoint)  # Original sunglasses have two pale glints.
     assert not halo.any(), f"{label}: light halo"
     core = alpha[70:185, 108:148]
     assert core.min() >= 200 and np.all(alpha[expected >= 200] >= 200), f"{label}: transparent hole"
@@ -136,8 +137,7 @@ def check_import_frame(name, index, frame, idle, expected):
 def check_import(name, clip, idle):
     import import_sheets
 
-    walk = name == "walk"
-    columns, count, ms = (4, 16, 60) if walk else (8, 64, 83)
+    columns, count, ms = {"walk": (4, 16, 60), "stand": (4, 7, 83), "lion-dance": (8, 64, 83)}[name]
     assert (clip["columns"], clip["frames"]) == (columns, count), f"{name}: wrong grid"
     assert clip["durations_ms"] == [ms] * count, f"{name}: wrong playback timing"
     path = PACK / clip["sheet"]
@@ -145,21 +145,32 @@ def check_import(name, clip, idle):
         assert sheet.mode == "RGBA" and sheet.size == (columns * 256,) * 2, f"{name}: wrong sheet format"
         rgba = np.asarray(sheet)
     placements = {}
-    if walk:
+    endpoints = {}
+    substitutions = {}
+    if name == "walk":
         candidate = import_sheets.DEFAULT_WALK
         frames = import_sheets.normalize(import_sheets.read(candidate), candidate, placements)
         sources = import_sheets.read(candidate)
+    elif name == "stand":
+        with Image.open(PACK / 'assets/clips/walk.webp') as walk:
+            first_step = walk.crop((0, 0, 256, 256))
+        frames = import_sheets.stand_frames(Image.fromarray(idle), first_step, placements)
+        sources = import_sheets.read('lion-1')[:count]
+        endpoints = {1: idle, count: np.asarray(first_step)}
     else:
         frames = import_sheets.lion_frames(Image.fromarray(idle), placements)
         sources = [f for i in range(1, 5) for f in import_sheets.read(f'lion-{i}')]
+        endpoints = {1: idle, 63: idle, 64: idle}
+        substitutions = import_sheets.LION_SUBSTITUTIONS
     assert len(frames) == len(sources) == count, f"{name}: wrong frame count"
     for index, reference in enumerate(frames):
         x, y = index % columns * 256, index // columns * 256
-        number = index+1 if walk else import_sheets.LION_SUBSTITUTIONS.get(index+1, index+1)
-        coverage = (idle[..., 3] if not walk and index in (0, 62, 63)
+        number = substitutions.get(index+1, index+1)
+        endpoint = endpoints.get(number)
+        coverage = (endpoint[..., 3] if endpoint is not None
                     else source_coverage(sources[number-1], placements[number]))
         expected = np.maximum(np.asarray(reference)[..., 3], coverage)
-        check_import_frame(name, index, rgba[y:y+256, x:x+256], idle, expected)
+        check_import_frame(name, index, rgba[y:y+256, x:x+256], endpoint, expected)
     with tempfile.TemporaryDirectory() as tmp:
         rebuilt = Path(tmp) / "sheet.webp"
         import_sheets.save_sheet(frames, rebuilt)
@@ -169,15 +180,15 @@ def check_import(name, clip, idle):
 
 
 def check_decoded_budget(steady, lion):
-    assert steady <= 24 * 1024**2, f"steady rig + walk/fidget: {steady} bytes decoded"
+    assert steady <= 24 * 1024**2, f"steady rig + walk/fidget/stand: {steady} bytes decoded"
     assert lion <= 16 * 1024**2, f"transient lion sheet: {lion} bytes decoded"
-    print(f"Steady rig + walk/fidget: {steady / 1024**2:g} MiB; transient lion sheet: {lion / 1024**2:g} MiB decoded")
+    print(f"Steady rig + walk/fidget/stand: {steady / 1024**2:g} MiB; transient lion sheet: {lion / 1024**2:g} MiB decoded")
 
 
 def main(output):
     source = np.array(Image.open(SOURCE).convert("RGBA"))
     motion = json.loads((PACK / "manifest.json").read_text())["motion"]
-    assert {"walk", "fidget", "lion-dance"} <= motion["clips"].keys(), "Rose must ship all three clips"
+    assert {"walk", "stand", "fidget", "lion-dance"} <= motion["clips"].keys(), "Rose must ship all four clips"
     layers = motion["rig"]["layers"]
     paths = {layer["id"]: layer["asset"] for layer in layers if layer["id"] != "eyes"}
     eye_layer = next(layer for layer in layers if layer["id"] == "eyes")
@@ -193,7 +204,8 @@ def main(output):
     idle_baseline = int(np.flatnonzero(idle[..., 3].any(axis=1))[-1])
     decoded = sum(image.nbytes for image in images.values())
     decoded += check_fidget(motion["clips"]["fidget"], idle_baseline)
-    decoded += check_import("walk", motion["clips"]["walk"], idle)
+    for name in ("walk", "stand"):
+        decoded += check_import(name, motion["clips"][name], idle)
     check_decoded_budget(decoded, check_import("lion-dance", motion["clips"]["lion-dance"], idle))
     opaque = source[..., 3] == 255
     different = np.max(np.abs(neutral.astype(int) - source), axis=2) > 8
