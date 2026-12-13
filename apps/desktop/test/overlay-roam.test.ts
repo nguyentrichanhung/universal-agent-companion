@@ -1356,3 +1356,22 @@ it('stops the post-approach sit-down RAF when opening the interaction menu', asy
   expect(ctx.root.dataset).not.toHaveProperty('walk');
   expect(invoke).toHaveBeenCalledWith('show_pose_menu');
 });
+
+it.each([{ key: 'ContextMenu', shiftKey: false }, { key: 'F10', shiftKey: true }])('stops the post-approach sit-down before opening the keyboard menu ($key)', async key => {
+  const ctx = await postApproachSit();
+  Object.assign(document, { body: { matches: () => true, focus: vi.fn(), blur: vi.fn(), removeAttribute: vi.fn() }, hasFocus: () => false });
+  ctx.emit('prefs', { ...ctx.prefs, keyboard_mode: true });
+  const original = vi.mocked(invoke).getMockImplementation()!;
+  let stoppedBeforeOpen = false;
+  vi.mocked(invoke).mockImplementation((name, args) => {
+    if (name === 'show_pose_menu') stoppedBeforeOpen = !ctx.frames.has(ctx.sitFrame) && !('walk' in ctx.root.dataset);
+    return original(name, args);
+  });
+  const preventDefault = vi.fn();
+  ctx.domListeners.get('keydown')!({ target: ctx.root, isTrusted: true, ...key, preventDefault });
+  expect(preventDefault).toHaveBeenCalledOnce();
+  expect(invoke).toHaveBeenCalledWith('show_pose_menu');
+  expect(cancelAnimationFrame).toHaveBeenCalledWith(ctx.sitFrame);
+  expect(ctx.frames.size).toBe(0);
+  expect(stoppedBeforeOpen).toBe(true);
+});

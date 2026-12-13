@@ -935,8 +935,7 @@ async function init() {
     if (payload === nativeDrag?.id || payload === buttonId) cancelNativeDrag();
   });
   await listen<string>('u2ac://pose-menu', ({ payload }) => {
-    clearArrivalCompletion();
-    if (transitionPlaying) suppressWalkPresentation();
+    preparePoseMenu();
     const [x, y] = menuOrigin;
     menuOrigin = [0.5, 0.5];
     if (payload === 'praise') happyUntil = performance.now() + 10_000;
@@ -1120,7 +1119,7 @@ document.addEventListener('keydown', (event) => {
       break;
     case 'menu':
       menuOrigin = [0.5, 0.5];
-      void invoke('show_pose_menu').catch(() => {});
+      openPoseMenu();
       break;
     case 'release':
       document.body.blur();
@@ -1128,6 +1127,19 @@ document.addEventListener('keydown', (event) => {
       break;
   }
 });
+
+function preparePoseMenu() {
+  stopMenuClip();
+  stopFidget();
+  const stopped = transitionPlaying;
+  if (stopped) suppressWalkPresentation();
+  if (clearArrivalCompletion() || stopped) render();
+}
+
+function openPoseMenu() {
+  preparePoseMenu();
+  void invoke('show_pose_menu').catch(() => {});
+}
 
 function pat(x: number, y: number) {
   const interrupted = clearArrivalCompletion();
@@ -1155,17 +1167,10 @@ function pat(x: number, y: number) {
 }
 document.addEventListener('contextmenu', (event) => {
   event.preventDefault();
-  if (event.isTrusted) {
-    stopMenuClip();
-    stopFidget();
-    const stopped = transitionPlaying;
-    if (stopped) suppressWalkPresentation();
-    if (clearArrivalCompletion() || stopped) render();
-  }
   if (Number.isFinite(event.clientX) && Number.isFinite(event.clientY)) {
     menuOrigin = [event.clientX / innerWidth, event.clientY / innerHeight];
   }
-  void invoke('show_pose_menu').catch(() => {});
+  openPoseMenu();
 });
 globalThis.addEventListener?.('blur', cancelPress);
 
