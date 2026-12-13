@@ -32,6 +32,12 @@ export function usesRig(pack: PackView | undefined, pose: Pose, _reduced: boolea
     && (pose.state === 'idle' || pose.state === 'greet' || pose.state === 'sleeping');
 }
 
+export function usesClip(pack: PackView | undefined, pose: Pose, reduced: boolean): boolean {
+  const motion = pack?.motion;
+  const id = motion?.state_clips?.[pose.state];
+  return !reduced && pose.reason === 'state' && !!id && !!motion?.clips[id];
+}
+
 export interface RigView { show(poses: LayerPose[], exact?: boolean): void; hide(): void; visible(): boolean }
 
 export function createRigView(root: HTMLElement): RigView & { prepare(poses: LayerPose[]): Promise<unknown>; clear(): void } {

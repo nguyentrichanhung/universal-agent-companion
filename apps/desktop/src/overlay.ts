@@ -8,7 +8,7 @@ import { growthEvent, watchGrowth } from './growth-ipc';
 import type { GrowthCue, GrowthKind, GrowthSummary } from './growth-ipc';
 import { modeLabel, showBusyGlow, stateLabels } from './label';
 import { keyAction } from './keys';
-import { createRigView, nextRigDelay, usesRig } from './rig-view';
+import { createRigView, nextRigDelay, usesClip, usesRig } from './rig-view';
 import { createSwapper } from './swap';
 import { canPlayVoice, createVoicePlayer } from './voice';
 import { renderWeather } from './weather-effects';
@@ -64,6 +64,9 @@ let fidgetFrame: number | undefined;
 let fidgetToken = 0;
 let fidgetPlaying = false;
 let fidgetLoading = false;
+let stateClipToken = 0;
+let stateClipId: string | undefined;
+let stateClipFrame: number | undefined;
 let menuClipToken = 0;
 let menuClipActive = false;
 let menuClipFrame: number | undefined;
@@ -175,6 +178,7 @@ function stopWalkPresentation() {
 }
 
 function showWalk(started: RoamStarted) {
+  stopStateClip();
   const root = document.documentElement;
   // An approach must not replace the waiting art; its badge stays independent of the walk.
   const presentation = snapshot?.state === 'waiting' ? 'static-bob' : walkPresentation(pack, reducedMotion);
@@ -207,6 +211,46 @@ function showWalk(started: RoamStarted) {
     };
     draw(performance.now());
   }).catch(() => {}); // The decoded sheet is optional; keep the bob if it fails.
+}
+
+function stopStateClip() {
+  stateClipToken++;
+  stateClipId = undefined;
+  if (stateClipFrame !== undefined) cancelAnimationFrame(stateClipFrame);
+  stateClipFrame = undefined;
+  if (!document.documentElement.dataset.stateClip) return;
+  delete document.documentElement.dataset.stateClip;
+  rigRoot.style.removeProperty('background-image');
+  rigRoot.style.removeProperty('background-size');
+  rigRoot.style.removeProperty('background-position');
+}
+
+function syncStateClip(id: string | undefined) {
+  if (id === stateClipId) return;
+  stopStateClip();
+  const clip = id && pack?.motion?.clips[id];
+  if (!clip) return;
+  stateClipId = id;
+  const token = stateClipToken;
+  void preload(clip.sheet).then(() => {
+    if (token !== stateClipToken) return;
+    stopRig();
+    document.documentElement.dataset.stateClip = 'clip';
+    rigRoot.style.setProperty('background-image', `url(${JSON.stringify(clip.sheet)})`);
+    rigRoot.style.setProperty('background-size', `${clip.columns * 100}% ${clip.columns * 100}%`);
+    const began = performance.now();
+    const step = 100 / Math.max(1, clip.columns - 1);
+    let lastFrame = -1;
+    const draw = (time: number) => {
+      const { index } = clipFrameAt({ ...clip, loop_mode: 'loop' }, time - began);
+      if (index !== lastFrame) {
+        lastFrame = index;
+        rigRoot.style.setProperty('background-position', `${index % clip.columns * step}% ${Math.floor(index / clip.columns) * step}%`);
+      }
+      stateClipFrame = requestAnimationFrame(draw);
+    };
+    draw(began);
+  }).catch(() => { if (token === stateClipToken) stopStateClip(); });
 }
 
 function stopFidget(redraw = true) {
@@ -243,6 +287,7 @@ function stopMenuClip(redraw = true) {
 }
 
 function playMenuClip(id: string) {
+  stopStateClip();
   stopMenuClip();
   stopFidget();
   const pending = pendingRoam;
@@ -262,6 +307,7 @@ function playMenuClip(id: string) {
   const clip = pack?.motion?.clips[id];
   if (!clip || reducedMotion || !visibleWindow()) { void cancelled.catch(() => {}); return; }
   menuClipActive = true;
+  stopStateClip();
   const token = ++menuClipToken;
   // Keep one-shot images separate from the shared walk and fidget cache.
   const image = menuClipImage = new Image();
@@ -308,6 +354,7 @@ function syncFidget() {
     void preload(clip!.sheet).then(() => {
       if (token !== fidgetToken) return;
       fidgetLoading = false;
+      stopStateClip();
       stopRig();
       fidgetPlaying = true;
       document.documentElement.dataset.fidget = 'clip';
@@ -442,7 +489,7 @@ function rigPose(rigLayers: RigLayerView[], tMs = rigClock.elapsed()) {
 }
 
 function startRig(rigLayers: RigLayerView[]) {
-  if (rigRunning || document.documentElement.dataset.walk === 'clip' || fidgetPlaying || menuClipActive) return;
+  if (rigRunning || document.documentElement.dataset.walk === 'clip' || fidgetPlaying || menuClipActive || stateClipId) return;
   rigRunning = true;
   const animate = !reducedMotion && rigLayers.some(({ role }) => role === 'body' || role === 'head' || role === 'tail');
   const draw = (maxStepMs?: number) => {
@@ -530,6 +577,8 @@ function render() {
       ? { ...resolvePose({ ...snapshot, state: 'completed' }, pack, { reducedMotion }), reason: 'state' as const, inset: 0, dock: null, growthPose: undefined }
       : director.pick(now, reducedMotion)
     : undefined;
+  syncStateClip(pose && !dragging && !roaming && !pendingRoam && !menuClipActive && !fidgetPlaying && usesClip(pack, pose, reducedMotion)
+    ? pack?.motion?.state_clips[pose.state] : undefined);
   const growthSwap = awaitingGrowthPose && pose?.growthPose
     ? JSON.stringify([pose.growthPose, pose.asset, pose.animation, pose.settle, pose.badge]) : undefined;
   // A tick must not restart an in-flight decode of the same celebration.
@@ -699,6 +748,7 @@ async function init() {
     updateMotion();
   });
   await watchPack((result) => {
+    stopStateClip();
     stopMenuClip(false);
     stopFidget(false);
     suppressWalkPresentation();
@@ -765,6 +815,7 @@ function syncVisibility() {
   ticker = visible ? setInterval(() => { speech.tick(); tickProactive(); render(); }, 1000) : undefined;
   speech.update();
   if (!visible) {
+    stopStateClip();
     pointerInside = false;
     stopMenuClip(false);
     stopFidget();

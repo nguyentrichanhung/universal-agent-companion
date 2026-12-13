@@ -104,3 +104,17 @@ it('keeps special poses and non-resting states on the static renderer', () => {
     expect(usesRig(rigPack, { ...rest, state }, false)).toBe(false);
   }
 });
+
+it('selects mapped state clips only for ordinary poses without reduced motion', async () => {
+  const { usesClip } = await import('../src/rig-view');
+  const pack = { ...rigPack, motion: { ...rigPack.motion!, clips: { typing: {
+    sheet: 'typing.png', columns: 1, frames: 1, durations_ms: [100], loop_mode: 'loop' as const, anchor: [0, 0] as [number, number], locks: [],
+  } }, state_clips: { coding: 'typing', working: 'typing' } } };
+  for (const state of ['coding', 'working'] as const) {
+    expect(usesClip(pack, { ...rest, state }, false)).toBe(true);
+    expect(usesClip(pack, { ...rest, state }, true)).toBe(false);
+  }
+  expect(usesClip(pack, rest, false)).toBe(false);
+  expect(usesClip(pack, { ...rest, state: 'working', reason: 'drag' }, false)).toBe(false);
+  expect(usesClip(legacy, { ...rest, state: 'working' }, false)).toBe(false);
+});

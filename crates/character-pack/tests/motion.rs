@@ -39,6 +39,24 @@ fn schema_1_1_motion_pack_valid() {
 }
 
 #[test]
+fn state_clips_reference_existing_clips_for_known_states() {
+    let mut manifest: Value = serde_json::from_str(MANIFEST).unwrap();
+    manifest["motion"]["state_clips"] = json!({"coding": "walk", "working": "walk"});
+    let parsed = load_manifest(&manifest.to_string()).unwrap();
+    let clips = &parsed.motion.unwrap().state_clips;
+    assert_eq!(clips.get("coding").map(String::as_str), Some("walk"));
+    assert_eq!(clips.get("working").map(String::as_str), Some("walk"));
+    manifest["motion"]["state_clips"]["working"] = json!("missing");
+    assert!(load_manifest(&manifest.to_string())
+        .unwrap_err()
+        .contains("motion.state_clips.working"));
+    manifest["motion"]["state_clips"] = json!({"not_a_state": "walk"});
+    assert!(load_manifest(&manifest.to_string())
+        .unwrap_err()
+        .contains("motion.state_clips.not_a_state"));
+}
+
+#[test]
 fn fidget_references_existing_clip() {
     let mut manifest: Value = serde_json::from_str(MANIFEST).unwrap();
     manifest["motion"]["fidget"] = json!("walk");

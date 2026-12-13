@@ -736,3 +736,53 @@ it('clears menu state on active cancel failure while independently cancelling a 
   await vi.waitFor(() => expect(cancels).toBe(2));
   expect(root.dataset).not.toHaveProperty('menuClip');
 });
+
+it('does not start a stale state clip after its sheet finishes decoding', async () => {
+  let ready!: () => void;
+  const loading = new Promise<void>(resolve => { ready = resolve; });
+  const pack: PackView = { ...base, motion: { ...motion, clips: { typing: {
+    sheet: 'typing.png', columns: 1, frames: 1, durations_ms: [100], loop_mode: 'loop', anchor: [0, 0], locks: [],
+  } }, state_clips: { working: 'typing' } } };
+  const { root, emit, snapshot } = await setup(pack, undefined, 'silent', src => src === 'typing.png' ? loading : Promise.resolve());
+  emit('snapshot', { ...snapshot, seq: 2, state: 'working' });
+  emit('snapshot', { ...snapshot, seq: 3, state: 'idle' });
+  ready();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  expect(root.dataset).not.toHaveProperty('stateClip');
+});
+
+it('loops a state clip, interrupts for menu and visibility, and resumes only in that state', async () => {
+  const clip = { sheet: 'typing.png', columns: 2, frames: 2, durations_ms: [100, 100], loop_mode: 'once' as const, anchor: [0, 0] as [number, number], locks: [] };
+  const pack: PackView = { ...base, motion: { ...motion, clips: { typing: clip, menu: { ...clip, sheet: 'menu.png' } }, state_clips: { working: 'typing' } }, interactions: { ...base.interactions, menu: [{ id: 'test', label: 'Thử', poses: [], clip: 'menu' }] } };
+  const { root, emit, snapshot, pageEvents, domListeners, prefs } = await setup(pack);
+  emit('snapshot', { ...snapshot, seq: 2, state: 'working' });
+  await vi.waitFor(() => expect(root.dataset).toHaveProperty('stateClip', 'clip'));
+  const frame = vi.mocked(requestAnimationFrame).mock.calls.at(-1)![0];
+  frame(performance.now() + 500);
+  expect(root.dataset).toHaveProperty('stateClip', 'clip');
+  emit('pose-menu', 'test');
+  await vi.waitFor(() => expect(root.dataset).toHaveProperty('menuClip', 'clip'));
+  expect(root.dataset).not.toHaveProperty('stateClip');
+  vi.mocked(requestAnimationFrame).mock.calls.at(-1)![0](performance.now() + 500);
+  await vi.waitFor(() => expect(root.dataset).toHaveProperty('stateClip', 'clip'));
+  domListeners.get('pointerdown')!({ target: root, isTrusted: true, button: 0, screenX: 0, screenY: 0 });
+  domListeners.get('pointermove')!({ target: root, isTrusted: true, buttons: 1, screenX: 10, screenY: 0 });
+  expect(root.dataset).not.toHaveProperty('stateClip');
+  emit('drag-released', { id: 1, flung: false });
+  await vi.waitFor(() => expect(root.dataset).toHaveProperty('stateClip', 'clip'));
+  emit('prefs', { ...prefs, reduced_motion: true });
+  expect(root.dataset).not.toHaveProperty('stateClip');
+  emit('prefs', prefs);
+  await vi.waitFor(() => expect(root.dataset).toHaveProperty('stateClip', 'clip'));
+  emit('avatar-visible', false);
+  expect(root.dataset).not.toHaveProperty('stateClip');
+  emit('avatar-visible', true);
+  await vi.waitFor(() => expect(root.dataset).toHaveProperty('stateClip', 'clip'));
+  pageEvents.get('pagehide')!({ persisted: true });
+  expect(root.dataset).not.toHaveProperty('stateClip');
+  pageEvents.get('pageshow')!({ persisted: true });
+  await vi.waitFor(() => expect(root.dataset).toHaveProperty('stateClip', 'clip'));
+  emit('snapshot', { ...snapshot, seq: 3, state: 'idle' });
+  expect(root.dataset).not.toHaveProperty('stateClip');
+  expect(cancelAnimationFrame).toHaveBeenCalled();
+});

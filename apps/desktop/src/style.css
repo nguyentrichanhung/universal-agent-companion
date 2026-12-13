@@ -103,8 +103,8 @@
 .overlay[data-menu-clip='clip'] #rig { transform: scaleX(var(--menu-facing, 1)); }
 .overlay.anim-walk-bob :is(body > img, #rig) { animation: walk-bob 400ms ease-in-out infinite; }
 @keyframes walk-bob { 50% { translate: 0 -2px; } }
-.overlay:is([data-walk='clip'], [data-fidget='clip'], [data-menu-clip='clip']) #rig { display: block !important; animation: none; background-repeat: no-repeat; }
-.overlay:is([data-walk='clip'], [data-fidget='clip'], [data-menu-clip='clip']) :is(body > img, #rig > img) { visibility: hidden; }
+.overlay:is([data-walk='clip'], [data-fidget='clip'], [data-menu-clip='clip'], [data-state-clip='clip']) #rig { display: block !important; animation: none; background-repeat: no-repeat; }
+.overlay:is([data-walk='clip'], [data-fidget='clip'], [data-menu-clip='clip'], [data-state-clip='clip']) :is(body > img, #rig > img) { visibility: hidden; }
 :is(.hidden-window, .reduced-motion) :is(img, #rig) { animation: none !important; transition: none; rotate: none; }
 #fx { position: absolute; inset: 0; overflow: hidden; pointer-events: none; z-index: 1; }
 .opaque-backdrop #fx { border-radius: inherit; }
