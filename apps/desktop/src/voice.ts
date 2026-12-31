@@ -31,7 +31,7 @@ export function createVoicePlayer(audio: HTMLAudioElement, logOnce: () => void) 
   }
   // Some decoders fail after play() has already been acknowledged.
   audio.addEventListener('error', () => { if (audio.error) fail(generation); });
-  function start(url: string, volume: number) {
+  function start(url: string, volume: number, onPlaying?: (audio: HTMLAudioElement) => void) {
     stop();
     if (failed) return;
     const request = generation;
@@ -39,7 +39,9 @@ export function createVoicePlayer(audio: HTMLAudioElement, logOnce: () => void) 
     playing = true;
     try {
       audio.src = url;
-      void audio.play().catch(() => fail(request));
+      void audio.play().then(() => {
+        if (request === generation && playing) onPlaying?.(audio);
+      }, () => fail(request));
     } catch {
       fail(request);
     }

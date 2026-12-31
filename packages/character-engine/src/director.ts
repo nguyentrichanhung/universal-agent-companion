@@ -6,6 +6,7 @@ import type { DockSide, Keyword, PackView, PresentationState, Reaction, Reaction
 export type Pose = ReturnType<typeof resolvePose> & {
   reason: 'state' | 'variant' | 'drag' | 'reaction' | 'dock' | 'idle' | 'night' | 'calendar' | 'tool-kind';
   growthPose?: string;
+  idleShow?: Readonly<{ pose: string; until: number }>;
   inset: number;
   dock: DockSide | null;
 };
@@ -181,7 +182,8 @@ export class PoseDirector {
     const as = (pose: string | null | undefined, reason: Pose['reason']): Pose | undefined => {
       const resolved = pose ? view.poses[pose] : undefined;
       if (!resolved) return undefined;
-      return { ...base, asset: resolved.asset_url, animation: reducedMotion ? 'none' : resolved.animation, reason, inset: 0, dock: null };
+      return { ...base, asset: resolved.asset_url, animation: reducedMotion ? 'none' : resolved.animation, reason, inset: 0, dock: null,
+        ...(reason === 'idle' ? { idleShow: this.idleShow } : {}) };
     };
     const plain: Pose = { ...base, reason: 'state', inset: 0, dock: null };
     if (snap.source !== 'live') return plain;

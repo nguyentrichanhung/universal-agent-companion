@@ -116,7 +116,7 @@ describe('PoseDirector', () => {
   it('idle_show_after_60s_for_8s_then_gap', () => {
     const d = director(view({ idle: [{ pose: 'f', months: [] }] }));
     expect(d.pick(at(59_999), false)!.reason).toBe('state');
-    expect(d.pick(at(60_000), false)!.asset).toBe('f.png');
+    expect(d.pick(at(60_000), false)).toMatchObject({ asset: 'f.png', idleShow: { pose: 'f', until: T0 + 68_000 } });
     expect(d.pick(at(67_999), false)!.reason).toBe('idle');
     expect(d.pick(at(68_000), false)!.reason).toBe('state');
     expect(d.pick(at(68_000 + 44_999), false)!.reason).toBe('state');

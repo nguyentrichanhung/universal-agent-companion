@@ -22,6 +22,8 @@ afterEach(() => {
   hidePage = undefined;
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
+  vi.doUnmock('../src/rose3d/avatar');
   vi.resetModules();
 });
 
@@ -34,7 +36,7 @@ async function setup(pack = base, firstRoamListen?: Promise<void>, speechMode = 
   };
   const prefs = { proactive_level: 'strong', speech_mode: speechMode, reduced_motion: false };
   const element = () => ({
-    src: '', hidden: true, dataset: {}, className: '',
+    src: '', hidden: true, dataset: {}, after: vi.fn(), remove: vi.fn(), className: '',
     classList: { toggle: vi.fn(), add: vi.fn(), remove: vi.fn() },
     style: { setProperty: vi.fn(), removeProperty: vi.fn() },
     getAttribute() { return this.src; }, decode: async () => {}, setAttribute() {}, replaceChildren() {},
@@ -53,7 +55,7 @@ async function setup(pack = base, firstRoamListen?: Promise<void>, speechMode = 
   type InputEvent = { target: unknown; isTrusted: boolean } & Partial<PointerEvent>;
   const domListeners = new Map<string, (event: InputEvent) => void>();
   vi.stubGlobal('document', {
-    documentElement: root,
+    documentElement: root, createElement: element,
     addEventListener: (name: string, callback: (event: InputEvent) => void) => domListeners.set(name, callback),
     querySelectorAll: () => layers,
     querySelector: (id: string) => {
@@ -1753,4 +1755,76 @@ it('clears preparation decode deadlines when a pending roam is cancelled', async
   for (const deadline of preparationDeadlines) expect(clear).toHaveBeenCalledWith(deadline);
   expect(invoke).not.toHaveBeenCalledWith('prepare_roam', expect.anything());
   gate.resolve();
+});
+
+
+it('loads only bundled Rose in the trial and discards a stage that finishes after a pack switch', async () => {
+  vi.stubEnv('VITE_ROSE_3D', '1');
+  const dispose = vi.fn();
+  let finish!: () => void;
+  const createAvatar = vi.fn(() => new Promise(resolve => { finish = () => resolve({ dispose }); }));
+  vi.doMock('../src/rose3d/avatar', () => ({ createAvatar }));
+  const { emit, layers } = await setup();
+  const rose = { ...base, id: 'rose-chibi' };
+  emit('pack', { ...rose, selectable: false });
+  expect(createAvatar).not.toHaveBeenCalled();
+  emit('pack', { ...rose, selectable: true });
+  await vi.waitFor(() => expect(createAvatar).toHaveBeenCalledOnce());
+  emit('pack', base);
+  finish();
+  await vi.waitFor(() => {
+    expect(dispose).toHaveBeenCalledOnce();
+    expect(layers.some(layer => !layer.hidden)).toBe(true);
+  });
+});
+
+it('routes taps on an active duet exclusively to Rose 3D, including a miss', async () => {
+  vi.stubEnv('VITE_ROSE_3D', '1');
+  const rose = { interactive: true, respond: vi.fn(() => false), sync: vi.fn(), hide: vi.fn(), stopSpeaking: vi.fn() };
+  vi.doMock('../src/rose3d/avatar', () => ({ createAvatar: async () => ({ rose, dispose: vi.fn() }) }));
+  const { emit, domListeners, layers } = await setup();
+  emit('pack', { ...base, id: 'rose-chibi', selectable: true });
+  await vi.waitFor(() => expect(rose.sync).toHaveBeenCalled());
+  expect(layers.every(layer => layer.hidden)).toBe(true);
+  vi.stubGlobal('innerWidth', 320);
+  vi.stubGlobal('innerHeight', 320);
+  vi.mocked(invoke).mockClear();
+  domListeners.get('click')!({ target: null, button: 0, clientX: 20, clientY: 20, isTrusted: true });
+  expect(rose.respond).toHaveBeenCalledWith(20 / 320, 20 / 320);
+  expect(invoke).not.toHaveBeenCalledWith('report_click');
+  expect(invoke).not.toHaveBeenCalledWith('growth_event', expect.anything());
+});
+
+it.each(['silent', 'playing-drums', 'hidden'] as const)('handles a late praise acknowledgement while %s', async mode => {
+  vi.stubEnv('VITE_ROSE_3D', '1');
+  vi.spyOn(Date.prototype, 'getHours').mockReturnValue(12);
+  const { RoseController } = await import('../src/rose3d/controller');
+  const rose = new RoseController({ draw: vi.fn(), dispose: vi.fn(), hit: () => null });
+  const gesture = vi.spyOn(rose, 'gesture');
+  vi.doMock('../src/rose3d/avatar', () => ({ createAvatar: async () => ({ rose, dispose: () => rose.dispose() }) }));
+  const { emit, prefs, showBubble } = await setup(base, undefined, 'chatty');
+  const voice = mode === 'hidden';
+  emit('prefs', { ...prefs, speech_address: 'anh', features: { voice }, feature_consents: { voice } });
+  emit('weather', { kind: null, visible: true });
+  emit('pack', { ...base, id: 'rose-chibi', selectable: true,
+    interactions: { ...base.interactions, menu: [{ id: 'praise', label: 'Khen', poses: [] }] },
+    dialogue: { schema_version: '1.0', address: { default: 'anh', choices: ['anh', 'chị'] }, lines: {
+      'menu.praise': [{ text: 'Em vỗ tay bé xíu!', audio: { anh: 'asset://a.mp3', chị: 'asset://b.mp3' } }],
+    } },
+  });
+  await vi.dynamicImportSettled();
+  const ack = Promise.withResolvers<{ displayed: boolean }>();
+  showBubble.mockReturnValueOnce(ack.promise);
+  emit('pose-menu', 'praise');
+  expect(showBubble).toHaveBeenCalledOnce();
+  if (mode === 'playing-drums') emit('pose-menu', 'drum-demo');
+  if (mode === 'hidden') {
+    const id = vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === 'show_bubble').at(-1)?.[1]?.voiceId;
+    expect(id).toEqual(expect.any(Number));
+    emit('bubble-hidden', id);
+  }
+  ack.resolve({ displayed: true });
+  await new Promise(resolve => setTimeout(resolve, 0));
+  expect(gesture.mock.calls.some(([id]) => id === 'clap')).toBe(mode === 'silent');
+  expect(rose.interactive).toBe(mode === 'playing-drums');
 });
