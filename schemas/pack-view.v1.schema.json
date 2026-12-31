@@ -15,6 +15,7 @@
     "warnings"
   ],
   "properties": {
+    "selectable": { "type": "boolean" },
     "schema_version": {
       "const": "1.0"
     },

@@ -59,7 +59,10 @@ pub(crate) fn voice_files(
         )]
     })?;
     let mut total = 0;
-    for path in &paths {
+    let files = paths.iter().map(PathBuf::as_path);
+    #[cfg(target_os = "linux")]
+    let files = prefetch(&source, files, 4);
+    for path in files {
         let (_, len) = open_clip(&source, path)
             .map_err(|_| vec![PackError::File(pack_dir.join(path), BAD_CLIP.into())])?;
         total += len;
@@ -71,6 +74,27 @@ pub(crate) fn voice_files(
         }
     }
     Ok(paths)
+}
+
+// Batch disk requests so a cold HDD can reorder seeks. The normal reads still validate every clip.
+#[cfg(target_os = "linux")]
+pub(crate) fn prefetch<'a>(
+    source: &'a Source,
+    paths: impl Iterator<Item = &'a Path> + Clone + 'a,
+    bytes: u64,
+) -> impl Iterator<Item = &'a Path> + 'a {
+    use rustix::fs::{fadvise, Advice};
+    let mut ahead = paths.clone();
+    paths.enumerate().map(move |(i, path)| {
+        if i.is_multiple_of(64) {
+            for next in ahead.by_ref().take(64) {
+                if let Ok(file) = source.open_file(next) {
+                    let _ = fadvise(file, 0, std::num::NonZeroU64::new(bytes), Advice::WillNeed);
+                }
+            }
+        }
+        path
+    })
 }
 
 pub(crate) const BAD_CLIP: &str = "MP3 không an toàn, sai định dạng hoặc vượt quá 256 KiB";

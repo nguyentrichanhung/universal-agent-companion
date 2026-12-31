@@ -2,7 +2,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import type { NoticeList, PackView, ProactiveLevel, SpeechMode, WeatherKind } from '@u2ac/character-engine';
 
-export type PackOutput = PackView | { warnings: string[] };
+export type PackOutput = (PackView & { selectable?: boolean }) | { warnings: string[] };
 export type DockSide = 'left' | 'right' | 'bottom';
 export type Feature = 'prompt_topics' | 'shell_kinds' | 'weather' | 'voice';
 export type FeatureFlags = Record<Feature, boolean>;

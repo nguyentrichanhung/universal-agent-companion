@@ -102,7 +102,6 @@ enum PackOutput {
         #[serde(flatten)]
         view: PackView,
         // An override is not a tray pack just because it shares the same ID.
-        #[serde(skip)]
         selectable: bool,
     },
     Missing {
@@ -1520,12 +1519,16 @@ const POSE_MENU_PREFIX: &str = "pose-menu:";
 #[tauri::command]
 fn show_pose_menu(
     window: WebviewWindow,
+    rose3d: Option<bool>,
     shell: tauri::State<'_, Shell>,
 ) -> Result<(), &'static str> {
     require_window(&window, "main")?;
-    let items = match &*shell.pack.lock().unwrap() {
-        PackOutput::Loaded { view, .. } => view.interactions.menu.clone(),
-        PackOutput::Missing { .. } => vec![],
+    let (items, extras) = match &*shell.pack.lock().unwrap() {
+        PackOutput::Loaded { view, selectable } => (
+            view.interactions.menu.clone(),
+            *selectable && view.id == BUNDLED_ID && rose3d == Some(true),
+        ),
+        PackOutput::Missing { .. } => (vec![], false),
     };
     let fail = |_| "Không mở được menu nhân vật";
     let menu = Menu::new(window.app_handle()).map_err(fail)?;
@@ -1539,6 +1542,24 @@ fn show_pose_menu(
         )
         .map_err(fail)?;
         menu.append(&entry).map_err(fail)?;
+    }
+    if extras {
+        for (id, label) in [
+            ("high-five", "Đập tay"),
+            ("drum-demo", "Gõ nhịp cùng Rose"),
+            ("hum", "Ngân nga"),
+            ("sway", "Nhún theo nhịp"),
+        ] {
+            let entry = MenuItem::with_id(
+                window.app_handle(),
+                format!("{POSE_MENU_PREFIX}{id}"),
+                label,
+                true,
+                None::<&str>,
+            )
+            .map_err(fail)?;
+            menu.append(&entry).map_err(fail)?;
+        }
     }
     let notebook = MenuItem::with_id(
         window.app_handle(),
@@ -2080,6 +2101,11 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
         pack_snapshots.as_ref(),
         warnings,
     );
+    // Return the pack decoders' temporary buffers to the OS before showing the avatar.
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    unsafe {
+        libc::malloc_trim(0);
+    }
     let old_prefs = settings.prefs.clone();
     clear_unsupported_dock(&mut settings.prefs, &pack);
     let monitors = main.available_monitors()?;
@@ -2524,10 +2550,12 @@ fn main() -> tauri::Result<()> {
     for (name, value) in webkit_memory_env(|name| std::env::var_os(name).is_some()) {
         std::env::set_var(name, value);
     }
-    tauri::Builder::default()
+    let builder = tauri::Builder::default()
         .manage(notebook::PendingTab::default())
-        .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+        .plugin(tauri_plugin_dialog::init());
+    #[cfg(not(target_os = "linux"))]
+    let builder = builder.plugin(tauri_plugin_global_shortcut::Builder::new().build());
+    builder
         .invoke_handler(tauri::generate_handler![
             get_snapshot,
             get_notices,
@@ -2921,6 +2949,22 @@ mod tests {
         assert_eq!(prefs.scale, 0.5);
         assert_eq!(size, tauri::LogicalSize::new(80.0, 80.0));
         assert_eq!(pos, PhysicalPosition::new(0, 27));
+    }
+
+    #[test]
+    fn webview_can_distinguish_an_override_with_the_same_pack_id() {
+        let path =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../characters/test-pack");
+        let pack = super::packs::revalidate(&path).unwrap();
+        for selectable in [true, false] {
+            let output = super::PackOutput::Loaded {
+                view: super::packs::pack_view(&pack, |_| String::new()),
+                selectable,
+            };
+            let data = serde_json::to_value(output).unwrap();
+            assert_eq!(data["id"], "test-pack");
+            assert_eq!(data["selectable"], selectable);
+        }
     }
 
     #[test]

@@ -400,6 +400,8 @@ pub fn copy_pack_snapshot(pack: &ValidPack, destination: &Path) -> io::Result<Va
             copy_asset(&source, asset, destination, max)?;
         }
     }
+    #[cfg(target_os = "linux")]
+    let clips = voice::prefetch(&source, clips.iter().copied(), voice::MAX_CLIP_BYTES);
     copy_clips(&source, clips, destination)
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
     fs::write(

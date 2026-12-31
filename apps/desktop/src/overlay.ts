@@ -1,3 +1,5 @@
+/// <reference types="vite/client" />
+import type { createAvatar } from './rose3d/avatar';
 import { followTheme } from './theme';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
@@ -20,6 +22,39 @@ void followTheme();
 const layers = [...document.querySelectorAll<HTMLImageElement>('body > img')];
 const rigRoot = document.querySelector<HTMLElement>('#rig')!;
 const rig = createRigView(rigRoot);
+let avatar: Awaited<ReturnType<typeof createAvatar>> | undefined;
+let canvas: HTMLCanvasElement | undefined;
+
+function switchAvatar(selectable: boolean) {
+  avatar?.dispose();
+  avatar = undefined;
+  canvas?.remove();
+  canvas = undefined;
+  if (import.meta.env.VITE_ROSE_3D !== '1' || !selectable || pack?.id !== 'rose-chibi') return;
+  showStatus('Đang tải Rose 3D…');
+  const target = document.createElement('canvas');
+  target.id = 'rose-3d';
+  target.setAttribute('aria-hidden', 'true');
+  canvas = target;
+  rigRoot.after(target);
+  cancelStaticDecode();
+  generation++;
+  swapper.cancel();
+  releaseHeldClip();
+  clearRig();
+  for (const layer of layers) layer.hidden = true;
+  void import('./rose3d/avatar').then(({ createAvatar }) => createAvatar(target)).then(created => {
+    if (canvas !== target) { created.dispose(); return; }
+    avatar = created;
+    status.hidden = true;
+    render();
+  }).catch(error => {
+    if (canvas !== target) return;
+    console.error('Không dựng được Rose 3D', error);
+    showStatus('Không dựng được Rose 3D. Hãy kiểm tra WebGL 2.');
+  });
+}
+globalThis.addEventListener?.('resize', () => avatar?.rose.resize());
 const rigClock = new MotionClock(() => performance.now());
 let rigTimer: ReturnType<typeof setTimeout> | undefined;
 let rigRunning = false;
@@ -253,6 +288,8 @@ function releaseHeldClip() {
 }
 
 function stopWalkPresentation() {
+  if (avatar?.rose.walking) avatar.rose.cancelAction();
+  if (canvas) canvas.style.transform = '';
   walkDecode?.abort();
   walkDecode = undefined;
   const resolve = transitionResolve;
@@ -270,6 +307,16 @@ function stopWalkPresentation() {
 }
 
 function playWalkTransition(clip: ClipView, facing: 'left' | 'right', reverse: boolean): Promise<boolean> {
+  if (avatar) {
+    const { rose, canvas } = avatar;
+    canvas.style.transform = '';
+    if (!reverse && !rose.seated) return Promise.resolve(true);
+    transitionPlaying = true;
+    return new Promise(resolve => rose.gesture(reverse ? 'sit' : 'stand', finished => {
+      transitionPlaying = false;
+      resolve(finished);
+    }));
+  }
   transitionPlaying = true;
   stopRig();
   const root = document.documentElement;
@@ -305,6 +352,13 @@ function playWalkTransition(clip: ClipView, facing: 'left' | 'right', reverse: b
 }
 
 function showWalk(started: RoamStarted) {
+  if (canvas) {
+    if (avatar && snapshot?.state !== 'waiting') {
+      canvas.style.transform = started.facing === 'left' ? 'scaleX(-1)' : '';
+      avatar.rose.gesture('walk');
+    }
+    return;
+  }
   stopStateClip();
   const root = document.documentElement;
   // An approach must not replace the waiting art; its badge stays independent of the walk.
@@ -489,14 +543,19 @@ function syncFidget() {
   const eligible = fidgetEligible({ state: snapshot?.state, level: appPrefs?.proactive_level,
     clip: !!clip, visible: visibleWindow(), reduced: reducedMotion, docked: !!appPrefs?.docked || clickThrough,
     walking: !!roaming || !!pendingRoam || !!approachSit || transitionPlaying, interacting: dragging || !!press || pointerInside || menuClipActive });
-  if (!eligible) { stopFidget(); return; }
-  if (fidgetPlaying || fidgetLoading || fidgetTimer !== undefined) return;
+  if (!eligible) { stopFidget(); return false; }
+  if (fidgetPlaying || fidgetLoading || fidgetTimer !== undefined) return true;
   const now = performance.now();
   const due = fidget.schedule(now, true)!;
   const token = ++fidgetToken;
   fidgetTimer = setTimeout(() => {
     if (token !== fidgetToken) return;
     fidgetTimer = undefined;
+    if (canvas) {
+      fidget.cancel();
+      avatar?.rose.fidget(new Date().getHours());
+      return;
+    }
     fidgetLoading = true;
     fidgetDecode = new AbortController();
     void preload(clip!.sheet, fidgetDecode.signal).then(() => {
@@ -525,6 +584,7 @@ function syncFidget() {
       draw(began);
     }).catch(() => { if (token === fidgetToken) { fidgetLoading = false; fidget.cancel(); render(); } });
   }, Math.max(0, due - now));
+  return true;
 }
 
 function observeProactive(snapshot: UiSnapshot, level: Prefs['proactive_level']) {
@@ -537,7 +597,7 @@ function observeProactive(snapshot: UiSnapshot, level: Prefs['proactive_level'])
 
 function tickProactive() {
   const level = appPrefs?.proactive_level;
-  if (!snapshot || !level || level === 'off' || menuClipActive || pendingRoam || approachSit || pageRoamCancellation || transitionPlaying || !roamListener?.unlisten) return;
+  if (!snapshot || !level || level === 'off' || menuClipActive || avatar?.rose.occupied || pendingRoam || approachSit || pageRoamCancellation || transitionPlaying || !roamListener?.unlisten) return;
   const intent = observeProactive(snapshot, level);
   if (!intent) return;
   if (intent.kind === 'invite') {
@@ -567,7 +627,7 @@ function tickProactive() {
   request.cancel = cancelPreparation;
   const begin = async (): Promise<RoamStarted | undefined> => {
     if (!transition) return start();
-    const decoded = await Promise.race([
+    const decoded = avatar ? true : await Promise.race([
       Promise.all([preload(transition.sheet, preparationDecode.signal), preload(walkClip!.sheet, preparationDecode.signal)]).then(() => true, () => false), cancelled,
     ]);
     if (decoded === null || pendingRoam !== request || !request.present || !walkAllowed()) return undefined;
@@ -648,7 +708,7 @@ function onRoamEnded({ generation, reason }: RoamEnded) {
       (reason === 'arrived' || (reason === 'cancelled' && pointerCancelled)) &&
       walkAllowed() && !dragging && !menuClipActive && buttonId === undefined;
     const motion = pack?.motion;
-    const clip = sits && motion?.walk_transition ? motion.clips[motion.walk_transition] : undefined;
+    const clip = !canvas && sits && motion?.walk_transition ? motion.clips[motion.walk_transition] : undefined;
     if (clip && !reducedMotion) approachSit = { clip, facing, loading: false, controller: new AbortController() };
     if (reason === 'arrived' && completeOnArrival) showArrivalCompletion();
     else render();
@@ -784,7 +844,7 @@ function cancelStaticDecode() {
 }
 
 function render() {
-  syncFidget();
+  const canFidget = syncFidget();
   const kind = enabled('weather') && weather?.visible && snapshot?.source === 'live' ? weather.kind : null;
   director.setWeather(kind !== null, kind);
   renderWeather(weatherLayer, kind, weatherEffect(kind, snapshot?.state ?? 'idle', reducedMotion, visibleWindow()));
@@ -802,7 +862,7 @@ function render() {
       pose = { ...resolvePose({ ...snapshot, state: 'completed' }, pack, { reducedMotion }), reason: 'state', inset: 0, dock: null, growthPose: undefined };
     } else pose = director.pick(now, reducedMotion);
   }
-  const clipState = pose && !dragging && !roaming && !pendingRoam && !menuClipActive && !fidgetPlaying && usesClip(pack, pose, reducedMotion)
+  const clipState = !canvas && pose && !dragging && !roaming && !pendingRoam && !menuClipActive && !fidgetPlaying && usesClip(pack, pose, reducedMotion)
     ? pose.state : undefined;
   syncStateClip(clipState ? pack?.motion?.state_clips[clipState] : undefined, clipState);
   const growthSwap = awaitingGrowthPose && pose?.growthPose
@@ -820,9 +880,12 @@ function render() {
   }
   if (!visibleWindow() || !snapshot) { cancelStaticDecode(); return; }
   const modeText = modeLabel(snapshot.source, snapshot.state, scale);
-  glow.hidden = !showBusyGlow(snapshot.source, snapshot.state);
-  mode.textContent = modeText;
-  mode.hidden = !modeText;
+  const hideGlow = !showBusyGlow(snapshot.source, snapshot.state);
+  if (glow.hidden !== hideGlow) glow.hidden = hideGlow;
+  if (mode.textContent !== modeText) {
+    mode.textContent = modeText;
+    mode.hidden = !modeText;
+  }
   if (!pose) { cancelStaticDecode(); return; }
   if (staticDecode && staticDecode.asset !== pose.asset) cancelStaticDecode();
   const finishGrowthSwap = (seen: boolean) => {
@@ -840,6 +903,17 @@ function render() {
       root.style.setProperty('--inset', String(pose.inset));
     } else delete root.dataset.dock;
   };
+  if (canvas) {
+    place();
+    showBadge(pose.state === 'waiting' || pose.state === 'error' || pose.state === 'disconnected' ? pose.state : pose.badge);
+    const rose = avatar?.rose;
+    rose?.sync(pose.state, reducedMotion, pose.dock, pose.idleShow, canFidget);
+    if (growthSwap && rose) {
+      if (!rose.occupied) rose.gesture(pose.growthPose === 'game_lose' ? 'belly' : 'praise');
+      finishGrowthSwap(true);
+    } else if (growthSwap) pendingGrowthSwap = undefined;
+    return;
+  }
   if (approachSit && snapshot.state === 'idle' && performance.now() >= arrivalCompletionUntil &&
       (!usesRig(pack, pose, reducedMotion) || retiringRig || rigUnavailable)) clearApproachSit();
   if (approachSit && snapshot.state === 'idle' && usesRig(pack, pose, reducedMotion) && !retiringRig && !rigUnavailable && !dragging && !menuClipActive && buttonId === undefined) {
@@ -939,6 +1013,7 @@ function render() {
 }
 
 function showBadge(kind: keyof typeof badgeText | null) {
+  if (badge.hidden ? !kind : badge.dataset.kind === kind) return;
   badge.hidden = !kind;
   if (!kind) return;
   const [symbol, name] = badgeText[kind];
@@ -1028,6 +1103,7 @@ async function init() {
     lookX = null;
     cache = new LruCache<Promise<HTMLImageElement> | undefined>(2);
     pack = 'states' in result ? result : undefined;
+    switchAvatar('states' in result && result.selectable === true);
     director.setView(pack);
     speech.setView();
     if (!pack) showStatus('Không có ảnh nhân vật');
@@ -1060,7 +1136,10 @@ async function init() {
     if (payload === 'praise') happyUntil = performance.now() + 10_000;
     showReaction(director.menu(payload, Date.now()), x, y);
     const item = pack?.interactions.menu.find(({ id }) => id === payload);
-    if (item?.clip) playMenuClip(item.clip);
+    if (avatar) {
+      avatar.rose.menu(payload);
+      if (!item) return;
+    } else if (!canvas && item?.clip) playMenuClip(item.clip);
     const action = item?.growth;
     if (action && acceptsGrowthInput()) reportGrowth(`menu.${action}`);
     speech.update({ type: 'menu', id: payload });
@@ -1081,6 +1160,7 @@ function syncVisibility() {
   ticker = visible ? setInterval(() => { speech.tick(); tickProactive(); render(); }, 1000) : undefined;
   speech.update();
   if (!visible) {
+    avatar?.rose.hide();
     stopStateClip();
     pointerInside = false;
     stopMenuClip(false);
@@ -1168,12 +1248,13 @@ document.addEventListener('pointerenter', (event) => {
   void invoke('cancel_roam').catch(() => {});
 }, true);
 document.addEventListener('pointerleave', (event) => {
-  if (event.target === document.documentElement) { pointerInside = false; lookX = null; syncFidget(); }
+  if (event.target === document.documentElement) { pointerInside = false; lookX = null; avatar?.rose.look(0, 0); syncFidget(); }
 }, true);
 document.addEventListener('pointermove', (event) => {
   if (event.isPrimary === false || event.isTrusted === false) return;
   if (pack?.motion?.rig) lookX = Math.max(-1, Math.min(1, 2 * event.clientX / innerWidth - 1));
   if (!(event.buttons & 1)) {
+    if (avatar && !clickThrough) avatar.rose.look(2 * event.clientX / innerWidth - 1, 1 - 2 * event.clientY / innerHeight);
     releasePress();
     return;
   }
@@ -1213,7 +1294,9 @@ document.addEventListener('click', (event) => {
   stopMenuClip();
   stopFidget();
   // The square canvas fills the square window (object-fit: contain).
-  pat(event.clientX / innerWidth, event.clientY / innerHeight);
+  const x = event.clientX / innerWidth, y = event.clientY / innerHeight;
+  if (avatar?.rose.interactive) avatar.rose.respond(x, y);
+  else pat(x, y);
 });
 
 function focusAvatar() {
@@ -1235,7 +1318,10 @@ document.addEventListener('keydown', (event) => {
   }
   event.preventDefault();
   switch (action.type) {
-    case 'pat': pat(0.5, 0.5); break;
+    case 'pat':
+      if (avatar?.rose.interactive) avatar.rose.respond();
+      else pat(0.5, 0.5);
+      break;
     case 'nudge':
       // A keyboard move is not a native drag/drop.
       cancelNativeDrag();
@@ -1246,6 +1332,7 @@ document.addEventListener('keydown', (event) => {
       openPoseMenu();
       break;
     case 'release':
+      avatar?.rose.cancelAction();
       document.body.blur();
       void invoke('release_focus').catch(() => {});
       break;
@@ -1253,6 +1340,7 @@ document.addEventListener('keydown', (event) => {
 });
 
 function preparePoseMenu() {
+  avatar?.rose.cancelAction();
   stopMenuClip();
   stopFidget();
   const stopped = transitionPlaying;
@@ -1262,7 +1350,9 @@ function preparePoseMenu() {
 
 function openPoseMenu() {
   preparePoseMenu();
-  void invoke('show_pose_menu').catch(() => {});
+  if (avatar && !reducedMotion && snapshot?.state === 'idle') {
+    void invoke('show_pose_menu', { rose3d: true }).catch(() => {});
+  } else void invoke('show_pose_menu').catch(() => {});
 }
 
 function pat(x: number, y: number) {
@@ -1277,6 +1367,11 @@ function pat(x: number, y: number) {
   showReaction(reaction, x, y);
   const zone = pack && zoneAt(pack.interactions.zones, x, y);
   const burst = director.takeBurst();
+  if (avatar) {
+    const zoneId = zone?.id;
+    avatar.rose.gesture(burst ? 'burst' : reaction?.kind === 'busy' ? 'head'
+      : zoneId === 'belly' || zoneId === 'tail' ? zoneId : 'head');
+  }
   const event = { type: 'click', zone: zone?.id, reaction } as const;
   if (acceptsGrowthInput()) {
     reportGrowth(`click.${zone?.id ?? 'head'}`);
@@ -1349,6 +1444,7 @@ function setDragging(on: boolean) {
   dragTimer = undefined;
   dragging = on;
   director.setDragging(on);
+  avatar?.rose.gesture(on ? 'drag' : 'drop');
   if (on) { suppressWalkPresentation(); clearArrivalCompletion(); }
   else {
     lastMove = undefined;
@@ -1414,6 +1510,7 @@ function setTilt(degrees: number) {
   if (tilt === degrees) return;
   tilt = degrees;
   for (const layer of layers) layer.style.setProperty('--tilt', `${tilt}deg`);
+  if (canvas) canvas.style.setProperty('--tilt', `${tilt}deg`);
   if (pack?.motion?.rig) rigRoot.style.setProperty('--tilt', `${tilt}deg`);
 }
 
@@ -1629,6 +1726,7 @@ function createSpeechWiring() {
     if (id === undefined || playingVoiceId === id) {
       playingVoiceId = undefined;
       voicePlayer?.stop();
+      avatar?.rose.stopSpeaking();
     }
   }
 
@@ -1717,11 +1815,13 @@ function createSpeechWiring() {
     if (settled && (!invite || (inviteRequested === inviteRevision && inviteAllowed()))) {
       if (invite && displayedAt !== null) inviteUntil = displayedAt + 20_000;
       stopVoice(); // A replacement needs to stop the previous line even if the new one has no clip.
+      const clap = offer.key === 'menu.praise' && offer.text.includes('vỗ tay bé xíu');
       if (ack?.voiceAuthorized === true && voiceCurrent && offer.audioUrl && voiceAllowed()) {
         voicePlayer ??= createVoicePlayer(new Audio(), () => console.error('Không phát được giọng đọc Rose'));
         playingVoiceId = voiceId;
-        voicePlayer.start(offer.audioUrl, appPrefs?.voice_volume ?? 60);
-      }
+        const url = offer.audioUrl;
+        voicePlayer.start(url, appPrefs?.voice_volume ?? 60, audio => avatar?.speaking(audio, url, clap));
+      } else if (clap && (voiceId === undefined || voiceCurrent)) avatar?.rose.clapAfterPraise();
       // Only a current, acknowledged display consumes a queued cue. Hunger isn't queued.
       if (growth && growthQueue[0] === growth) growthQueue.shift();
       if (growth) queueGrowthPose(growth, offer.pose);

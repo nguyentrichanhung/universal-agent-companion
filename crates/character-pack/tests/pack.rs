@@ -272,6 +272,27 @@ fn truncated_png_is_rejected() {
 }
 
 #[test]
+fn batched_validation_reports_every_truncated_image() {
+    let pack = TempPack::new();
+    let bytes = std::fs::read(pack.0.join("poses/idle.png")).unwrap();
+    let mut expected = std::collections::BTreeSet::new();
+    for i in 0..41 {
+        let path = pack.0.join(format!("{i}.png"));
+        std::fs::write(&path, &bytes[..64]).unwrap();
+        expected.insert(path.canonicalize().unwrap());
+    }
+    let errors = u2ac_character_pack::validate_dir(&pack.0).unwrap_err();
+    for error in errors {
+        let u2ac_character_pack::PackError::File(path, reason) = error else {
+            panic!("unexpected error: {error:?}");
+        };
+        assert_eq!(reason, "ảnh không giải mã được");
+        assert!(expected.remove(&path));
+    }
+    assert!(expected.is_empty());
+}
+
+#[test]
 fn corrupt_webp_payload_is_rejected() {
     let pack = TempPack::new();
     let mut bytes = pack.webp();

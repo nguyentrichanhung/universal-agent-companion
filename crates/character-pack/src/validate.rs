@@ -54,6 +54,7 @@ fn walk(dir: &Path, total: &mut u64, errors: &mut Vec<PackError>) {
             return;
         }
     };
+    let mut small_images = Vec::new();
     for entry in entries {
         let Ok(entry) = entry else {
             errors.push(PackError::File(dir.into(), "không đọc được mục".into()));
@@ -96,7 +97,17 @@ fn walk(dir: &Path, total: &mut u64, errors: &mut Vec<PackError>) {
                 Some("png" | "webp")
             ) && meta.len() <= MAX_FILE_BYTES
             {
-                validate_image(&path, errors);
+                // Decode large sprite sheets serially to limit peak memory.
+                if imagesize::size(&path).is_ok_and(|size| size.width <= 512 && size.height <= 512)
+                {
+                    small_images.push((path, errors.len()));
+                    if small_images.len() == 32 {
+                        check_batch(&mut small_images, errors);
+                    }
+                } else {
+                    errors.extend(validate_image(&path));
+                }
+                continue;
             }
             if matches!(
                 path.extension()
@@ -111,7 +122,39 @@ fn walk(dir: &Path, total: &mut u64, errors: &mut Vec<PackError>) {
             errors.push(PackError::File(path, "không phải tệp thông thường".into()));
         }
     }
+    check_batch(&mut small_images, errors);
 }
+
+fn check_batch(batch: &mut Vec<(PathBuf, usize)>, errors: &mut Vec<PackError>) {
+    let check = |items: &[(PathBuf, usize)]| {
+        items
+            .iter()
+            .filter_map(|(path, index)| validate_image(path).map(|error| (*index, error)))
+            .collect::<Vec<_>>()
+    };
+    let failures = if batch.len() >= 8
+        && std::thread::available_parallelism().is_ok_and(|n| n.get() > 1)
+    {
+        let (left, right) = batch.split_at(batch.len() / 2);
+        std::thread::scope(|scope| {
+            let Ok(worker) = std::thread::Builder::new().spawn_scoped(scope, || check(left)) else {
+                return check(batch);
+            };
+            let last = check(right);
+            let mut first = worker.join().unwrap();
+            first.extend(last);
+            first
+        })
+    } else {
+        check(batch)
+    };
+    // Preserve directory traversal order even when an earlier image finishes last.
+    for (index, failure) in failures.into_iter().rev() {
+        errors.insert(index, failure);
+    }
+    batch.clear();
+}
+
 pub(crate) fn pack_root(dir: &Path) -> Result<PathBuf, PackError> {
     // Strip trailing slashes and `/.` before checking the final component.
     let path: PathBuf = dir.components().collect();
@@ -285,7 +328,7 @@ fn io_reason(e: &std::io::Error) -> &'static str {
         _ => "lỗi vào ra",
     }
 }
-fn validate_image(p: &Path, errors: &mut Vec<PackError>) {
+fn validate_image(p: &Path) -> Option<PackError> {
     let mut magic = [0u8; 12];
     let valid_magic = fs::File::open(p)
         .and_then(|mut f| f.read_exact(&mut magic))
@@ -296,11 +339,10 @@ fn validate_image(p: &Path, errors: &mut Vec<PackError>) {
     if !valid_magic
         || !size.is_ok_and(|s| s.width > 0 && s.width == s.height && s.width <= MAX_SIDE)
     {
-        errors.push(PackError::File(
+        return Some(PackError::File(
             p.into(),
             "ảnh không hợp lệ hoặc kích thước không được phép".into(),
         ));
-        return;
     }
     let rejection = match (|| {
         let reader = image::ImageReader::open(p)
@@ -340,9 +382,9 @@ fn validate_image(p: &Path, errors: &mut Vec<PackError>) {
         }
         Some(animated)
     })() {
-        Some(false) => return,
+        Some(false) => return None,
         Some(true) => "ảnh động không được phép",
         None => "ảnh không giải mã được",
     };
-    errors.push(PackError::File(p.into(), rejection.into()));
+    Some(PackError::File(p.into(), rejection.into()))
 }

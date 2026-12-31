@@ -389,7 +389,11 @@ fn voice_byte_limits_count_unique_references_and_contribute_to_pack_limit() {
     let mut data = dialogue(json!({"text": "Em đây!"}));
     data["lines"]["work.thinking"] = json!(lines);
     f.write_dialogue(&data);
-    assert!(validate_dir(&f.source).is_ok());
+    let pack = validate_dir(&f.source).unwrap();
+    let dest = f.root.join("snapshot");
+    fs::create_dir(&dest).unwrap();
+    let snapshot = copy_pack_snapshot(&pack, &dest).unwrap();
+    assert_eq!(snapshot.files.len(), pack.files.len());
     assert!(install_pack(&f.source, &f.store).is_ok());
 
     set_size("voice/chi/clip-56.mp3", 128 * 1024 + 1);
