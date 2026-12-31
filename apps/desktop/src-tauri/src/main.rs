@@ -2080,6 +2080,11 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
         pack_snapshots.as_ref(),
         warnings,
     );
+    // Return the pack decoders' temporary buffers to the OS before showing the avatar.
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    unsafe {
+        libc::malloc_trim(0);
+    }
     let old_prefs = settings.prefs.clone();
     clear_unsupported_dock(&mut settings.prefs, &pack);
     let monitors = main.available_monitors()?;
@@ -2524,10 +2529,12 @@ fn main() -> tauri::Result<()> {
     for (name, value) in webkit_memory_env(|name| std::env::var_os(name).is_some()) {
         std::env::set_var(name, value);
     }
-    tauri::Builder::default()
+    let builder = tauri::Builder::default()
         .manage(notebook::PendingTab::default())
-        .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+        .plugin(tauri_plugin_dialog::init());
+    #[cfg(not(target_os = "linux"))]
+    let builder = builder.plugin(tauri_plugin_global_shortcut::Builder::new().build());
+    builder
         .invoke_handler(tauri::generate_handler![
             get_snapshot,
             get_notices,

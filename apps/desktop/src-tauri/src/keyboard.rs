@@ -98,6 +98,17 @@ fn apply_mode_result(on: bool, register: Result<(), ()>) -> (bool, &'static str)
 }
 
 pub fn set_keyboard_mode(app: &AppHandle, on: bool) -> Result<(), ShortcutError> {
+    // X11 polls every 50 ms even with no shortcuts. Setup and tray toggles run on the UI thread.
+    #[cfg(target_os = "linux")]
+    if app
+        .try_state::<tauri_plugin_global_shortcut::GlobalShortcut<tauri::Wry>>()
+        .is_none()
+    {
+        if !on {
+            return Ok(());
+        }
+        app.plugin(tauri_plugin_global_shortcut::Builder::new().build())?;
+    }
     let shortcuts = app.global_shortcut();
     if on {
         shortcuts.on_shortcut(SHORTCUT, |app, _, event| {
@@ -406,6 +417,32 @@ pub fn nudge_window(
 #[cfg(test)]
 mod tests {
     use super::{apply_mode_result, focus_should_revert, nudge_ok};
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "requires a disposable Xvfb display; run with xvfb-run -a"]
+    fn shortcut_plugin_starts_on_first_enable_and_survives_toggles() {
+        use super::*;
+        use tauri_plugin_global_shortcut::GlobalShortcut;
+
+        assert!(std::env::var("DISPLAY")
+            .ok()
+            .and_then(|s| s.strip_prefix(':')?.split('.').next()?.parse::<u32>().ok())
+            .is_some_and(|display| display > 0));
+        let mut context = tauri::generate_context!();
+        context.config_mut().app.windows.clear();
+        let app = tauri::Builder::default()
+            .any_thread()
+            .build(context)
+            .unwrap();
+        let handle = app.handle();
+        set_keyboard_mode(handle, false).unwrap();
+        assert!(handle.try_state::<GlobalShortcut<tauri::Wry>>().is_none());
+        for on in [true, false, true, false] {
+            set_keyboard_mode(handle, on).unwrap();
+            assert_eq!(handle.global_shortcut().is_registered(SHORTCUT), on);
+        }
+    }
 
     #[test]
     fn keeps_menu_grab_but_releases_request_when_no_toplevel_is_active() {
